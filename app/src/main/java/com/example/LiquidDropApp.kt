@@ -6,6 +6,7 @@ import com.example.data.local.AppDatabase
 import com.example.data.local.UserPreferencesRepository
 import com.example.data.ytdlp.YoutubeDlRepository
 import com.example.model.EngineInitState
+import com.example.player.PlayerManager
 import com.yausername.ffmpeg.FFmpeg
 import com.yausername.youtubedl_android.YoutubeDL
 import kotlinx.coroutines.CompletableDeferred
@@ -21,6 +22,7 @@ class AppContainer(application: Application) {
     val database: AppDatabase = AppDatabase.getInstance(application)
     val preferencesRepository = UserPreferencesRepository(application)
     val youtubeDlRepository = YoutubeDlRepository(application)
+    val playerManager = PlayerManager(application)
     val downloadManager = DownloadManager(
         context = application,
         downloadDao = database.downloadDao(),

@@ -73,8 +73,15 @@ private data class YtDlpFormatDto(
     val vcodec: String? = null,
     val acodec: String? = null,
     val abr: Double? = null,
+    val url: String? = null,
     val filesize: Long? = null,
     @SerialName("filesize_approx") val filesizeApprox: Long? = null
+)
+
+data class StreamUrls(
+    val audioUrl: String?,
+    val videoUrl: String?,
+    val durationSeconds: Long
 )
 
 data class DownloadedFileResult(
@@ -97,6 +104,13 @@ class YoutubeDlRepository(private val context: Context) {
         RegexOption.IGNORE_CASE
     )
 
+    // Caché de detalles del video (LRU, 10 entradas): re-compartir el mismo
+    // enlace no vuelve a llamar a yt-dlp.
+    private val detailsCache = object : LinkedHashMap<String, MediaItem>(10, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, MediaItem>): Boolean =
+            size > 10
+    }
+
     fun extractYoutubeUrl(rawText: String?): String? {
         if (rawText.isNullOrBlank()) return null
         val match = youtubeUrlRegex.find(rawText.trim())
@@ -114,19 +128,75 @@ class YoutubeDlRepository(private val context: Context) {
         runCatching {
             LiquidDropApp.awaitEngineReady()
             val cleanUrl = extractYoutubeUrl(rawUrl) ?: rawUrl.trim()
+            val videoId = extractVideoId(cleanUrl)
+            val cached = videoId?.let { synchronized(detailsCache) { detailsCache[it] } }
+            if (cached != null) return@runCatching cached
             val request = YoutubeDLRequest(cleanUrl).apply {
                 addOption("--dump-single-json")
                 addOption("--no-playlist")
                 addOption("--no-warnings")
                 addOption("--skip-download")
-                // YouTube bloquea las URLs del cliente web con 403; el cliente
-                // android entrega los formatos sin ese bloqueo.
-                addOption("--extractor-args", "youtube:player_client=android")
+                // Cliente android (sin bloqueo 403) y sin descargar la página
+                // ni los configs del reproductor: es lo que más tarda.
+                addOption(
+                    "--extractor-args",
+                    "youtube:player_client=android;player_skip=webpage,configs"
+                )
             }
             val response = YoutubeDL.getInstance().execute(request)
             val dto = json.decodeFromString<YtDlpDumpDto>(response.out)
-            mapDumpToMediaItem(dto, cleanUrl)
+            val media = mapDumpToMediaItem(dto, cleanUrl)
+            videoId?.let { synchronized(detailsCache) { detailsCache[it] = media } }
+            media
         }
+    }
+
+    // URLs directas de audio y video para la vista previa (sin descargar el archivo).
+    suspend fun fetchStreamUrls(rawUrl: String): Result<StreamUrls> = withContext(Dispatchers.IO) {
+        runCatching {
+            LiquidDropApp.awaitEngineReady()
+            val cleanUrl = extractYoutubeUrl(rawUrl) ?: rawUrl.trim()
+            val request = YoutubeDLRequest(cleanUrl).apply {
+                addOption("--dump-single-json")
+                addOption("--no-playlist")
+                addOption("--no-warnings")
+                addOption("--skip-download")
+                addOption(
+                    "--extractor-args",
+                    "youtube:player_client=android;player_skip=webpage,configs"
+                )
+            }
+            val response = YoutubeDL.getInstance().execute(request)
+            val dto = json.decodeFromString<YtDlpDumpDto>(response.out)
+            val formats = dto.formats.orEmpty()
+            val audioUrl = formats
+                .filter { (it.vcodec == "none" || it.vcodec == null) && it.acodec != "none" && !it.url.isNullOrBlank() }
+                .maxByOrNull { it.abr ?: 0.0 }
+                ?.url
+                ?: error("No se encontró flujo de audio para la vista previa.")
+            val videoUrl = formats
+                .filter {
+                    it.vcodec != "none" && it.vcodec != null && it.acodec != "none" &&
+                        it.ext == "mp4" && !it.url.isNullOrBlank()
+                }
+                .sortedWith(
+                    compareByDescending<YtDlpFormatDto> { (it.height ?: 0) <= 720 }
+                        .thenByDescending { it.height ?: 0 }
+                )
+                .firstOrNull()?.url
+            StreamUrls(
+                audioUrl = audioUrl,
+                videoUrl = videoUrl,
+                durationSeconds = dto.duration?.toLong() ?: 0L
+            )
+        }
+    }
+
+    private fun extractVideoId(url: String): String? {
+        Regex("[?&]v=([\\w-]{6,})").find(url)?.let { return it.groupValues[1] }
+        Regex("youtu\\.be/([\\w-]{6,})").find(url)?.let { return it.groupValues[1] }
+        Regex("youtube\\.com/shorts/([\\w-]{6,})").find(url)?.let { return it.groupValues[1] }
+        return null
     }
 
     suspend fun searchYouTube(query: String, limit: Int = 12): Result<List<MediaItem>> =
@@ -176,9 +246,12 @@ class YoutubeDlRepository(private val context: Context) {
                 addOption("--no-playlist")
                 addOption("--no-warnings")
                 addOption("--newline")
-                // YouTube bloquea las URLs del cliente web con 403; el cliente
-                // android entrega los formatos sin ese bloqueo.
-                addOption("--extractor-args", "youtube:player_client=android")
+                // Cliente android (sin bloqueo 403) y sin descargar la página
+                // ni los configs del reproductor: es lo que más tarda.
+                addOption(
+                    "--extractor-args",
+                    "youtube:player_client=android;player_skip=webpage,configs"
+                )
 
                 if (config.mode == DownloadMode.VIDEO) {
                     val height = config.selectedQuality.heightLimit

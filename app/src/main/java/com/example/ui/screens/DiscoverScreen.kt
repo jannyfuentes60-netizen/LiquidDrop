@@ -92,6 +92,8 @@ fun DiscoverScreen(
     onSelectCategory: (RecommendationCategory) -> Unit,
     onRetryRecommendations: () -> Unit,
     onMediaClick: (MediaItem) -> Unit,
+    onPreviewClick: (MediaItem) -> Unit = {},
+    previewingId: String? = null,
     bottomContentPadding: PaddingValues = PaddingValues(bottom = 104.dp),
     modifier: Modifier = Modifier
 ) {
@@ -278,7 +280,9 @@ fun DiscoverScreen(
                     items(state.searchResults, key = { "search_${it.id}" }) { item ->
                         MediaFlatCard(
                             item = item,
-                            onClick = { onMediaClick(item) }
+                            onClick = { onMediaClick(item) },
+                            onPreviewClick = { onPreviewClick(item) },
+                            isPreviewing = previewingId == item.id
                         )
                     }
                 }
@@ -364,7 +368,9 @@ fun DiscoverScreen(
                         items(state.recommendations, key = { "rec_${it.id}" }) { item ->
                             MediaFlatCard(
                                 item = item,
-                                onClick = { onMediaClick(item) }
+                                onClick = { onMediaClick(item) },
+                                onPreviewClick = { onPreviewClick(item) },
+                                isPreviewing = previewingId == item.id
                             )
                         }
                     }
@@ -533,6 +539,8 @@ private fun ExpressiveSearchBar(
 fun MediaFlatCard(
     item: MediaItem,
     onClick: () -> Unit,
+    onPreviewClick: (MediaItem) -> Unit = {},
+    isPreviewing: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     Surface(
@@ -561,6 +569,7 @@ fun MediaFlatCard(
                     modifier = Modifier.fillMaxSize()
                 )
                 Surface(
+                    onClick = { onPreviewClick(item) },
                     shape = CircleShape,
                     color = Color.Black.copy(alpha = 0.55f),
                     modifier = Modifier
@@ -568,12 +577,20 @@ fun MediaFlatCard(
                         .size(44.dp)
                 ) {
                     Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Rounded.PlayArrow,
-                            contentDescription = null,
-                            tint = Color.White,
-                            modifier = Modifier.size(24.dp)
-                        )
+                        if (isPreviewing) {
+                            CircularProgressIndicator(
+                                color = Color.White,
+                                strokeWidth = 2.5.dp,
+                                modifier = Modifier.size(24.dp)
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.PlayArrow,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(24.dp)
+                            )
+                        }
                     }
                 }
                 if (item.durationSeconds > 0L) {

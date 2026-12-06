@@ -11,10 +11,14 @@ import com.example.data.local.UserDownloadPreferences
 import com.example.model.AudioFormatOption
 import com.example.model.DownloadConfig
 import com.example.model.DownloadMode
+import com.example.model.DownloadStatus
 import com.example.model.EngineInitState
 import com.example.model.MediaItem
 import com.example.model.RecommendationCategory
 import com.example.model.VideoFormatOption
+import com.example.player.PlayerState
+import com.example.player.PlayerTrack
+import androidx.media3.exoplayer.ExoPlayer
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -37,7 +41,8 @@ data class DiscoverUiState(
     val isLoadingRecommendations: Boolean = true,
     val recommendationsError: String? = null,
     val selectedMediaForMenu: MediaItem? = null,
-    val isLoadingMenuMetadata: Boolean = false
+    val isLoadingMenuMetadata: Boolean = false,
+    val previewingId: String? = null
 )
 
 class MainViewModel(private val container: AppContainer) : ViewModel() {
@@ -61,6 +66,85 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
     val userPreferences: StateFlow<UserDownloadPreferences> =
         container.preferencesRepository.preferencesFlow
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), UserDownloadPreferences())
+
+    val playerState: StateFlow<PlayerState> = container.playerManager.state
+
+    val player: ExoPlayer
+        get() = container.playerManager.player
+
+    private val _isPlayerExpanded = MutableStateFlow(false)
+    val isPlayerExpanded: StateFlow<Boolean> = _isPlayerExpanded.asStateFlow()
+
+    fun togglePlay() = container.playerManager.togglePlay()
+
+    fun seekTo(ms: Long) = container.playerManager.seekTo(ms)
+
+    fun playNext() = container.playerManager.next()
+
+    fun playPrevious() = container.playerManager.previous()
+
+    fun expandPlayer() {
+        _isPlayerExpanded.update { true }
+    }
+
+    fun collapsePlayer() {
+        _isPlayerExpanded.update { false }
+    }
+
+    fun stopPlayback() {
+        container.playerManager.stop()
+        collapsePlayer()
+    }
+
+    fun playDownload(entity: DownloadEntity) {
+        val playable = downloads.value.filter { record ->
+            DownloadStatus.fromValue(record.status) == DownloadStatus.COMPLETED &&
+                (!record.fileUri.isNullOrBlank() || !record.filePath.isNullOrBlank())
+        }
+        val index = playable.indexOfFirst { it.id == entity.id }
+        if (index < 0) return
+        val tracks = playable.map { record ->
+            val uri = record.fileUri?.takeIf { it.startsWith("content://") }
+                ?: record.filePath.orEmpty()
+            PlayerTrack(
+                title = record.title,
+                channel = record.channel,
+                thumbnailUrl = record.thumbnailUrl,
+                uri = uri,
+                isVideo = record.mode == DownloadMode.VIDEO.name
+            )
+        }
+        container.playerManager.playQueue(tracks, index)
+    }
+
+    fun previewMedia(item: MediaItem) {
+        viewModelScope.launch {
+            _discoverState.update { it.copy(previewingId = item.id, searchError = null) }
+            val result = container.youtubeDlRepository.fetchStreamUrls(item.webpageUrl)
+            result.fold(
+                onSuccess = { streams ->
+                    _discoverState.update { it.copy(previewingId = null) }
+                    val url = streams.videoUrl ?: streams.audioUrl ?: return@fold
+                    container.playerManager.playStream(
+                        url = url,
+                        title = item.title,
+                        channel = item.channel,
+                        thumbnail = item.thumbnailUrl,
+                        isVideo = streams.videoUrl != null
+                    )
+                    expandPlayer()
+                },
+                onFailure = { error ->
+                    _discoverState.update {
+                        it.copy(
+                            previewingId = null,
+                            searchError = error.message ?: "No se pudo cargar la vista previa."
+                        )
+                    }
+                }
+            )
+        }
+    }
 
     private var recommendationJob: Job? = null
     private var menuMetadataJob: Job? = null

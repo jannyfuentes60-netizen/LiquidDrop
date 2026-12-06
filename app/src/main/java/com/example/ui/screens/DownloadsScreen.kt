@@ -31,6 +31,7 @@ import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Videocam
@@ -72,6 +73,7 @@ fun DownloadsScreen(
     onRetryDownload: (DownloadEntity) -> Unit,
     onDeleteRecord: (String) -> Unit,
     onClearFinished: () -> Unit,
+    onPlay: (DownloadEntity) -> Unit,
     bottomContentPadding: PaddingValues = PaddingValues(bottom = 104.dp),
     modifier: Modifier = Modifier
 ) {
@@ -189,7 +191,8 @@ fun DownloadsScreen(
                     onRetry = { onRetryDownload(record) },
                     onDelete = { onDeleteRecord(record.id) },
                     onOpen = { openDownloadedFile(context, record) },
-                    onShare = { shareDownloadedFile(context, record) }
+                    onShare = { shareDownloadedFile(context, record) },
+                    onPlay = { onPlay(record) }
                 )
             }
         }
@@ -209,7 +212,8 @@ fun DownloadsScreen(
                     onRetry = { onRetryDownload(record) },
                     onDelete = { onDeleteRecord(record.id) },
                     onOpen = { openDownloadedFile(context, record) },
-                    onShare = { shareDownloadedFile(context, record) }
+                    onShare = { shareDownloadedFile(context, record) },
+                    onPlay = { onPlay(record) }
                 )
             }
         }
@@ -223,7 +227,8 @@ private fun DownloadFlatCard(
     onRetry: () -> Unit,
     onDelete: () -> Unit,
     onOpen: () -> Unit,
-    onShare: () -> Unit
+    onShare: () -> Unit,
+    onPlay: () -> Unit
 ) {
     val status = DownloadStatus.fromValue(record.status)
     val isActive = status == DownloadStatus.QUEUED || status == DownloadStatus.DOWNLOADING
@@ -394,6 +399,22 @@ private fun DownloadFlatCard(
                     }
 
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FilledTonalButton(
+                            onClick = onPlay,
+                            contentPadding = PaddingValues(horizontal = 12.dp),
+                            modifier = Modifier.height(36.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.PlayArrow,
+                                contentDescription = null,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = stringResource(R.string.label_play),
+                                style = MaterialTheme.typography.labelSmall
+                            )
+                        }
                         FilledTonalButton(
                             onClick = onOpen,
                             contentPadding = PaddingValues(horizontal = 12.dp),

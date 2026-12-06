@@ -74,6 +74,8 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.example.model.DownloadConfig
 import com.example.ui.components.ExpressiveFormatMenuOverlay
+import com.example.ui.components.FullPlayerScreen
+import com.example.ui.components.MiniPlayerBar
 import com.example.ui.screens.DiscoverScreen
 import com.example.ui.screens.DownloadsScreen
 import com.example.ui.screens.SettingsScreen
@@ -129,6 +131,8 @@ private fun LiquidDropMainApp(viewModel: MainViewModel) {
     val activeCount by viewModel.activeDownloadCount.collectAsStateWithLifecycle()
     val recentQueries by viewModel.recentQueries.collectAsStateWithLifecycle()
     val userPrefs by viewModel.userPreferences.collectAsStateWithLifecycle()
+    val playerState by viewModel.playerState.collectAsStateWithLifecycle()
+    val isPlayerExpanded by viewModel.isPlayerExpanded.collectAsStateWithLifecycle()
 
     val pendingDownloadConfig = remember { mutableStateOf<DownloadConfig?>(null) }
 
@@ -269,6 +273,8 @@ private fun LiquidDropMainApp(viewModel: MainViewModel) {
                                     onSelectCategory = viewModel::selectCategory,
                                     onRetryRecommendations = { viewModel.loadRecommendations() },
                                     onMediaClick = viewModel::openFormatMenu,
+                                    onPreviewClick = viewModel::previewMedia,
+                                    previewingId = discoverState.previewingId,
                                     bottomContentPadding = PaddingValues(
                                         bottom = if (isExpandedWidth) 24.dp else 104.dp
                                     )
@@ -282,6 +288,7 @@ private fun LiquidDropMainApp(viewModel: MainViewModel) {
                                     onRetryDownload = viewModel::retryDownload,
                                     onDeleteRecord = viewModel::deleteDownload,
                                     onClearFinished = viewModel::clearFinishedDownloads,
+                                    onPlay = viewModel::playDownload,
                                     bottomContentPadding = PaddingValues(
                                         bottom = if (isExpandedWidth) 24.dp else 104.dp
                                     )
@@ -348,6 +355,22 @@ private fun LiquidDropMainApp(viewModel: MainViewModel) {
                 }
             }
 
+            if (playerState.current != null && !isPlayerExpanded) {
+                MiniPlayerBar(
+                    state = playerState,
+                    onTogglePlay = viewModel::togglePlay,
+                    onClick = viewModel::expandPlayer,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .navigationBarsPadding()
+                        .padding(
+                            start = 16.dp,
+                            end = 16.dp,
+                            bottom = if (isExpandedWidth) 16.dp else 96.dp
+                        )
+                )
+            }
+
             val selectedMedia = discoverState.selectedMediaForMenu
             AnimatedVisibility(
                 visible = selectedMedia != null,
@@ -366,6 +389,21 @@ private fun LiquidDropMainApp(viewModel: MainViewModel) {
                         onDownloadConfirmed = { cfg -> triggerDownloadWithPermissionCheck(cfg) }
                     )
                 }
+            }
+
+            if (isPlayerExpanded) {
+                BackHandler {
+                    viewModel.collapsePlayer()
+                }
+                FullPlayerScreen(
+                    state = playerState,
+                    player = viewModel.player,
+                    onTogglePlay = viewModel::togglePlay,
+                    onNext = viewModel::playNext,
+                    onPrevious = viewModel::playPrevious,
+                    onSeek = viewModel::seekTo,
+                    onClose = viewModel::collapsePlayer
+                )
             }
         }
     }
