@@ -37,7 +37,12 @@ data class MediaItem(
     val viewCount: Long? = null,
     val availableVideoQualities: List<QualityOption> = defaultVideoQualities(),
     val availableAudioQualities: List<QualityOption> = defaultAudioQualities(),
-    val hasExactFormatMetadata: Boolean = false
+    val hasExactFormatMetadata: Boolean = false,
+    // Solo para items de YouTube Music: playlist/álbum/artista. Si no es
+    // null, el tap abre su lista (segundo browse) en vez de reproducir
+    // directo; browseParams es el "params" del endpoint, si venía.
+    val browseId: String? = null,
+    val browseParams: String? = null
 )
 
 data class DownloadConfig(

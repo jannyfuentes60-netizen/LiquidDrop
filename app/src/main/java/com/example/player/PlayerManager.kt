@@ -145,6 +145,18 @@ class PlayerManager(private val context: Context) {
         startPlaybackService()
     }
 
+    // Agrega una rola resuelta por stream al final de la cola sin cortar
+    // la que está sonando (para las playlists de YT Music, que se van
+    // resolviendo en segundo plano mientras suena la primera).
+    fun appendStreamTrack(url: String, title: String, channel: String, thumbnail: String, isVideo: Boolean) {
+        val track = PlayerTrack(title, channel, thumbnail, url, isVideo)
+        val queue = _state.value.queue + track
+        val index = queue.size - 1
+        originalQueue = originalQueue + track
+        _state.update { it.copy(queue = queue) }
+        runCatching { player.addMediaItem(track.toMediaItem(index.toString())) }
+    }
+
     fun togglePlay() {
         if (_state.value.current == null) return
         if (player.isPlaying) player.pause() else player.play()

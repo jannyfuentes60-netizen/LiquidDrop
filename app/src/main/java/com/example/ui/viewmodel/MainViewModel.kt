@@ -20,6 +20,9 @@ import com.example.player.PlayerState
 import com.example.player.PlayerTrack
 import androidx.media3.exoplayer.ExoPlayer
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -28,6 +31,8 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 
 data class DiscoverUiState(
     val query: String = "",
@@ -132,7 +137,14 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
     private var streamJob: Job? = null
 
     fun playStream(item: MediaItem, isVideo: Boolean) {
+        // Una playlist/álbum/artista de YT Music no es una rola: se abre
+        // su lista y suena la primera con las demás en cola.
+        if (item.browseId != null) {
+            playPlaylist(item)
+            return
+        }
         streamJob?.cancel()
+        playlistJob?.cancel()
         streamJob = viewModelScope.launch {
             _discoverState.update {
                 it.copy(isResolvingStream = true, resolvingTitle = item.title, searchError = null)
@@ -162,6 +174,68 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
                     }
                 }
             )
+        }
+    }
+
+    private var playlistJob: Job? = null
+
+    // Reproduce una playlist/álbum/artista de YT Music: segundo browse
+    // para sacar sus rolas, suena la primera en cuanto se resuelve su
+    // stream y el resto se va agregando a la cola en segundo plano.
+    // Si la lista no se puede abrir, no se muestra error: no pasa nada.
+    private fun playPlaylist(item: MediaItem) {
+        val browseId = item.browseId ?: return
+        streamJob?.cancel()
+        playlistJob?.cancel()
+        playlistJob = viewModelScope.launch {
+            _discoverState.update {
+                it.copy(isResolvingStream = true, resolvingTitle = item.title, searchError = null)
+            }
+            val tracks = container.youtubeDlRepository
+                .fetchBrowseTracks(browseId, item.browseParams)
+                .getOrNull().orEmpty()
+            if (tracks.isEmpty()) {
+                _discoverState.update { it.copy(isResolvingStream = false, resolvingTitle = null) }
+                return@launch
+            }
+            val first = tracks.first()
+            val firstUrl = container.youtubeDlRepository
+                .resolveStreamUrl(first, isVideo = false).getOrNull()
+            if (firstUrl == null) {
+                _discoverState.update { it.copy(isResolvingStream = false, resolvingTitle = null) }
+                return@launch
+            }
+            _discoverState.update { it.copy(isResolvingStream = false, resolvingTitle = null) }
+            container.playerManager.playStream(
+                firstUrl,
+                first.title,
+                first.channel,
+                first.thumbnailUrl,
+                isVideo = false
+            )
+            expandPlayer()
+            val rest = tracks.drop(1).take(20)
+            val semaphore = Semaphore(3)
+            coroutineScope {
+                rest.map { track ->
+                    async {
+                        semaphore.withPermit {
+                            if (container.playerManager.state.value.current == null) return@withPermit
+                            val url = container.youtubeDlRepository
+                                .resolveStreamUrl(track, isVideo = false).getOrNull()
+                                ?: return@withPermit
+                            if (container.playerManager.state.value.current == null) return@withPermit
+                            container.playerManager.appendStreamTrack(
+                                url,
+                                track.title,
+                                track.channel,
+                                track.thumbnailUrl,
+                                isVideo = false
+                            )
+                        }
+                    }
+                }.awaitAll()
+            }
         }
     }
 

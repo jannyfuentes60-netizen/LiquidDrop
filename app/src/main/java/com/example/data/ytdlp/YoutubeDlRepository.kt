@@ -20,17 +20,16 @@ import com.example.util.AppLog
 import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLRequest
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.File
 import java.io.FileInputStream
+import java.net.HttpURLConnection
+import java.net.URL
 
 @Serializable
 private data class YtDlpDumpDto(
@@ -193,36 +192,276 @@ class YoutubeDlRepository(private val context: Context) {
             }.onFailure { AppLog.logAction(context, "yt-dlp buscar FALLO: ${it.message}") }
         }
 
-    // Secciones del inicio, solo música: cada una es una búsqueda curada en
-    // YouTube (la página de music.youtube.com no la puede extraer yt-dlp:
-    // el home da "Unsupported URL" y /charts da 404). Se cargan en paralelo
-    // (máximo 3 a la vez, para no saturar el teléfono) y cada sección que
-    // falle o venga vacía simplemente no se muestra.
+    // Secciones del inicio, extraídas DE VERDAD de music.youtube.com con
+    // la API interna de YouTube Music (youtubei, cliente WEB_REMIX): home
+    // (FEmusic_home) + charts (FEmusic_charts). Sin login, sin yt-dlp
+    // (que no puede con esa página: el home da "Unsupported URL"). Cada
+    // página que falle o cada sección vacía simplemente no se muestra.
     suspend fun fetchHomeSections(): Result<List<HomeSection>> = withContext(Dispatchers.IO) {
         runCatching {
-            LiquidDropApp.awaitEngineReady()
-            val sections = listOf(
-                "Éxitos del momento" to "top canciones 2026",
-                "Tendencias" to "música tendencia hoy",
-                "Regional mexicano" to "regional mexicano éxitos",
-                "Corridos" to "corridos 2026",
-                "Reguetón" to "regueton éxitos 2026",
-                "Pop en español" to "pop en español éxitos"
-            )
-            val semaphore = Semaphore(3)
-            coroutineScope {
-                sections.map { (title, query) ->
-                    async {
-                        semaphore.withPermit {
-                            runCatching { searchYouTube(query, limit = 10).getOrThrow() }
-                                .map { items -> HomeSection(title, items) }
-                                .getOrNull()
-                                ?.takeIf { it.items.isNotEmpty() }
-                        }
-                    }
-                }.awaitAll().filterNotNull()
+            val sections = mutableListOf<HomeSection>()
+            for (browseId in listOf("FEmusic_home", "FEmusic_charts")) {
+                runCatching {
+                    val root = ytmusicBrowseJson(browseId, null)
+                        ?: error("Sin respuesta de YouTube Music ($browseId)")
+                    val parsed = parseYtmusicSections(root)
+                    AppLog.logAction(
+                        context,
+                        "ytmusic home: $browseId -> ${parsed.size} secciones, " +
+                            "${parsed.sumOf { it.items.size }} items"
+                    )
+                    sections += parsed
+                }.onFailure {
+                    AppLog.logAction(context, "ytmusic home FALLO ($browseId): ${it.message}")
+                }
+            }
+            sections
+        }
+    }
+
+    // Canciones de una playlist/álbum/artista de YouTube Music: segundo
+    // POST browse con su browseId (+ params). Se recorre todo el JSON en
+    // orden y se juntan las rolas reproducibles (videoId), sin duplicados.
+    suspend fun fetchBrowseTracks(browseId: String, params: String?): Result<List<MediaItem>> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                AppLog.logAction(context, "ytmusic browse lista: $browseId")
+                val root = ytmusicBrowseJson(browseId, params)
+                    ?: error("Sin respuesta de YouTube Music")
+                val tracks = mutableListOf<MediaItem>()
+                collectYtmusicSongs(root, tracks, HashSet())
+                AppLog.logAction(context, "ytmusic browse lista: ${tracks.size} rolas")
+                tracks
+            }.onFailure {
+                AppLog.logAction(context, "ytmusic browse lista FALLO: ${it.message}")
+                throw it
             }
         }
+
+    // --- Cliente de la API interna de YouTube Music (youtubei) ---
+
+    private fun ytmusicBrowseJson(browseId: String, params: String?): JSONObject? {
+        // La key es la pública del cliente web de YouTube Music.
+        val url = URL(
+            "https://music.youtube.com/youtubei/v1/browse" +
+                "?key=AIzaSyAO_FJ2SlqU8Q4STEHLGCilw_Y9_11qcW8"
+        )
+        val body = buildString {
+            append("{\"context\":{\"client\":{\"clientName\":\"WEB_REMIX\",")
+            append("\"clientVersion\":\"1.20240122.01.00\",\"hl\":\"es\",\"gl\":\"MX\"}},")
+            append("\"browseId\":\"")
+            append(browseId)
+            append("\"")
+            if (!params.isNullOrBlank()) {
+                append(",\"params\":\"")
+                append(params)
+                append("\"")
+            }
+            append("}")
+        }
+        AppLog.logAction(context, "ytmusic browse: $browseId")
+        val connection = (url.openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            connectTimeout = 15000
+            readTimeout = 15000
+            doOutput = true
+            setRequestProperty("Content-Type", "application/json")
+            setRequestProperty(
+                "User-Agent",
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
+                    "(KHTML, like Gecko) Chrome/120.0 Safari/537.36"
+            )
+            setRequestProperty("Origin", "https://music.youtube.com")
+            setRequestProperty("Referer", "https://music.youtube.com/")
+        }
+        try {
+            connection.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+            if (connection.responseCode != HttpURLConnection.HTTP_OK) {
+                AppLog.logAction(
+                    context,
+                    "ytmusic browse FALLO: HTTP ${connection.responseCode} ($browseId)"
+                )
+                return null
+            }
+            val text = connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            return JSONObject(text)
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    private fun parseYtmusicSections(root: JSONObject): List<HomeSection> {
+        val out = mutableListOf<HomeSection>()
+        val contents = root.optJSONObject("contents")
+            ?.optJSONObject("singleColumnBrowseResultsRenderer")
+            ?.optJSONArray("tabs")?.optJSONObject(0)
+            ?.optJSONObject("tabRenderer")
+            ?.optJSONObject("content")
+            ?.optJSONObject("sectionListRenderer")
+            ?.optJSONArray("contents") ?: return out
+        for (i in 0 until contents.length()) {
+            val sectionObj = contents.optJSONObject(i) ?: continue
+            // musicTastebuilderShelfRenderer y otras sin contenido se ignoran solas.
+            val shelf = sectionObj.optJSONObject("musicCarouselShelfRenderer")
+                ?: sectionObj.optJSONObject("musicShelfRenderer")
+                ?: continue
+            val header = shelf.optJSONObject("header")
+            var title = ""
+            header?.optJSONObject("musicCarouselShelfBasicHeaderRenderer")?.let {
+                title = runsText(it.optJSONObject("title"))
+            }
+            if (title.isBlank()) {
+                header?.optJSONObject("musicShelfHeaderRenderer")?.let {
+                    title = runsText(it.optJSONObject("title"))
+                }
+            }
+            if (title.isBlank()) continue
+            val itemsArray = shelf.optJSONArray("contents") ?: continue
+            val items = mutableListOf<MediaItem>()
+            for (j in 0 until itemsArray.length()) {
+                parseYtmusicItem(itemsArray.optJSONObject(j) ?: continue)?.let { items += it }
+            }
+            if (items.isNotEmpty()) out += HomeSection(title, items)
+        }
+        return out
+    }
+
+    // Junta en orden todas las rolas con videoId que haya en cualquier
+    // parte del JSON (los tracks de una playlist/álbum vienen como
+    // musicResponsiveListItemRenderer). Las playlists dentro de la página
+    // no se juntan (browseId != null se filtra aquí).
+    private fun collectYtmusicSongs(node: Any?, out: MutableList<MediaItem>, seen: HashSet<String>) {
+        when (node) {
+            is JSONObject -> {
+                parseYtmusicItem(node)?.let { item ->
+                    if (item.browseId == null && seen.add(item.id)) out += item
+                }
+                val keys = node.keys()
+                while (keys.hasNext()) {
+                    collectYtmusicSongs(node.opt(keys.next()), out, seen)
+                }
+            }
+            is JSONArray -> {
+                for (i in 0 until node.length()) collectYtmusicSongs(node.opt(i), out, seen)
+            }
+        }
+    }
+
+    // Un item de sección de YT Music: canción (watchEndpoint.videoId) o
+    // playlist/álbum/artista (browseEndpoint). Devuelve null si no trae
+    // nada útil (título vacío y sin video ni browseId).
+    private fun parseYtmusicItem(wrapper: JSONObject): MediaItem? {
+        wrapper.optJSONObject("musicTwoRowItemRenderer")?.let { r ->
+            val title = runsText(r.optJSONObject("title"))
+            val channel = runsText(r.optJSONObject("subtitle"))
+            val nav = r.optJSONObject("navigationEndpoint")
+            val videoId = nav?.optJSONObject("watchEndpoint")?.optString("videoId")
+            val browse = nav?.optJSONObject("browseEndpoint")
+            return buildYtmusicItem(
+                title, channel, videoId,
+                browse?.optString("browseId"), browse?.optString("params"),
+                thumbnailsOf(r, "thumbnailRenderer")
+            )
+        }
+        wrapper.optJSONObject("musicResponsiveListItemRenderer")?.let { r ->
+            val columns = r.optJSONArray("flexColumns")
+            val col0 = columns?.optJSONObject(0)
+                ?.optJSONObject("musicResponsiveListItemFlexColumnRenderer")
+            val col1 = columns?.optJSONObject(1)
+                ?.optJSONObject("musicResponsiveListItemFlexColumnRenderer")
+            val title = runsText(col0?.optJSONObject("text"))
+            val channel = runsText(col1?.optJSONObject("text"))
+            var videoId = col0?.optJSONObject("text")?.optJSONArray("runs")?.optJSONObject(0)
+                ?.optJSONObject("navigationEndpoint")
+                ?.optJSONObject("watchEndpoint")?.optString("videoId")
+            if (videoId.isNullOrBlank()) {
+                videoId = r.optJSONObject("overlay")
+                    ?.optJSONObject("musicItemThumbnailOverlayRenderer")
+                    ?.optJSONObject("content")
+                    ?.optJSONObject("musicPlayButtonRenderer")
+                    ?.optJSONObject("playNavigationEndpoint")
+                    ?.optJSONObject("watchEndpoint")?.optString("videoId")
+            }
+            val browse = r.optJSONObject("navigationEndpoint")?.optJSONObject("browseEndpoint")
+            return buildYtmusicItem(
+                title, channel, videoId,
+                browse?.optString("browseId"), browse?.optString("params"),
+                thumbnailsOf(r, "thumbnail")
+            )
+        }
+        return null
+    }
+
+    private fun buildYtmusicItem(
+        title: String,
+        channel: String,
+        videoId: String?,
+        browseId: String?,
+        browseParams: String?,
+        thumbnailUrl: String
+    ): MediaItem? {
+        if (title.isBlank() && videoId.isNullOrBlank() && browseId.isNullOrBlank()) return null
+        return if (!videoId.isNullOrBlank()) {
+            MediaItem(
+                id = videoId,
+                title = title,
+                channel = channel,
+                durationSeconds = 0L,
+                thumbnailUrl = thumbnailUrl,
+                webpageUrl = "https://music.youtube.com/watch?v=$videoId"
+            )
+        } else if (!browseId.isNullOrBlank()) {
+            MediaItem(
+                id = browseId,
+                title = title,
+                channel = channel,
+                durationSeconds = 0L,
+                thumbnailUrl = thumbnailUrl,
+                webpageUrl = "https://music.youtube.com/playlist?list=$browseId",
+                browseId = browseId,
+                browseParams = browseParams
+            )
+        } else {
+            null
+        }
+    }
+
+    // Texto de un objeto con "runs": se concatenan tal cual (los
+    // separadores ", " o " • " ya vienen en los runs).
+    private fun runsText(obj: JSONObject?): String {
+        if (obj == null) return ""
+        val runs = obj.optJSONArray("runs") ?: return obj.optString("simpleText", "")
+        val sb = StringBuilder()
+        for (i in 0 until runs.length()) {
+            sb.append(runs.optJSONObject(i)?.optString("text", "") ?: "")
+        }
+        return sb.toString()
+    }
+
+    private fun largestThumbnail(thumbnails: JSONArray?): String {
+        if (thumbnails == null) return ""
+        var bestUrl = ""
+        var bestWidth = -1
+        for (i in 0 until thumbnails.length()) {
+            val t = thumbnails.optJSONObject(i) ?: continue
+            val width = t.optInt("width", 0)
+            val url = t.optString("url", "")
+            if (url.isNotBlank() && width >= bestWidth) {
+                bestWidth = width
+                bestUrl = url
+            }
+        }
+        return bestUrl
+    }
+
+    // La miniatura vive en "thumbnailRenderer" (tarjetas twoRow) o en
+    // "thumbnail" (items de lista); ambas con la misma forma adentro.
+    private fun thumbnailsOf(renderer: JSONObject, key: String): String {
+        val thumbnails = renderer.optJSONObject(key)
+            ?.optJSONObject("musicThumbnailRenderer")
+            ?.optJSONObject("thumbnail")
+            ?.optJSONArray("thumbnails")
+        return largestThumbnail(thumbnails)
     }
 
     // Resuelve la URL directa de stream de una rola o video, SIN descargar
