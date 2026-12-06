@@ -1,0 +1,65 @@
+name: Build LiquidDrop APK
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Install Android 36 platform and build tools
+        run: |
+          SDKMANAGER=$(ls "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager | head -n 1)
+          echo "sdkmanager: $SDKMANAGER"
+          yes | "$SDKMANAGER" --licenses
+          "$SDKMANAGER" "platforms;android-36" "build-tools;36.0.0"
+
+      - name: Grant execute permission for gradlew
+        run: chmod +x gradlew
+
+      - name: Use fixed debug keystore
+        run: |
+          mkdir -p ~/.android
+          rm -f /tmp/debug.keystore.b64
+          echo 'MIIKZgIBAzCCChAGCSqGSIb3DQEHAaCCCgEEggn9MIIJ+TCCBcAGCSqGSIb3DQEHAaCCBbEEggWtMIIFqTCCBaUGCyqGSIb3DQEMCgECoIIFQDCCBTwwZgYJKoZIhvcNAQUNMFkwOAYJKoZIhvcNAQUMMCsEFCuqoOzzidAPXqbh10xK6e1qTl69AgInEAIBIDAMBggqhkiG9w0CCQUAMB0GCWCGSAFlAwQBKgQQsOWHHNgnNnZu81uD2ZRQLASCBNDsGnzBfQPBc6PDwQ/AYBwroF1OGo7qoUQ4id0I1NHaelboGwvLGEkY38SHAEKqYHkofpUAptbFllxE0dLXFM3qMQrxZurd/ohPyFJiITXHGB2mNMZc1vVofwyJmFEs0d1/uupLZt3+tif5' >> /tmp/debug.keystore.b64
+          echo '2Az9zrViHvKFEg2c7TirhMafwC2WKcj+Zj5YT0wCnEWtGxI+vU/6P3mytM9YBBFgbKCBpq4AN0XtZdOX/0O0CoFrqumrfjsED7yeRpKLQ0pHMhkrG3FlBj8J/PCglEQzuUdeZtYkU2b4vyXP7VvF+exmiKnsjJ4Xq359sRK0Uyx9y3SOZZQ3uWOP0YCr2zvRnPdyJekUUBlYEsKYHBM2Au4qa4JgBF6AzD3j9xxPM30rqy77bBxehZ5JO9Yx/BCOTgNPB1R4Nn7ifezB1SvmnblT3lp3Hb07mpj1ZiepPpte/nR8xDqaN7Mw3T/qAjuKu5I+qfR93ghAgJ2AUxigMq8NaVRSvrIk2lZhBJLVUwYfx8dWFotSrysaH8NmEgKDuMifZeEyn/wHAJtf' >> /tmp/debug.keystore.b64
+          echo 'TGjpHN5bwg+0KlS3ez8J5OQArqk6EyUUXWNAH/yG3ZaFVcyfGv8jOAliYAslfyCcVEgGq2MHcTi+bvAmQA5Y1zM4Qw4Wh2CJjzimnSYX67I3Sr3hmFII1Vcn1ayiLOTqzCTYEi+MNB5S9gUl8etq2EFlLWBnODlSwx8piMaen9BVmDUAO2uUtt2wxU+fdtsYOyAwgUT5x8K6F2JuTBgkuZTQuANHn85zgwDrZvpB3zbBMWN9LeDz9Rv37hK5E/4wrpDQJEazTbjpe7Th++O1a9jCDgKVGgol45jEKg+MmwkCEhom4ebSnGipyJ8Qg36zG2CFyFvJny5qBMwk067FBI6CK+ufAokX6mz8iShDst9TkFxnRrso2VyZtCp1c/A6sEMgQh8YKrAM/XmX' >> /tmp/debug.keystore.b64
+          echo 'dTPL+sRjLKdouaGvpaobV8YpvQbRtZW2Hl7xZtr6x0KEH4cr5BS1cEWvyWlT7BnLpzBl9twhzVsAFKLeGKbaGIXKk//ysl7ddIwkfOQMpYW+dryJvjkW4F/54oK+xYvZ8k2kvYkFB9AKyOvVo/IRkrxzsZZDPnqhPxhCPbnh17VL8KwnK3q/E9cggD2KURkqZSE4sdWeUgZVkEv/BQgm/FX3jPwuV2S/3SAwF2DMopv+a6lhBd3X19BVhDpf0uf41ncEit3CvRdQ86BreH8ZMpi7wHjzthryTfaMKV4c5TrpZLzMjxdJyhrU3pryMQpo0sYvzTwxJWE1SIt2HJImiMObLmf87WDSDI51gNAk9/edMVJGFFE3BZXpCPJYUI1FlYrxQhCctSRn6jgT' >> /tmp/debug.keystore.b64
+          echo 'zF3njFbLb+/Z8iEcTllPUkK1Vi1t00wm0uRUydqkuQr95o6w8+PH4DSi9VwbCgKs8P5sMXpiykZQpzeqj9IRenRxy89DihTO63YrUF22HO6IK0oNI1rR9867eXUCArKyC0uLajRsaZ1poQiJ+tpLATB4oqQ3TAFlOmFe/bsL2mOHT5vLLvtJXZTPYI2IQqZn39DM+7k5VaoQt7NrCtUO+ixzz7JRV2+/fuFwZACtpnpjucpuCXcDJc1xumAz2gQXW+w7n/1E8WMCfWsikS0i14iA/zmIKIms+iTquKd74z2CoDFSMC0GCSqGSIb3DQEJFDEgHh4AYQBuAGQAcgBvAGkAZABkAGUAYgB1AGcAawBlAHkwIQYJKoZIhvcNAQkVMRQEElRpbWUgMTc5' >> /tmp/debug.keystore.b64
+          echo 'NjU5NTcwOTgzMTCCBDEGCSqGSIb3DQEHBqCCBCIwggQeAgEAMIIEFwYJKoZIhvcNAQcBMGYGCSqGSIb3DQEFDTBZMDgGCSqGSIb3DQEFDDArBBQXnrIlyr7zx5H8ZpjF6YfHm/YX2QICJxACASAwDAYIKoZIhvcNAgkFADAdBglghkgBZQMEASoEEBryQO8CakFs3ll6FWGFnHeAggOgOdC5Mz6n7OCJji1NjRE9DslY1Jmus/7Ii2GRcxDlDpmgntX+f5coFQgvlEUB22Hxr5pZsHK5mvlM+HgSArKRtXSX17DFNVa9a1KjowZhDKyDnlHGRlOUMTkn0FUfFYeM4J3XqkGWSA/+wBmooDmUQ9KHpvYpDL5i3cbD8Y77+82YPycODV6glDTSu2eN' >> /tmp/debug.keystore.b64
+          echo '4dfBHaNKYd+Uh/GbZlgGDV/FwyjZCMJCeZ4AvdM+jDD8Isyj1P2dTFfiebCjlT9OUaZTyvT4QNWiCZyscv7JtDgh5mTyakMP+wIyg/oQP9iYQI0BuRttBcaZGdGbQkcKQOwKvL5ZW93Ky2G67tm0TiTRReur3cAZE/JlzUbqzgdA48ZiqokpqvXEq/gOiO6U49hLM6P4OpHzksBtTB4Wjnoyxoa2zO2a0HzDDz+ZfNGWalEaZ7ndxM6yJTarbH0V/Ohu0LGggVyCqOi9jLZra8LiN5M6oQpoMe12azjEINTGRxpywpyCt3/hVrevP8yOaW571opEuftJR5s69TaEttoH7sTHHbCremaymGKU6rfcu2i1gl8Lw/EpAqWO2m3KVJeRFg698MaY+8jR' >> /tmp/debug.keystore.b64
+          echo 'E2cNTMBAGtVPXwd/SnzZj7LUkwGZoOMHNOC+T0G0RVkdErPiOPaEeZTpHrI+ESTXu79kCQ1S7gjpqggkWyztWYsEVHXt/T1O7fbNVrI9rmT4J03bbuRje+NI1qYgo2d5lRtl/upaxKft22eKHoVjZwu6Jgw91DXCswqXVGFzfXT4+HU9nAJg6I8xS8lpEhSOpcjB5D5/tX0zeg+LbzU7vyPAUWUBmIdr76lBkfKgdlOdsXatlFxDng8XeLDmqZ4JLv8lOoOm4ispqkuhJJrG3eG/BCm9YVLF7k0WWw3AG2UkEj2zMa8Q6O/cbLPiy+WLGRCrLXnXQhJmqY5rAAt62PYiKAxheNSe62pZu6zkAkdKy745gD8kliLG15U7BCqV56ELNcTgSdOuoq35' >> /tmp/debug.keystore.b64
+          echo 'UTKUm5FJRJszOEzWp23ZUCYGrvSjTm5L5z7Uj67IUt0O4SPCVg+jbINp+2DuOe8dN+vLWFSj6dzn0PnIOAIowkvtmVArpx1p5uhjlzZShd+FD1tE3dtaugEG5EhYQ+PkxCgp+dTLWPP4NF3CTe+WIv3oLd/2ECkHn7vOjpy/WrpKz7neKEAvOQ5ewH+c5EmGrI0pHXMO521qJuBCh7ZfzXY2S5r/dw/ARVkRIJqg9f+3nD5G9Gd8FfH63zBNMDEwDQYJYIZIAWUDBAIBBQAEIJ4tD3cmFKr1R26OGK0jWVt9ZaBtZXMRdVzTfEd48+M+BBTN9J5YcfVnrcXUc4FhIW2uRUqQdgICJxA=' >> /tmp/debug.keystore.b64
+          base64 -d /tmp/debug.keystore.b64 > ~/.android/debug.keystore
+          rm /tmp/debug.keystore.b64
+          test -s ~/.android/debug.keystore && echo "keystore OK"
+
+      - name: Build debug APK
+        run: ./gradlew assembleDebug --stacktrace
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: LiquidDrop-Debug
+          path: app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Publish APK as release (direct download, no zip)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: debug-latest
+          name: LiquidDrop debug (latest)
+          body: APK debug más reciente, compilación automática.
+          files: app/build/outputs/apk/debug/app-debug.apk
