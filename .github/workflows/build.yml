@@ -36,3 +36,11 @@ jobs:
         with:
           name: LiquidDrop-Debug
           path: app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Publish APK as release (direct download, no zip)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: debug-latest
+          name: LiquidDrop debug (latest)
+          body: APK debug más reciente, compilación automática.
+          files: app/build/outputs/apk/debug/app-debug.apk
