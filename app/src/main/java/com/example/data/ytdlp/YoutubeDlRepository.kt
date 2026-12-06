@@ -521,7 +521,7 @@ class YoutubeDlRepository(private val context: Context) {
                 }
                 // Preferir opus 251, luego 250, luego aac 140, o mayor bitrate.
                 val preferred = intArrayOf(251, 250, 140, 139, 249)
-                val chosen = preferred.firstNotNullOfOrNull { itag ->
+                val chosen = preferred.toList().firstNotNullOfOrNull { itag ->
                     audio.firstOrNull { it.optInt("itag") == itag }
                 } ?: audio.maxByOrNull { it.optInt("bitrate") }
                 val chosenUrl = chosen?.optString("url")
