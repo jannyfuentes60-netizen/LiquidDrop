@@ -8,17 +8,16 @@ import com.example.LiquidDropApp
 import com.example.data.local.DownloadEntity
 import com.example.data.local.SearchHistoryEntity
 import com.example.data.local.UserDownloadPreferences
+import com.example.data.ytdlp.YoutubeDlRepository.HomeSection
 import com.example.model.AudioFormatOption
 import com.example.model.DownloadConfig
 import com.example.model.DownloadMode
 import com.example.model.DownloadStatus
 import com.example.model.EngineInitState
 import com.example.model.MediaItem
-import com.example.model.RecommendationCategory
 import com.example.model.VideoFormatOption
 import com.example.player.PlayerState
 import com.example.player.PlayerTrack
-import com.example.ui.components.YoutubeWebPlayerController
 import androidx.media3.exoplayer.ExoPlayer
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -37,10 +36,10 @@ data class DiscoverUiState(
     val searchResults: List<MediaItem> = emptyList(),
     val hasSearched: Boolean = false,
     val searchError: String? = null,
-    val selectedCategory: RecommendationCategory = RecommendationCategory.FOR_YOU,
-    val recommendations: List<MediaItem> = emptyList(),
-    val isLoadingRecommendations: Boolean = true,
-    val recommendationsError: String? = null,
+    val homeSections: List<HomeSection> = emptyList(),
+    val isLoadingHomeSections: Boolean = true,
+    val isResolvingStream: Boolean = false,
+    val resolvingTitle: String? = null,
     val selectedMediaForMenu: MediaItem? = null,
     val isLoadingMenuMetadata: Boolean = false
 )
@@ -71,11 +70,6 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
 
     val player: ExoPlayer
         get() = container.playerManager.player
-
-    val previewController = YoutubeWebPlayerController()
-
-    private val _previewMedia = MutableStateFlow<MediaItem?>(null)
-    val previewMedia: StateFlow<MediaItem?> = _previewMedia.asStateFlow()
 
     private val _isPlayerExpanded = MutableStateFlow(false)
     val isPlayerExpanded: StateFlow<Boolean> = _isPlayerExpanded.asStateFlow()
@@ -132,26 +126,50 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
         container.playerManager.playQueue(tracks, index)
     }
 
-    fun previewMedia(item: MediaItem) {
-        container.playerManager.stop()
-        collapsePlayer()
-        _previewMedia.update { item }
+    // Reproduce por STREAM (sin descargar nada): resuelve la URL directa
+    // con yt-dlp y la pasa al ExoPlayer que ya existe. Canción = solo
+    // sonido con la imagen; video = video en el reproductor completo.
+    private var streamJob: Job? = null
+
+    fun playStream(item: MediaItem, isVideo: Boolean) {
+        streamJob?.cancel()
+        streamJob = viewModelScope.launch {
+            _discoverState.update {
+                it.copy(isResolvingStream = true, resolvingTitle = item.title, searchError = null)
+            }
+            val result = container.youtubeDlRepository.resolveStreamUrl(item, isVideo)
+            result.fold(
+                onSuccess = { url ->
+                    _discoverState.update {
+                        it.copy(isResolvingStream = false, resolvingTitle = null)
+                    }
+                    container.playerManager.playStream(
+                        url,
+                        item.title,
+                        item.channel,
+                        item.thumbnailUrl,
+                        isVideo
+                    )
+                    expandPlayer()
+                },
+                onFailure = { error ->
+                    _discoverState.update {
+                        it.copy(
+                            isResolvingStream = false,
+                            resolvingTitle = null,
+                            searchError = error.message ?: "No se pudo reproducir esta rola."
+                        )
+                    }
+                }
+            )
+        }
     }
 
-    fun closePreview() {
-        _previewMedia.update { null }
-    }
-
-    fun openFormatMenuFromPreview(item: MediaItem) {
-        closePreview()
-        openFormatMenu(item)
-    }
-
-    private var recommendationJob: Job? = null
+    private var homeSectionsJob: Job? = null
     private var menuMetadataJob: Job? = null
 
     init {
-        loadRecommendations(RecommendationCategory.FOR_YOU)
+        loadHomeSections()
     }
 
     fun onQueryChange(newQuery: String) {
@@ -237,35 +255,22 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
         }
     }
 
-    fun selectCategory(category: RecommendationCategory) {
-        _discoverState.update { it.copy(selectedCategory = category) }
-        loadRecommendations(category)
-    }
-
-    fun loadRecommendations(category: RecommendationCategory = _discoverState.value.selectedCategory) {
-        recommendationJob?.cancel()
-        recommendationJob = viewModelScope.launch {
-            _discoverState.update {
-                it.copy(isLoadingRecommendations = true, recommendationsError = null)
-            }
-            val topHistory = container.database.searchHistoryDao().getTopQueries().map { it.query }
-            val result = container.youtubeDlRepository.fetchRecommendations(category, topHistory)
+    // Secciones del inicio: cada una que falle o venga vacía simplemente
+    // no se muestra, sin errores ni placeholders.
+    fun loadHomeSections() {
+        homeSectionsJob?.cancel()
+        homeSectionsJob = viewModelScope.launch {
+            _discoverState.update { it.copy(isLoadingHomeSections = true) }
+            val result = container.youtubeDlRepository.fetchHomeSections()
             result.fold(
-                onSuccess = { items ->
+                onSuccess = { sections ->
                     _discoverState.update {
-                        it.copy(
-                            isLoadingRecommendations = false,
-                            recommendations = items,
-                            recommendationsError = null
-                        )
+                        it.copy(isLoadingHomeSections = false, homeSections = sections)
                     }
                 },
-                onFailure = { error ->
+                onFailure = {
                     _discoverState.update {
-                        it.copy(
-                            isLoadingRecommendations = false,
-                            recommendationsError = error.message ?: "No se pudieron cargar recomendaciones."
-                        )
+                        it.copy(isLoadingHomeSections = false, homeSections = emptyList())
                     }
                 }
             )

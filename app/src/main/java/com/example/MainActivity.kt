@@ -81,11 +81,9 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.example.model.DownloadConfig
-import com.example.model.MediaItem
 import com.example.ui.components.ExpressiveFormatMenuOverlay
 import com.example.ui.components.FullPlayerScreen
 import com.example.ui.components.MiniPlayerBar
-import com.example.ui.components.YoutubePreviewScreen
 import com.example.ui.screens.DiscoverScreen
 import com.example.ui.screens.DownloadsScreen
 import com.example.ui.screens.SettingsScreen
@@ -143,7 +141,6 @@ private fun LiquidDropMainApp(viewModel: MainViewModel) {
     val userPrefs by viewModel.userPreferences.collectAsStateWithLifecycle()
     val playerState by viewModel.playerState.collectAsStateWithLifecycle()
     val isPlayerExpanded by viewModel.isPlayerExpanded.collectAsStateWithLifecycle()
-    val previewMedia by viewModel.previewMedia.collectAsStateWithLifecycle()
 
     val pendingDownloadConfig = remember { mutableStateOf<DownloadConfig?>(null) }
 
@@ -276,14 +273,12 @@ private fun LiquidDropMainApp(viewModel: MainViewModel) {
                             composable<DiscoverRoute> {
                                 DiscoverScreen(
                                     state = discoverState,
-                                    engineState = engineState,
                                     recentQueries = recentQueries,
                                     onQueryChange = viewModel::onQueryChange,
                                     onSubmitQuery = viewModel::submitQuery,
                                     onClearSearch = viewModel::clearSearch,
-                                    onSelectCategory = viewModel::selectCategory,
-                                    onRetryRecommendations = { viewModel.loadRecommendations() },
-                                    onCardClick = viewModel::previewMedia,
+                                    onCardClick = { viewModel.playStream(it, isVideo = false) },
+                                    onVideoClick = { viewModel.playStream(it, isVideo = true) },
                                     onDownloadClick = viewModel::openFormatMenu,
                                     bottomContentPadding = PaddingValues(
                                         bottom = if (isExpandedWidth) 24.dp else 104.dp
@@ -429,26 +424,6 @@ private fun LiquidDropMainApp(viewModel: MainViewModel) {
                     onSeekRelative = viewModel::seekRelative,
                     onPlayTrack = viewModel::playQueueTrack
                 )
-            }
-
-            val lastPreviewMedia = remember { mutableStateOf<MediaItem?>(null) }
-            if (previewMedia != null) lastPreviewMedia.value = previewMedia
-            AnimatedVisibility(
-                visible = previewMedia != null,
-                enter = slideInVertically { it } + fadeIn(),
-                exit = slideOutVertically { it } + fadeOut()
-            ) {
-                lastPreviewMedia.value?.let { media ->
-                    BackHandler {
-                        viewModel.closePreview()
-                    }
-                    YoutubePreviewScreen(
-                        media = media,
-                        controller = viewModel.previewController,
-                        onDownloadClick = { viewModel.openFormatMenuFromPreview(media) },
-                        onClose = viewModel::closePreview
-                    )
-                }
             }
         }
     }

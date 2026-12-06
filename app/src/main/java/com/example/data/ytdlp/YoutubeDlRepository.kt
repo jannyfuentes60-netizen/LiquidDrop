@@ -13,7 +13,6 @@ import com.example.model.DownloadConfig
 import com.example.model.DownloadMode
 import com.example.model.MediaItem
 import com.example.model.QualityOption
-import com.example.model.RecommendationCategory
 import com.example.model.defaultAudioQualities
 import com.example.model.defaultVideoQualities
 import com.example.model.formatBytes
@@ -21,6 +20,10 @@ import com.example.util.AppLog
 import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLRequest
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -105,6 +108,21 @@ class YoutubeDlRepository(private val context: Context) {
             size > 10
     }
 
+    // Una sección del inicio: título + rolas reales de esa búsqueda.
+    // Si la búsqueda falla o viene vacía, la sección simplemente no se muestra.
+    data class HomeSection(val title: String, val items: List<MediaItem>)
+
+    // Caché corta de URLs de stream (TTL 10 min, LRU 10): las URLs de
+    // googlevideo caducan, pero resolver una tarda varios segundos.
+    private data class CachedStream(val url: String, val resolvedAtMs: Long)
+
+    private val streamCache = object : LinkedHashMap<String, CachedStream>(10, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachedStream>): Boolean =
+            size > 10
+    }
+
+    private val streamCacheTtlMs = 10L * 60L * 1000L
+
     fun extractYoutubeUrl(rawText: String?): String? {
         if (rawText.isNullOrBlank()) return null
         val match = youtubeUrlRegex.find(rawText.trim())
@@ -174,17 +192,99 @@ class YoutubeDlRepository(private val context: Context) {
             }.onFailure { AppLog.logAction(context, "yt-dlp buscar FALLO: ${it.message}") }
         }
 
-    suspend fun fetchRecommendations(
-        category: RecommendationCategory,
-        historyQueries: List<String>
-    ): Result<List<MediaItem>> = withContext(Dispatchers.IO) {
-        val effectiveQuery = if (category == RecommendationCategory.FOR_YOU && historyQueries.isNotEmpty()) {
-            historyQueries.first()
-        } else {
-            category.searchQuery
+    // Secciones del inicio, solo música: cada una es una búsqueda curada en
+    // YouTube (la página de music.youtube.com no la puede extraer yt-dlp:
+    // el home da "Unsupported URL" y /charts da 404). Se cargan en paralelo
+    // (máximo 3 a la vez, para no saturar el teléfono) y cada sección que
+    // falle o venga vacía simplemente no se muestra.
+    suspend fun fetchHomeSections(): Result<List<HomeSection>> = withContext(Dispatchers.IO) {
+        runCatching {
+            LiquidDropApp.awaitEngineReady()
+            val sections = listOf(
+                "Éxitos del momento" to "top canciones 2026",
+                "Tendencias" to "música tendencia hoy",
+                "Regional mexicano" to "regional mexicano éxitos",
+                "Corridos" to "corridos 2026",
+                "Reguetón" to "regueton éxitos 2026",
+                "Pop en español" to "pop en español éxitos"
+            )
+            val semaphore = Semaphore(3)
+            coroutineScope {
+                sections.map { (title, query) ->
+                    async {
+                        semaphore.withPermit {
+                            runCatching { searchYouTube(query, limit = 10).getOrThrow() }
+                                .map { items -> HomeSection(title, items) }
+                                .getOrNull()
+                                ?.takeIf { it.items.isNotEmpty() }
+                        }
+                    }
+                }.awaitAll().filterNotNull()
+            }
         }
-        searchYouTube(effectiveQuery, limit = 10)
     }
+
+    // Resuelve la URL directa de stream de una rola o video, SIN descargar
+    // nada: yt-dlp solo saca la metadata y la URL (-g). Audio: mejor
+    // audio-only; video: mejor mp4 progresivo ≤720p con audio (un solo
+    // archivo, para que ExoPlayer lo reproduzca directo).
+    // Intento 1 con el cliente android (el mismo de las descargas, que jala
+    // en el teléfono); intento 2 con los clientes por defecto de yt-dlp
+    // (en algunas sesiones YouTube le da al cliente android solo formatos
+    // SABR sin URL de audio).
+    suspend fun resolveStreamUrl(media: MediaItem, isVideo: Boolean): Result<String> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                LiquidDropApp.awaitEngineReady()
+                val cacheKey = "${media.id}:${if (isVideo) "v" else "a"}"
+                val now = System.currentTimeMillis()
+                val cached = synchronized(streamCache) {
+                    streamCache[cacheKey]?.takeIf { now - it.resolvedAtMs < streamCacheTtlMs }?.url
+                }
+                if (cached != null) return@runCatching cached
+
+                val targetUrl = media.webpageUrl
+                val formatSelector = if (isVideo) {
+                    "best[height<=720][acodec!=none]/best[acodec!=none]"
+                } else {
+                    "bestaudio/best"
+                }
+                var lastError: Throwable? = null
+                for (useAndroidClient in listOf(true, false)) {
+                    val request = YoutubeDLRequest(targetUrl).apply {
+                        addOption("-f", formatSelector)
+                        addOption("-g")
+                        addOption("--no-playlist")
+                        addOption("--no-warnings")
+                        addOption("--skip-download")
+                        if (useAndroidClient) {
+                            addOption("--extractor-args", "youtube:player_client=android")
+                        }
+                    }
+                    AppLog.logAction(
+                        context,
+                        "yt-dlp stream: ${media.title} (${if (isVideo) "video" else "audio"}) " +
+                            "cliente=${if (useAndroidClient) "android" else "defecto"}"
+                    )
+                    val outcome = runCatching {
+                        val response = YoutubeDL.getInstance().execute(request)
+                        response.out.lines().firstOrNull { it.startsWith("http") }
+                            ?.trim()?.takeIf { it.isNotEmpty() }
+                            ?: error("yt-dlp no devolvió URL de stream")
+                    }
+                    if (outcome.isSuccess) {
+                        val url = outcome.getOrThrow()
+                        synchronized(streamCache) {
+                            streamCache[cacheKey] = CachedStream(url, now)
+                        }
+                        return@runCatching url
+                    }
+                    lastError = outcome.exceptionOrNull()
+                    AppLog.logAction(context, "yt-dlp stream FALLO: ${lastError?.message}")
+                }
+                throw lastError ?: error("No se pudo resolver el stream")
+            }
+        }
 
     suspend fun executeDownload(
         downloadId: String,

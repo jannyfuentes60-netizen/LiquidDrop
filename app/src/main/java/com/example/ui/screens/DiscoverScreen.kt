@@ -33,19 +33,16 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Clear
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Share
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.FilledTonalButton
@@ -59,7 +56,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
@@ -75,26 +71,21 @@ import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.local.SearchHistoryEntity
-import com.example.model.EngineInitState
+import com.example.data.ytdlp.YoutubeDlRepository.HomeSection
 import com.example.model.MediaItem
-import com.example.model.RecommendationCategory
 import com.example.model.formatDuration
 import com.example.ui.components.ExpressiveSelectableChip
-import com.example.ui.theme.StatusSuccess
-import com.example.ui.theme.StatusSuccessDark
 import com.example.ui.viewmodel.DiscoverUiState
 
 @Composable
 fun DiscoverScreen(
     state: DiscoverUiState,
-    engineState: EngineInitState,
     recentQueries: List<SearchHistoryEntity>,
     onQueryChange: (String) -> Unit,
     onSubmitQuery: (String?) -> Unit,
     onClearSearch: () -> Unit,
-    onSelectCategory: (RecommendationCategory) -> Unit,
-    onRetryRecommendations: () -> Unit,
     onCardClick: (MediaItem) -> Unit,
+    onVideoClick: (MediaItem) -> Unit,
     onDownloadClick: (MediaItem) -> Unit,
     bottomContentPadding: PaddingValues = PaddingValues(bottom = 104.dp),
     modifier: Modifier = Modifier
@@ -121,23 +112,12 @@ fun DiscoverScreen(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // Encabezado PocoyiTUBE Music: logo (personaje sin fondo) +
-            // nombre, con un degradado aqua sutil detrás.
+            // Encabezado: solo el icono y el nombre, sin nada más.
             item(span = { GridItemSpan(columns) }) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(24.dp))
-                        .background(
-                            Brush.verticalGradient(
-                                listOf(
-                                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f),
-                                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.15f),
-                                    Color.Transparent
-                                )
-                            )
-                        )
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                        .padding(horizontal = 4.dp, vertical = 6.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -146,20 +126,11 @@ fun DiscoverScreen(
                         contentDescription = stringResource(R.string.app_name),
                         modifier = Modifier.size(48.dp)
                     )
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = stringResource(R.string.app_name),
-                            style = MaterialTheme.typography.headlineSmall,
-                            color = MaterialTheme.colorScheme.onBackground
-                        )
-                        Text(
-                            text = "YouTube con yt-dlp • Búsqueda y enlaces",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-
-                    EngineStatusBadge(engineState = engineState)
+                    Text(
+                        text = stringResource(R.string.app_name),
+                        style = MaterialTheme.typography.headlineSmall,
+                        color = MaterialTheme.colorScheme.onBackground
+                    )
                 }
             }
 
@@ -216,6 +187,12 @@ fun DiscoverScreen(
                                 modifier = Modifier.padding(14.dp)
                             )
                         }
+                    }
+
+                    if (state.isResolvingStream) {
+                        ExpressiveLoadingBlock(
+                            label = "Cargando ${state.resolvingTitle ?: "rola"}…"
+                        )
                     }
                 }
             }
@@ -299,94 +276,27 @@ fun DiscoverScreen(
                         MediaFlatCard(
                             item = item,
                             onClick = { onCardClick(item) },
+                            onVideoClick = { onVideoClick(item) },
                             onDownloadClick = { onDownloadClick(item) }
                         )
                     }
                 }
             } else {
-                item(span = { GridItemSpan(columns) }) {
-                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.AutoAwesome,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(20.dp)
-                            )
-                            Text(
-                                text = stringResource(R.string.section_recommendations),
-                                style = MaterialTheme.typography.titleLarge,
-                                color = MaterialTheme.colorScheme.onBackground
-                            )
-                        }
-
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            items(RecommendationCategory.entries) { category ->
-                                ExpressiveSelectableChip(
-                                    label = category.title,
-                                    selected = state.selectedCategory == category,
-                                    onClick = { onSelectCategory(category) },
-                                    modifier = Modifier.testTag("category_chip_${category.name}")
-                                )
-                            }
-                        }
+                // Inicio solo-música: secciones horizontales con rolas
+                // reales de YouTube. Cada sección que falle o venga vacía
+                // simplemente no se muestra.
+                if (state.isLoadingHomeSections && state.homeSections.isEmpty()) {
+                    item(span = { GridItemSpan(columns) }) {
+                        ExpressiveLoadingBlock(label = "Cargando música…")
                     }
-                }
-
-                when {
-                    state.isLoadingRecommendations -> {
+                } else {
+                    state.homeSections.forEach { section ->
                         item(span = { GridItemSpan(columns) }) {
-                            ExpressiveLoadingBlock(label = stringResource(R.string.loading_recommendations))
-                        }
-                    }
-
-                    state.recommendationsError != null && state.recommendations.isEmpty() -> {
-                        item(span = { GridItemSpan(columns) }) {
-                            Surface(
-                                shape = RoundedCornerShape(22.dp),
-                                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                                tonalElevation = 0.dp,
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(20.dp),
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                                ) {
-                                    Text(
-                                        text = state.recommendationsError,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                    Button(
-                                        onClick = onRetryRecommendations,
-                                        elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp),
-                                        modifier = Modifier.testTag("retry_recommendations_button")
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Refresh,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(8.dp))
-                                        Text(stringResource(R.string.label_retry))
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    else -> {
-                        items(state.recommendations, key = { "rec_${it.id}" }) { item ->
-                            MediaFlatCard(
-                                item = item,
-                                onClick = { onCardClick(item) },
-                                onDownloadClick = { onDownloadClick(item) }
+                            MusicHomeSection(
+                                section = section,
+                                onCardClick = onCardClick,
+                                onVideoClick = onVideoClick,
+                                onDownloadClick = onDownloadClick
                             )
                         }
                     }
@@ -397,42 +307,143 @@ fun DiscoverScreen(
 }
 
 @Composable
-private fun EngineStatusBadge(engineState: EngineInitState) {
-    val (dotColor, label) = when (engineState) {
-        is EngineInitState.Idle -> MaterialTheme.colorScheme.onSurfaceVariant to "Motor en espera"
-        is EngineInitState.Initializing -> MaterialTheme.colorScheme.primary to "Iniciando..."
-        is EngineInitState.Ready -> {
-            val green = if (MaterialTheme.colorScheme.background.red < 0.5f) {
-                StatusSuccessDark
-            } else {
-                StatusSuccess
+private fun MusicHomeSection(
+    section: HomeSection,
+    onCardClick: (MediaItem) -> Unit,
+    onVideoClick: (MediaItem) -> Unit,
+    onDownloadClick: (MediaItem) -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text(
+            text = section.title,
+            style = MaterialTheme.typography.titleLarge,
+            color = MaterialTheme.colorScheme.onBackground
+        )
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            items(section.items, key = { "home_${section.title}_${it.id}" }) { item ->
+                MusicCard(
+                    item = item,
+                    onClick = { onCardClick(item) },
+                    onVideoClick = { onVideoClick(item) },
+                    onDownloadClick = { onDownloadClick(item) }
+                )
             }
-            green to "yt-dlp listo"
         }
-        is EngineInitState.Error -> MaterialTheme.colorScheme.error to "Error motor"
     }
+}
 
+@Composable
+private fun MusicCard(
+    item: MediaItem,
+    onClick: () -> Unit,
+    onVideoClick: () -> Unit,
+    onDownloadClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
     Surface(
-        shape = CircleShape,
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        tonalElevation = 0.dp
+        onClick = onClick,
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp,
+        modifier = modifier
+            .width(148.dp)
+            .testTag("music_card_${item.id}")
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
             Box(
                 modifier = Modifier
-                    .size(8.dp)
-                    .clip(CircleShape)
-                    .background(dotColor)
-            )
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurface
-            )
+                    .fillMaxWidth()
+                    .aspectRatio(1f)
+                    .padding(8.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(MaterialTheme.colorScheme.surfaceContainerHighest)
+            ) {
+                AsyncImage(
+                    model = item.thumbnailUrl,
+                    contentDescription = item.title,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+                Surface(
+                    shape = CircleShape,
+                    color = Color.Black.copy(alpha = 0.55f),
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .size(40.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Rounded.PlayArrow,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                }
+                if (item.durationSeconds > 0L) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = Color.Black.copy(alpha = 0.78f),
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(8.dp)
+                    ) {
+                        Text(
+                            text = formatDuration(item.durationSeconds),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
+                }
+            }
+
+            Column(
+                modifier = Modifier.padding(start = 12.dp, end = 12.dp, bottom = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    text = item.title,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = item.channel,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(top = 4.dp)
+                ) {
+                    FilledTonalIconButton(
+                        onClick = onVideoClick,
+                        modifier = Modifier.size(36.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Movie,
+                            contentDescription = "Ver video",
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    FilledTonalIconButton(
+                        onClick = onDownloadClick,
+                        modifier = Modifier.size(36.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Download,
+                            contentDescription = stringResource(R.string.label_download_now),
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+            }
         }
     }
 }
@@ -556,6 +567,7 @@ private fun ExpressiveSearchBar(
 fun MediaFlatCard(
     item: MediaItem,
     onClick: () -> Unit,
+    onVideoClick: () -> Unit = {},
     onDownloadClick: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -642,6 +654,13 @@ fun MediaFlatCard(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                FilledTonalIconButton(onClick = onVideoClick) {
+                    Icon(
+                        imageVector = Icons.Rounded.Movie,
+                        contentDescription = "Ver video"
                     )
                 }
 

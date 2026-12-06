@@ -50,18 +50,6 @@ data class DownloadConfig(
     val includeSubtitles: Boolean
 )
 
-enum class RecommendationCategory(
-    val title: String,
-    val searchQuery: String
-) {
-    FOR_YOU("Para ti", "tendencias musica tecnologia hoy"),
-    TRENDING("Tendencias", "videos virales tendencias youtube"),
-    MUSIC("Música", "official music video hits"),
-    TECH("Tecnología", "review tecnologia smartphones ia"),
-    GAMING("Gaming", "gaming gameplay trailers"),
-    PODCASTS("Podcasts", "podcast entrevista español completo")
-}
-
 enum class DownloadStatus(val value: String) {
     QUEUED("QUEUED"),
     DOWNLOADING("DOWNLOADING"),

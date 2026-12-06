@@ -133,7 +133,10 @@ class PlayerManager(private val context: Context) {
             uri = url,
             isVideo = isVideo
         )
-        AppLog.logAction(context, "player playStream: $title ($url)")
+        AppLog.logAction(
+            context,
+            "player playStream: $title (${if (isVideo) "video" else "audio"})"
+        )
         originalQueue = listOf(track)
         _state.update { it.copy(queue = listOf(track), current = track, currentIndex = 0, shuffle = false) }
         player.setMediaItem(track.toMediaItem("0"))
