@@ -1,8 +1,5 @@
 package com.example.ui.screens
 
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -11,11 +8,9 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -24,29 +19,11 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.Bolt
-import androidx.compose.material.icons.rounded.Clear
-import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.Download
-import androidx.compose.material.icons.rounded.History
-import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Movie
-import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.Share
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilledIconButton
-import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -57,42 +34,30 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalClipboardManager
-import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.R
-import com.example.data.local.SearchHistoryEntity
 import com.example.data.ytdlp.YoutubeDlRepository.HomeSection
 import com.example.model.MediaItem
-import com.example.model.formatDuration
-import com.example.ui.components.ExpressiveSelectableChip
 import com.example.ui.viewmodel.DiscoverUiState
 
+// Inicio (Explorar): solo el encabezado y las secciones de música de
+// YouTube Music. La búsqueda vive en su propia pestaña "Buscar" del
+// menú de abajo.
 @Composable
 fun DiscoverScreen(
     state: DiscoverUiState,
-    recentQueries: List<SearchHistoryEntity>,
-    onQueryChange: (String) -> Unit,
-    onSubmitQuery: (String?) -> Unit,
-    onClearSearch: () -> Unit,
     onCardClick: (MediaItem, List<MediaItem>) -> Unit,
     onVideoClick: (MediaItem, List<MediaItem>) -> Unit,
     onDownloadClick: (MediaItem) -> Unit,
     bottomContentPadding: PaddingValues = PaddingValues(bottom = 104.dp),
     modifier: Modifier = Modifier
 ) {
-    val clipboardManager = LocalClipboardManager.current
-    val keyboardController = LocalSoftwareKeyboardController.current
-
     BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
@@ -134,171 +99,30 @@ fun DiscoverScreen(
                 }
             }
 
-            // Flat M3 Search & Paste Link bar
-            item(span = { GridItemSpan(columns) }) {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    ExpressiveSearchBar(
-                        query = state.query,
-                        isLoading = state.isAnalyzingLink || state.isSearching,
-                        onQueryChange = onQueryChange,
-                        onPasteClick = {
-                            val clip = clipboardManager.getText()?.text?.trim().orEmpty()
-                            if (clip.isNotEmpty()) {
-                                onQueryChange(clip)
-                                onSubmitQuery(clip)
-                                keyboardController?.hide()
-                            }
-                        },
-                        onClearClick = onClearSearch,
-                        onSubmit = {
-                            keyboardController?.hide()
-                            onSubmitQuery(null)
-                        }
+            if (state.isResolvingStream) {
+                item(span = { GridItemSpan(columns) }) {
+                    ExpressiveLoadingBlock(
+                        label = "Cargando ${state.resolvingTitle ?: "rola"}…"
                     )
-
-                    if (recentQueries.isNotEmpty() && !state.hasSearched) {
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            items(recentQueries, key = { it.query }) { entry ->
-                                ExpressiveSelectableChip(
-                                    label = entry.query,
-                                    selected = false,
-                                    leadingIcon = Icons.Rounded.History,
-                                    onClick = {
-                                        keyboardController?.hide()
-                                        onSubmitQuery(entry.query)
-                                    },
-                                    modifier = Modifier.testTag("history_chip_${entry.query}")
-                                )
-                            }
-                        }
-                    }
-
-                    if (state.searchError != null) {
-                        Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = MaterialTheme.colorScheme.errorContainer,
-                            tonalElevation = 0.dp,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(
-                                text = state.searchError,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onErrorContainer,
-                                modifier = Modifier.padding(14.dp)
-                            )
-                        }
-                    }
-
-                    if (state.isResolvingStream) {
-                        ExpressiveLoadingBlock(
-                            label = "Cargando ${state.resolvingTitle ?: "rola"}…"
-                        )
-                    }
                 }
             }
 
-            // Flat tonal tip card for sharing from YouTube
-            if (!state.hasSearched) {
+            // Inicio solo-música: secciones horizontales con rolas
+            // reales de YouTube. Cada sección que falle o venga vacía
+            // simplemente no se muestra.
+            if (state.isLoadingHomeSections && state.homeSections.isEmpty()) {
                 item(span = { GridItemSpan(columns) }) {
-                    Surface(
-                        shape = RoundedCornerShape(22.dp),
-                        color = MaterialTheme.colorScheme.secondaryContainer,
-                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                        tonalElevation = 0.dp,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(16.dp),
-                            horizontalArrangement = Arrangement.spacedBy(14.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Surface(
-                                shape = CircleShape,
-                                color = MaterialTheme.colorScheme.primary,
-                                contentColor = MaterialTheme.colorScheme.onPrimary,
-                                modifier = Modifier.size(42.dp)
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Share,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                }
-                            }
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "Menú flotante desde YouTube",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                Text(
-                                    text = stringResource(R.string.share_tip_banner),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f)
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
-            if (state.hasSearched) {
-                item(span = { GridItemSpan(columns) }) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = stringResource(R.string.section_search_results),
-                            style = MaterialTheme.typography.titleLarge,
-                            color = MaterialTheme.colorScheme.onBackground
-                        )
-                        ExpressiveSelectableChip(
-                            label = "Recomendados",
-                            leadingIcon = Icons.AutoMirrored.Rounded.ArrowBack,
-                            selected = false,
-                            onClick = onClearSearch,
-                            modifier = Modifier.testTag("back_to_recommendations_button")
-                        )
-                    }
-                }
-
-                if (state.isSearching) {
-                    item(span = { GridItemSpan(columns) }) {
-                        ExpressiveLoadingBlock(label = stringResource(R.string.searching_youtube))
-                    }
-                } else {
-                    items(state.searchResults, key = { "search_${it.id}" }) { item ->
-                        MediaFlatCard(
-                            item = item,
-                            onClick = { onCardClick(item, state.searchResults) },
-                            onVideoClick = { onVideoClick(item, state.searchResults) },
-                            onDownloadClick = { onDownloadClick(item) }
-                        )
-                    }
+                    ExpressiveLoadingBlock(label = "Cargando música…")
                 }
             } else {
-                // Inicio solo-música: secciones horizontales con rolas
-                // reales de YouTube. Cada sección que falle o venga vacía
-                // simplemente no se muestra.
-                if (state.isLoadingHomeSections && state.homeSections.isEmpty()) {
+                state.homeSections.forEach { section ->
                     item(span = { GridItemSpan(columns) }) {
-                        ExpressiveLoadingBlock(label = "Cargando música…")
-                    }
-                } else {
-                    state.homeSections.forEach { section ->
-                        item(span = { GridItemSpan(columns) }) {
-                            MusicHomeSection(
-                                section = section,
-                                onCardClick = onCardClick,
-                                onVideoClick = onVideoClick,
-                                onDownloadClick = onDownloadClick
-                            )
-                        }
+                        MusicHomeSection(
+                            section = section,
+                            onCardClick = onCardClick,
+                            onVideoClick = onVideoClick,
+                            onDownloadClick = onDownloadClick
+                        )
                     }
                 }
             }
@@ -313,13 +137,13 @@ private fun MusicHomeSection(
     onVideoClick: (MediaItem, List<MediaItem>) -> Unit,
     onDownloadClick: (MediaItem) -> Unit
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Text(
             text = section.title,
             style = MaterialTheme.typography.titleLarge,
             color = MaterialTheme.colorScheme.onBackground
         )
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
             items(section.items, key = { "home_${section.title}_${it.id}" }) { item ->
                 MusicCard(
                     item = item,
@@ -340,14 +164,15 @@ private fun MusicCard(
     onDownloadClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    // Tarjeta limpia tipo Apple Music: sin fondo, la imagen manda.
     Surface(
         onClick = onClick,
-        shape = RoundedCornerShape(20.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = RoundedCornerShape(12.dp),
+        color = Color.Transparent,
         tonalElevation = 0.dp,
         shadowElevation = 0.dp,
         modifier = modifier
-            .width(148.dp)
+            .width(152.dp)
             .testTag("music_card_${item.id}")
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
@@ -355,9 +180,8 @@ private fun MusicCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .aspectRatio(1f)
-                    .padding(8.dp)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(MaterialTheme.colorScheme.surfaceContainerHighest)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(MaterialTheme.colorScheme.surfaceContainerLow)
             ) {
                 AsyncImage(
                     model = item.thumbnailUrl,
@@ -365,42 +189,10 @@ private fun MusicCard(
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
                 )
-                Surface(
-                    shape = CircleShape,
-                    color = Color.Black.copy(alpha = 0.55f),
-                    modifier = Modifier
-                        .align(Alignment.Center)
-                        .size(40.dp)
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Rounded.PlayArrow,
-                            contentDescription = null,
-                            tint = Color.White,
-                            modifier = Modifier.size(22.dp)
-                        )
-                    }
-                }
-                if (item.durationSeconds > 0L) {
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = Color.Black.copy(alpha = 0.78f),
-                        modifier = Modifier
-                            .align(Alignment.BottomEnd)
-                            .padding(8.dp)
-                    ) {
-                        Text(
-                            text = formatDuration(item.durationSeconds),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = Color.White,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                        )
-                    }
-                }
             }
 
             Column(
-                modifier = Modifier.padding(start = 12.dp, end = 12.dp, bottom = 12.dp),
+                modifier = Modifier.padding(start = 2.dp, end = 2.dp, top = 8.dp, bottom = 4.dp),
                 verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 Text(
@@ -418,288 +210,34 @@ private fun MusicCard(
                     overflow = TextOverflow.Ellipsis
                 )
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.padding(top = 4.dp)
+                    modifier = Modifier.padding(top = 2.dp)
                 ) {
-                    FilledTonalIconButton(
+                    IconButton(
                         onClick = onVideoClick,
-                        modifier = Modifier.size(36.dp)
+                        modifier = Modifier.size(32.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Movie,
                             contentDescription = "Ver video",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(18.dp)
                         )
                     }
-                    FilledTonalIconButton(
+                    IconButton(
                         onClick = onDownloadClick,
-                        modifier = Modifier.size(36.dp)
+                        modifier = Modifier.size(32.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Download,
                             contentDescription = stringResource(R.string.label_download_now),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(18.dp)
                         )
                     }
                 }
             }
-        }
-    }
-}
-
-@Composable
-private fun ExpressiveSearchBar(
-    query: String,
-    isLoading: Boolean,
-    onQueryChange: (String) -> Unit,
-    onPasteClick: () -> Unit,
-    onClearClick: () -> Unit,
-    onSubmit: () -> Unit
-) {
-    val looksLikeLink = query.contains("http", ignoreCase = true) ||
-        query.contains("youtu", ignoreCase = true)
-
-    Surface(
-        shape = CircleShape,
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        tonalElevation = 0.dp,
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(58.dp)
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Icon(
-                imageVector = if (looksLikeLink) Icons.Rounded.Link else Icons.Rounded.Search,
-                contentDescription = null,
-                tint = if (looksLikeLink) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(22.dp)
-            )
-
-            Box(
-                modifier = Modifier.weight(1f),
-                contentAlignment = Alignment.CenterStart
-            ) {
-                if (query.isEmpty()) {
-                    Text(
-                        text = stringResource(R.string.search_hint),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                BasicTextField(
-                    value = query,
-                    onValueChange = onQueryChange,
-                    singleLine = true,
-                    textStyle = MaterialTheme.typography.bodyLarge.copy(
-                        color = MaterialTheme.colorScheme.onSurface
-                    ),
-                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                    keyboardActions = KeyboardActions(onSearch = { onSubmit() }),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("search_input")
-                )
-            }
-
-            if (isLoading) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(22.dp),
-                    strokeWidth = 2.5.dp
-                )
-            } else if (query.isNotEmpty()) {
-                IconButton(
-                    onClick = onClearClick,
-                    modifier = Modifier.testTag("clear_search_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Clear,
-                        contentDescription = stringResource(R.string.clear_search),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            } else {
-                FilledTonalButton(
-                    onClick = onPasteClick,
-                    contentPadding = PaddingValues(horizontal = 12.dp),
-                    modifier = Modifier
-                        .height(38.dp)
-                        .testTag("paste_link_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.ContentPaste,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = stringResource(R.string.paste_link_action),
-                        style = MaterialTheme.typography.labelMedium
-                    )
-                }
-            }
-
-            AnimatedVisibility(visible = query.isNotBlank() && !isLoading, enter = fadeIn(), exit = fadeOut()) {
-                FilledIconButton(
-                    onClick = onSubmit,
-                    modifier = Modifier.testTag("submit_search_button")
-                ) {
-                    Icon(
-                        imageVector = if (looksLikeLink) Icons.Rounded.Bolt else Icons.Rounded.Search,
-                        contentDescription = stringResource(R.string.analyze_link_action)
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-fun MediaFlatCard(
-    item: MediaItem,
-    onClick: () -> Unit,
-    onVideoClick: () -> Unit = {},
-    onDownloadClick: () -> Unit = {},
-    modifier: Modifier = Modifier
-) {
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(22.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        tonalElevation = 0.dp,
-        shadowElevation = 0.dp,
-        modifier = modifier
-            .fillMaxWidth()
-            .testTag("media_card_${item.id}")
-    ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(16f / 9f)
-                    .padding(10.dp)
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(MaterialTheme.colorScheme.surfaceContainerHighest)
-            ) {
-                AsyncImage(
-                    model = item.thumbnailUrl,
-                    contentDescription = item.title,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
-                Surface(
-                    shape = CircleShape,
-                    color = Color.Black.copy(alpha = 0.55f),
-                    modifier = Modifier
-                        .align(Alignment.Center)
-                        .size(44.dp)
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Rounded.PlayArrow,
-                            contentDescription = null,
-                            tint = Color.White,
-                            modifier = Modifier.size(24.dp)
-                        )
-                    }
-                }
-                if (item.durationSeconds > 0L) {
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = Color.Black.copy(alpha = 0.78f),
-                        modifier = Modifier
-                            .align(Alignment.BottomEnd)
-                            .padding(8.dp)
-                    ) {
-                        Text(
-                            text = formatDuration(item.durationSeconds),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = Color.White,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                        )
-                    }
-                }
-            }
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 14.dp, end = 12.dp, bottom = 14.dp, top = 2.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(3.dp)
-                ) {
-                    Text(
-                        text = item.title,
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = item.channel,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-
-                FilledTonalIconButton(onClick = onVideoClick) {
-                    Icon(
-                        imageVector = Icons.Rounded.Movie,
-                        contentDescription = "Ver video"
-                    )
-                }
-
-                FilledTonalIconButton(onClick = onDownloadClick) {
-                    Icon(
-                        imageVector = Icons.Rounded.Download,
-                        contentDescription = stringResource(R.string.label_download_now)
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun ExpressiveLoadingBlock(label: String) {
-    Surface(
-        shape = RoundedCornerShape(22.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        tonalElevation = 0.dp,
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(24.dp),
-            horizontalArrangement = Arrangement.Center,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            CircularProgressIndicator(
-                modifier = Modifier.size(26.dp),
-                strokeWidth = 2.8.dp
-            )
-            Spacer(modifier = Modifier.width(14.dp))
-            Text(
-                text = label,
-                style = MaterialTheme.typography.bodyLarge,
-                color = MaterialTheme.colorScheme.onSurface
-            )
         }
     }
 }

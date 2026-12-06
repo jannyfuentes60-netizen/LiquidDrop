@@ -49,7 +49,12 @@ data class DiscoverUiState(
     val isResolvingStream: Boolean = false,
     val resolvingTitle: String? = null,
     val selectedMediaForMenu: MediaItem? = null,
-    val isLoadingMenuMetadata: Boolean = false
+    val isLoadingMenuMetadata: Boolean = false,
+    // Lista abierta (playlist/álbum/artista de YT Music): su portada,
+    // su nombre y sus rolas para elegir. Null = ninguna abierta.
+    val selectedList: MediaItem? = null,
+    val listTracks: List<MediaItem> = emptyList(),
+    val isLoadingList: Boolean = false
 )
 
 class MainViewModel(private val container: AppContainer) : ViewModel() {
@@ -146,16 +151,15 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
 
     fun playStream(item: MediaItem, isVideo: Boolean, queueContext: List<MediaItem> = emptyList()) {
         // Una playlist/álbum/artista de YT Music no es una rola: se abre
-        // su lista y suena la primera con las demás en cola.
+        // su pantalla de lista para elegir qué escuchar, no suena sola.
         if (item.browseId != null) {
-            playPlaylist(item)
+            openList(item)
             return
         }
         streamJob?.cancel()
-        playlistJob?.cancel()
         // Cola: la rola tocada + las siguientes canciones de su lista
         // (máx. 10). Las playlists dentro de la lista se saltan: no son
-        // una rola suelta y suenan por su propio camino (playPlaylist).
+        // una rola suelta y se abren por su propio camino (openList).
         val startIndex = queueContext.indexOfFirst { it.id == item.id }.takeIf { it >= 0 } ?: 0
         val queueItems = if (queueContext.isEmpty()) {
             listOf(item)
@@ -269,39 +273,69 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
         AppLog.logAction(container.application, "stream FALLO (${item.title}): $detail")
     }
 
-    private var playlistJob: Job? = null
+    private var listJob: Job? = null
 
-    // Reproduce una playlist/álbum/artista de YT Music: segundo browse
-    // para sacar sus rolas, suena la primera en cuanto se resuelve su
-    // stream y el resto se va agregando a la cola en segundo plano.
-    // El reproductor se abre al instante; si la lista no se puede abrir
-    // o la primera rola no resuelve, se avisa (nunca silencioso).
-    private fun playPlaylist(item: MediaItem) {
+    // Abre la pantalla de una playlist/álbum/artista de YT Music: su
+    // portada, su nombre y su lista de rolas para elegir. No suena nada
+    // sola: el usuario elige desde la lista (botón Reproducir o picarle
+    // a una rola). Si no se puede abrir, se avisa (nunca silencioso).
+    fun openList(item: MediaItem) {
         val browseId = item.browseId ?: return
         streamJob?.cancel()
-        playlistJob?.cancel()
-        container.playerManager.showLoadingTrack(
-            item.title, item.channel, item.thumbnailUrl, isVideo = false
-        )
-        expandPlayer()
-        playlistJob = viewModelScope.launch {
-            _discoverState.update {
-                it.copy(isResolvingStream = true, resolvingTitle = item.title, searchError = null)
-            }
+        listJob?.cancel()
+        _discoverState.update {
+            it.copy(selectedList = item, listTracks = emptyList(), isLoadingList = true, searchError = null)
+        }
+        listJob = viewModelScope.launch {
             val tracks = container.youtubeDlRepository
                 .fetchBrowseTracks(browseId, item.browseParams)
                 .getOrNull().orEmpty()
             if (tracks.isEmpty()) {
-                _discoverState.update { it.copy(isResolvingStream = false, resolvingTitle = null) }
-                failStream(item, "lista vacía")
-                return@launch
+                _discoverState.update {
+                    it.copy(selectedList = null, isLoadingList = false)
+                }
+                Toast.makeText(
+                    container.application,
+                    "No se pudo abrir la lista, inténtalo de nuevo",
+                    Toast.LENGTH_LONG
+                ).show()
+                AppLog.logAction(container.application, "lista FALLO (${item.title}): vacía")
+            } else {
+                _discoverState.update {
+                    it.copy(listTracks = tracks, isLoadingList = false)
+                }
             }
-            val first = tracks.first()
+        }
+    }
+
+    fun closeList() {
+        listJob?.cancel()
+        _discoverState.update {
+            it.copy(selectedList = null, listTracks = emptyList(), isLoadingList = false)
+        }
+    }
+
+    // Reproducir la lista abierta (botón grande de su pantalla): suena
+    // en orden desde la primera, con el resto en cola. El reproductor
+    // se abre al instante; si la primera rola no resuelve, se avisa.
+    fun playListFromDetail() {
+        val tracks = _discoverState.value.listTracks
+        if (tracks.isEmpty()) return
+        val first = tracks.first()
+        streamJob?.cancel()
+        container.playerManager.showLoadingTrack(
+            first.title, first.channel, first.thumbnailUrl, isVideo = false
+        )
+        expandPlayer()
+        streamJob = viewModelScope.launch {
+            _discoverState.update {
+                it.copy(isResolvingStream = true, resolvingTitle = first.title, searchError = null)
+            }
             val firstUrl = container.youtubeDlRepository
                 .resolveStreamUrl(first, isVideo = false).getOrNull()
             if (firstUrl == null) {
                 _discoverState.update { it.copy(isResolvingStream = false, resolvingTitle = null) }
-                failStream(item, "sin URL de stream")
+                failStream(first, "sin URL de stream")
                 return@launch
             }
             _discoverState.update { it.copy(isResolvingStream = false, resolvingTitle = null) }
@@ -315,6 +349,40 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
             // Prefetch: la siguiente rola primero y el resto en segundo
             // plano (máx. 20), igual que en playStream.
             resolveAndAppendTail(tracks.drop(1).take(20), isVideo = false)
+        }
+    }
+
+    // Picarle a una rola de la lista abierta: suena con las siguientes
+    // de esa lista en cola.
+    fun playListTrack(index: Int) {
+        val tracks = _discoverState.value.listTracks
+        if (index !in tracks.indices) return
+        val item = tracks[index]
+        streamJob?.cancel()
+        container.playerManager.showLoadingTrack(
+            item.title, item.channel, item.thumbnailUrl, isVideo = false
+        )
+        expandPlayer()
+        streamJob = viewModelScope.launch {
+            _discoverState.update {
+                it.copy(isResolvingStream = true, resolvingTitle = item.title, searchError = null)
+            }
+            val url = container.youtubeDlRepository
+                .resolveStreamUrl(item, isVideo = false).getOrNull()
+            if (url == null) {
+                _discoverState.update { it.copy(isResolvingStream = false, resolvingTitle = null) }
+                failStream(item, "sin URL de stream")
+                return@launch
+            }
+            _discoverState.update { it.copy(isResolvingStream = false, resolvingTitle = null) }
+            container.playerManager.playStream(
+                url,
+                item.title,
+                item.channel,
+                item.thumbnailUrl,
+                isVideo = false
+            )
+            resolveAndAppendTail(tracks.drop(index + 1).take(10), isVideo = false)
         }
     }
 

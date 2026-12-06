@@ -271,7 +271,7 @@ fun SettingsScreen(
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
-                            text = "Videos en Movies/LiquidDrop • Audios en Music/LiquidDrop",
+                            text = "Videos en Movies/PocoyiTUBE Music • Audios en Music/PocoyiTUBE Music",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )

@@ -15,13 +15,13 @@ import java.util.Locale
 
 /**
  * Registro de acciones y de fallos en texto plano, en la carpeta pública
- * Descargas/LiquidDrop del teléfono (visible en la app Archivos):
+ * Descargas/"PocoyiTUBE Music" del teléfono (visible en la app Archivos):
  *
- * - Descargas/LiquidDrop/last_action.log — última acción antes de cada
+ * - Descargas/"PocoyiTUBE Music"/last_action.log — última acción antes de cada
  *   llamada nativa (yt-dlp, ExoPlayer). Se escribe de forma síncrona
  *   (append + flush) ANTES de la llamada, así que si la app se cierra
  *   la última línea dice qué estaba haciendo.
- * - Descargas/LiquidDrop/crash.log — fecha/hora + stacktrace completo
+ * - Descargas/"PocoyiTUBE Music"/crash.log — fecha/hora + stacktrace completo
  *   de cada cierre no controlado (uncaught exception).
  *
  * El registro nunca debe tumbar la app: todo va dentro de runCatching.
@@ -30,13 +30,13 @@ import java.util.Locale
  */
 object AppLog {
 
-    const val LOG_DIR_NAME = "LiquidDrop"
+    const val LOG_DIR_NAME = "PocoyiTUBE Music"
     const val ACTION_LOG_NAME = "last_action.log"
     const val CRASH_LOG_NAME = "crash.log"
 
     /** Rutas exactas para el usuario (carpeta pública Descargas). */
-    const val ACTION_LOG_PATH = "Descargas/LiquidDrop/last_action.log"
-    const val CRASH_LOG_PATH = "Descargas/LiquidDrop/crash.log"
+    const val ACTION_LOG_PATH = "Descargas/PocoyiTUBE Music/last_action.log"
+    const val CRASH_LOG_PATH = "Descargas/PocoyiTUBE Music/crash.log"
 
     private const val RELATIVE_PATH = "Download/$LOG_DIR_NAME"
 

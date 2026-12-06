@@ -43,7 +43,7 @@ class LiquidDropApp : Application() {
     override fun onCreate() {
         super.onCreate()
         // Registro de fallos global: escribe el stacktrace en
-        // Descargas/LiquidDrop/crash.log antes de que el proceso muera.
+        // Descargas/"PocoyiTUBE Music"/crash.log antes de que el proceso muera.
         AppLog.installCrashHandler(this)
         appInstance = this
         container = AppContainer(this)

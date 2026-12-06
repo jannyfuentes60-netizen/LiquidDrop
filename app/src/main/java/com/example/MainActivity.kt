@@ -42,9 +42,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Explore
+import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Explore
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
@@ -86,6 +88,8 @@ import com.example.ui.components.FullPlayerScreen
 import com.example.ui.components.MiniPlayerBar
 import com.example.ui.screens.DiscoverScreen
 import com.example.ui.screens.DownloadsScreen
+import com.example.ui.screens.ListDetailScreen
+import com.example.ui.screens.SearchScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.theme.LiquidDropTheme
 import com.example.ui.viewmodel.MainViewModel
@@ -94,6 +98,9 @@ import kotlinx.serialization.Serializable
 
 @Serializable
 data object DiscoverRoute
+
+@Serializable
+data object SearchRoute
 
 @Serializable
 data object DownloadsRoute
@@ -181,6 +188,13 @@ private fun LiquidDropMainApp(viewModel: MainViewModel) {
                 selectedIcon = Icons.Rounded.Explore,
                 unselectedIcon = Icons.Outlined.Explore,
                 testTag = "nav_discover"
+            ),
+            NavDestinationItem(
+                route = SearchRoute,
+                labelRes = R.string.nav_search,
+                selectedIcon = Icons.Rounded.Search,
+                unselectedIcon = Icons.Outlined.Search,
+                testTag = "nav_search"
             ),
             NavDestinationItem(
                 route = DownloadsRoute,
@@ -272,6 +286,18 @@ private fun LiquidDropMainApp(viewModel: MainViewModel) {
                         ) {
                             composable<DiscoverRoute> {
                                 DiscoverScreen(
+                                    state = discoverState,
+                                    onCardClick = { item, list -> viewModel.playStream(item, isVideo = false, queueContext = list) },
+                                    onVideoClick = { item, list -> viewModel.playStream(item, isVideo = true, queueContext = list) },
+                                    onDownloadClick = viewModel::openFormatMenu,
+                                    bottomContentPadding = PaddingValues(
+                                        bottom = if (isExpandedWidth) 24.dp else 104.dp
+                                    )
+                                )
+                            }
+
+                            composable<SearchRoute> {
+                                SearchScreen(
                                     state = discoverState,
                                     recentQueries = recentQueries,
                                     onQueryChange = viewModel::onQueryChange,
@@ -398,6 +424,28 @@ private fun LiquidDropMainApp(viewModel: MainViewModel) {
                         initialPreferences = userPrefs,
                         onDismiss = viewModel::dismissFormatMenu,
                         onDownloadConfirmed = { cfg -> triggerDownloadWithPermissionCheck(cfg) }
+                    )
+                }
+            }
+
+            val selectedList = discoverState.selectedList
+            AnimatedVisibility(
+                visible = selectedList != null,
+                enter = fadeIn() + slideInVertically { it / 4 },
+                exit = fadeOut() + slideOutVertically { it / 4 }
+            ) {
+                selectedList?.let { list ->
+                    BackHandler {
+                        viewModel.closeList()
+                    }
+                    ListDetailScreen(
+                        list = list,
+                        tracks = discoverState.listTracks,
+                        isLoading = discoverState.isLoadingList,
+                        onClose = viewModel::closeList,
+                        onPlayAll = viewModel::playListFromDetail,
+                        onTrackClick = viewModel::playListTrack,
+                        onDownloadClick = viewModel::openFormatMenu
                     )
                 }
             }

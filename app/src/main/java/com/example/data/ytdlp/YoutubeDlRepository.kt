@@ -462,19 +462,119 @@ class YoutubeDlRepository(private val context: Context) {
         return largestThumbnail(thumbnails)
     }
 
+    // Resolve RÁPIDO con la API interna de YouTube (youtubei player,
+    // cliente VISIONOS): un solo POST HTTP en Kotlin, sin Python ni
+    // yt-dlp. Verificado: ~0.7 s y 5 audios con URL directa (251, 140,
+    // 250, 139, 249). Los clientes ANDROID/IOS/WEB_REMIX ya NO dan URL
+    // (solo SABR, formatos sin URL), por eso el yt-dlp viejo fallaba y
+    // el resolve con Python tarda ~25 s. Si no hay URL, se usa el
+    // resolve con yt-dlp (plan B). La key es la pública embebida de
+    // YouTube (la usan todos los clientes).
+    private fun resolveViaVisionOs(videoId: String, isVideo: Boolean): String? {
+        val url = URL(
+            "https://www.youtube.com/youtubei/v1/player" +
+                "?key=AIzaSyAO_FJ2SlqU8Q4STEHLGCilw_Y9_11qcW8"
+        )
+        val body = "{\"context\":{\"client\":{\"clientName\":\"VISIONOS\"," +
+            "\"clientVersion\":\"1.02\",\"deviceMake\":\"Apple\"," +
+            "\"deviceModel\":\"RealityDevice17,1\",\"osName\":\"visionOS\"," +
+            "\"osVersion\":\"26.5.23O471\",\"hl\":\"es\",\"gl\":\"MX\"}}," +
+            "\"videoId\":\"$videoId\",\"contentCheckOk\":true,\"racyCheckOk\":true}"
+        val started = System.currentTimeMillis()
+        val connection = (url.openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            connectTimeout = 10000
+            readTimeout = 10000
+            doOutput = true
+            setRequestProperty("Content-Type", "application/json")
+            setRequestProperty(
+                "User-Agent",
+                "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 " +
+                    "(KHTML, like Gecko) Version/26.0 Safari/605.1.15"
+            )
+        }
+        try {
+            connection.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+            if (connection.responseCode != HttpURLConnection.HTTP_OK) {
+                AppLog.logAction(context, "visionOS player FALLO: HTTP ${connection.responseCode}")
+                return null
+            }
+            val text = connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            val root = JSONObject(text)
+            if (root.optJSONObject("playabilityStatus")?.optString("status") != "OK") {
+                AppLog.logAction(context, "visionOS player: no reproducible")
+                return null
+            }
+            val sd = root.optJSONObject("streamingData") ?: return null
+            val formats = mutableListOf<JSONObject>()
+            sd.optJSONArray("adaptiveFormats")?.let { arr ->
+                for (i in 0 until arr.length()) arr.optJSONObject(i)?.let { formats += it }
+            }
+            sd.optJSONArray("formats")?.let { arr ->
+                for (i in 0 until arr.length()) arr.optJSONObject(i)?.let { formats += it }
+            }
+            val elapsed = System.currentTimeMillis() - started
+            if (!isVideo) {
+                val audio = formats.filter {
+                    it.optString("mimeType").startsWith("audio/") &&
+                        it.optString("url").isNotBlank()
+                }
+                // Preferir opus 251, luego 250, luego aac 140, o mayor bitrate.
+                val preferred = intArrayOf(251, 250, 140, 139, 249)
+                val chosen = preferred.firstNotNullOfOrNull { itag ->
+                    audio.firstOrNull { it.optInt("itag") == itag }
+                } ?: audio.maxByOrNull { it.optInt("bitrate") }
+                val chosenUrl = chosen?.optString("url")
+                if (!chosenUrl.isNullOrBlank()) {
+                    AppLog.logAction(
+                        context,
+                        "visionOS stream: itag ${chosen.optInt("itag")} en ${elapsed}ms"
+                    )
+                    return chosenUrl
+                }
+                AppLog.logAction(context, "visionOS stream: sin audio con URL (${elapsed}ms)")
+                return null
+            } else {
+                // Video: progresivo ≤720p con audio (mimeType con mp4a) y URL.
+                val video = formats.filter {
+                    val mime = it.optString("mimeType")
+                    mime.startsWith("video/") && it.optString("url").isNotBlank() &&
+                        it.optInt("width", 0) in 1..720 && mime.contains("mp4a")
+                }.maxByOrNull { it.optInt("width") }
+                val videoUrl = video?.optString("url")
+                if (!videoUrl.isNullOrBlank()) {
+                    AppLog.logAction(
+                        context,
+                        "visionOS video: ${video.optInt("width")}p en ${elapsed}ms"
+                    )
+                    return videoUrl
+                }
+                // Sin progresivo: manifest DASH o HLS (ExoPlayer los reproduce).
+                val manifest = sd.optString("dashManifestUrl").takeIf { it.isNotBlank() }
+                    ?: sd.optString("hlsManifestUrl").takeIf { it.isNotBlank() }
+                if (manifest != null) {
+                    AppLog.logAction(context, "visionOS video: manifest en ${elapsed}ms")
+                    return manifest
+                }
+                AppLog.logAction(context, "visionOS video: sin formato con URL (${elapsed}ms)")
+                return null
+            }
+        } catch (e: Exception) {
+            AppLog.logAction(context, "visionOS player FALLO: ${e.message}")
+            return null
+        } finally {
+            connection.disconnect()
+        }
+    }
+
     // Resuelve la URL directa de stream de una rola o video, SIN descargar
-    // nada: yt-dlp solo saca la metadata y la URL (-g). Audio: mejor
-    // audio-only; video: mejor mp4 progresivo ≤720p con audio (un solo
-    // archivo, para que ExoPlayer lo reproduzca directo).
-    // Directo con los clientes por defecto de yt-dlp: el cliente android
-    // ya NO sirve para streams, hoy YouTube le devuelve 0 URLs (formatos
-    // SABR sin URL directa) y solo hace perder ~10 s por intento. Se
-    // reintenta una vez si el primer intento falla. Requiere el yt-dlp
-    // actualizado (el incluido, 2025.11.12, tampoco saca URLs).
+    // nada. Primero visionOS (POST directo, <1 s, sin arrancar Python);
+    // si no da URL, plan B con yt-dlp (-g). Audio: mejor audio-only;
+    // video: mejor mp4 progresivo ≤720p con audio (un solo archivo,
+    // para que ExoPlayer lo reproduzca directo).
     suspend fun resolveStreamUrl(media: MediaItem, isVideo: Boolean): Result<String> =
         withContext(Dispatchers.IO) {
             runCatching {
-                LiquidDropApp.awaitEngineReady()
                 val cacheKey = "${media.id}:${if (isVideo) "v" else "a"}"
                 val now = System.currentTimeMillis()
                 val cached = synchronized(streamCache) {
@@ -482,6 +582,27 @@ class YoutubeDlRepository(private val context: Context) {
                 }
                 if (cached != null) return@runCatching cached
 
+                // 1) visionOS: rápido y sin motor.
+                val videoId = media.id.takeIf { it.matches(Regex("[\\w-]{11}")) }
+                    ?: extractVideoId(media.webpageUrl)
+                val fastUrl = videoId?.let {
+                    runCatching { resolveViaVisionOs(it, isVideo) }.getOrNull()
+                }
+                if (!fastUrl.isNullOrBlank()) {
+                    synchronized(streamCache) {
+                        streamCache[cacheKey] = CachedStream(fastUrl, now)
+                    }
+                    return@runCatching fastUrl
+                }
+
+                // 2) Plan B: yt-dlp -g (necesita el motor). Directo con
+                // los clientes por defecto de yt-dlp: el cliente android
+                // ya NO sirve para streams, hoy YouTube le devuelve 0
+                // URLs (formatos SABR sin URL directa) y solo hace perder
+                // ~10 s por intento. Se reintenta una vez si el primer
+                // intento falla. Requiere el yt-dlp actualizado (el
+                // incluido, 2025.11.12, tampoco saca URLs).
+                LiquidDropApp.awaitEngineReady()
                 val targetUrl = media.webpageUrl
                 val formatSelector = if (isVideo) {
                     "best[height<=720][acodec!=none]/best[acodec!=none]"
@@ -728,10 +849,10 @@ class YoutubeDlRepository(private val context: Context) {
             val resolver = context.contentResolver
             val (collection, relativePath) = if (isAudio) {
                 MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY) to
-                    "${Environment.DIRECTORY_MUSIC}/LiquidDrop"
+                    "${Environment.DIRECTORY_MUSIC}/PocoyiTUBE Music"
             } else {
                 MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY) to
-                    "${Environment.DIRECTORY_MOVIES}/LiquidDrop"
+                    "${Environment.DIRECTORY_MOVIES}/PocoyiTUBE Music"
             }
 
             val values = ContentValues().apply {
@@ -771,12 +892,12 @@ class YoutubeDlRepository(private val context: Context) {
     ): DownloadedFileResult {
         val publicDir = File(
             Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
-            "LiquidDrop"
+            "PocoyiTUBE Music"
         )
         val destDir = if (publicDir.exists() || publicDir.mkdirs()) {
             publicDir
         } else {
-            File(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "LiquidDrop").apply {
+            File(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "PocoyiTUBE Music").apply {
                 mkdirs()
             }
         }
