@@ -3,10 +3,13 @@ package com.example.player
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
+import com.example.util.AppLog
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -43,7 +46,11 @@ data class PlayerState(
 
 class PlayerManager(private val context: Context) {
 
-    val player: ExoPlayer = ExoPlayer.Builder(context).build()
+    // Wake lock parcial: la CPU no se duerme a mitad de una rola local en
+    // segundo plano; sin esto la reproducción se corta al apagar la pantalla.
+    val player: ExoPlayer = ExoPlayer.Builder(context)
+        .setWakeMode(C.WAKE_MODE_LOCAL)
+        .build()
 
     private val _state = MutableStateFlow(PlayerState())
     val state: StateFlow<PlayerState> = _state.asStateFlow()
@@ -73,11 +80,33 @@ class PlayerManager(private val context: Context) {
                 }
                 updatePosition()
             }
+
+            override fun onPlayerError(error: PlaybackException) {
+                // Un archivo local malo no debe cerrar la app: se registra y
+                // se salta a la siguiente rola; si no hay más, se queda parado.
+                AppLog.logAction(
+                    context,
+                    "player ERROR: ${error.errorCodeName} ${error.message} " +
+                        "(rola=${_state.value.current?.title})"
+                )
+                if (player.hasNextMediaItem()) {
+                    player.seekToNextMediaItem()
+                    player.prepare()
+                    player.play()
+                } else {
+                    stopTicker()
+                    _state.update { it.copy(isPlaying = false, isBuffering = false) }
+                }
+            }
         })
     }
 
     fun playQueue(tracks: List<PlayerTrack>, index: Int) {
         if (tracks.isEmpty() || index !in tracks.indices) return
+        AppLog.logAction(
+            context,
+            "player playQueue: ${tracks[index].title} (${tracks.size} en cola)"
+        )
         originalQueue = tracks
         _state.update {
             it.copy(queue = tracks, current = tracks[index], currentIndex = index, shuffle = false)
@@ -104,6 +133,7 @@ class PlayerManager(private val context: Context) {
             uri = url,
             isVideo = isVideo
         )
+        AppLog.logAction(context, "player playStream: $title ($url)")
         originalQueue = listOf(track)
         _state.update { it.copy(queue = listOf(track), current = track, currentIndex = 0, shuffle = false) }
         player.setMediaItem(track.toMediaItem("0"))
@@ -186,6 +216,7 @@ class PlayerManager(private val context: Context) {
     }
 
     fun stop() {
+        AppLog.logAction(context, "player stop")
         stopTicker()
         player.stop()
         originalQueue = emptyList()
@@ -194,7 +225,9 @@ class PlayerManager(private val context: Context) {
     }
 
     fun release() {
+        AppLog.logAction(context, "player release")
         stopTicker()
+        runCatching { context.stopService(Intent(context, PlaybackService::class.java)) }
         player.release()
     }
 
@@ -214,11 +247,15 @@ class PlayerManager(private val context: Context) {
     }
 
     private fun updatePosition() {
-        _state.update {
-            it.copy(
-                positionMs = player.currentPosition.coerceAtLeast(0L),
-                durationMs = player.duration.coerceAtLeast(0L)
-            )
+        // Tras release() el player ya no admite consultas: no dejar que un
+        // ticker tardío tumbe la app con IllegalStateException.
+        runCatching {
+            _state.update {
+                it.copy(
+                    positionMs = player.currentPosition.coerceAtLeast(0L),
+                    durationMs = player.duration.coerceAtLeast(0L)
+                )
+            }
         }
     }
 

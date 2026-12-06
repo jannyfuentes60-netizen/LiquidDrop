@@ -82,7 +82,10 @@ val ExpressiveShapes = Shapes(
 @Composable
 fun LiquidDropTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
-    dynamicColor: Boolean = true,
+    // Sin color dinámico: la paleta curada Frutiger Aero (aqua/hoja) es la
+    // identidad de PocoyiTUBE Music; con dynamicColor=true el fondo de
+    // pantalla del teléfono la pisaba.
+    dynamicColor: Boolean = false,
     content: @Composable () -> Unit
 ) {
     val colorScheme = when {

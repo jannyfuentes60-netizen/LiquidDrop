@@ -1,0 +1,180 @@
+package com.example.util
+
+import android.content.ContentValues
+import android.content.Context
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
+import android.util.Log
+import java.io.File
+import java.io.FileOutputStream
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+/**
+ * Registro de acciones y de fallos en texto plano, en la carpeta pública
+ * Descargas/LiquidDrop del teléfono (visible en la app Archivos):
+ *
+ * - Descargas/LiquidDrop/last_action.log — última acción antes de cada
+ *   llamada nativa (yt-dlp, ExoPlayer). Se escribe de forma síncrona
+ *   (append + flush) ANTES de la llamada, así que si la app se cierra
+ *   la última línea dice qué estaba haciendo.
+ * - Descargas/LiquidDrop/crash.log — fecha/hora + stacktrace completo
+ *   de cada cierre no controlado (uncaught exception).
+ *
+ * El registro nunca debe tumbar la app: todo va dentro de runCatching.
+ * En Android 10+ se escribe por MediaStore (el acceso directo a la
+ * carpeta pública está restringido); en Android 9 o menos, por File.
+ */
+object AppLog {
+
+    const val LOG_DIR_NAME = "LiquidDrop"
+    const val ACTION_LOG_NAME = "last_action.log"
+    const val CRASH_LOG_NAME = "crash.log"
+
+    /** Rutas exactas para el usuario (carpeta pública Descargas). */
+    const val ACTION_LOG_PATH = "Descargas/LiquidDrop/last_action.log"
+    const val CRASH_LOG_PATH = "Descargas/LiquidDrop/crash.log"
+
+    private const val RELATIVE_PATH = "Download/$LOG_DIR_NAME"
+
+    private val lock = Any()
+
+    @Volatile
+    private var actionUri: Uri? = null
+
+    @Volatile
+    private var crashUri: Uri? = null
+
+    /** Una línea con fecha/hora en last_action.log. Llamar ANTES de la acción. */
+    fun logAction(context: Context, message: String) {
+        append(context, ACTION_LOG_NAME, "${timestamp()} $message\n")
+    }
+
+    /** Stacktrace completo en crash.log. */
+    fun logCrash(context: Context, throwable: Throwable) {
+        val text = "=== CRASH ${timestamp()} ===\n" +
+            Log.getStackTraceString(throwable) + "\n"
+        append(context, CRASH_LOG_NAME, text)
+    }
+
+    /**
+     * Instala el handler global de excepciones no controladas. Escribe el
+     * fallo en crash.log (y una línea en last_action.log) y después deja
+     * que el handler anterior haga lo normal (mostrar el diálogo de cierre).
+     */
+    fun installCrashHandler(context: Context) {
+        val appContext = context.applicationContext
+        val previous = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+            runCatching {
+                logCrash(appContext, throwable)
+                logAction(
+                    appContext,
+                    "CRASH en hilo ${thread.name}: " +
+                        "${throwable::class.java.simpleName}: ${throwable.message}"
+                )
+            }
+            previous?.uncaughtException(thread, throwable)
+        }
+    }
+
+    // SimpleDateFormat no es thread-safe, pero todo pasa por `lock`.
+    private fun timestamp(): String =
+        SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
+
+    private fun append(context: Context, fileName: String, text: String) {
+        synchronized(lock) {
+            runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    appendViaMediaStore(context, fileName, text)
+                } else {
+                    appendViaFile(fileName, text)
+                }
+            }
+        }
+    }
+
+    private fun appendViaMediaStore(context: Context, fileName: String, text: String) {
+        val resolver = context.contentResolver
+        var uri = cachedUri(fileName)
+        if (uri == null) {
+            uri = findDownloadUri(context, fileName) ?: insertDownloadUri(context, fileName)
+            setCachedUri(fileName, uri)
+        }
+        val target = uri ?: return
+        try {
+            resolver.openOutputStream(target, "wa")?.use { out ->
+                out.write(text.toByteArray(Charsets.UTF_8))
+                out.flush()
+            }
+        } catch (e: Exception) {
+            // El archivo pudo borrarse desde Archivos: crear uno nuevo y reintentar.
+            val fresh = insertDownloadUri(context, fileName) ?: return
+            setCachedUri(fileName, fresh)
+            runCatching {
+                resolver.openOutputStream(fresh, "wa")?.use { out ->
+                    out.write(text.toByteArray(Charsets.UTF_8))
+                    out.flush()
+                }
+            }
+        }
+    }
+
+    private fun cachedUri(fileName: String): Uri? =
+        if (fileName == ACTION_LOG_NAME) actionUri else crashUri
+
+    private fun setCachedUri(fileName: String, uri: Uri?) {
+        if (fileName == ACTION_LOG_NAME) actionUri = uri else crashUri = uri
+    }
+
+    private fun findDownloadUri(context: Context, fileName: String): Uri? {
+        val projection = arrayOf(MediaStore.Downloads._ID)
+        val selection =
+            "${MediaStore.Downloads.DISPLAY_NAME}=? AND ${MediaStore.Downloads.RELATIVE_PATH}=?"
+        val args = arrayOf(fileName, "$RELATIVE_PATH/")
+        context.contentResolver.query(
+            MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+            projection,
+            selection,
+            args,
+            null
+        )?.use { cursor ->
+            if (cursor.moveToFirst()) {
+                val id = cursor.getLong(0)
+                return Uri.withAppendedPath(
+                    MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                    id.toString()
+                )
+            }
+        }
+        return null
+    }
+
+    private fun insertDownloadUri(context: Context, fileName: String): Uri? {
+        val values = ContentValues().apply {
+            put(MediaStore.Downloads.DISPLAY_NAME, fileName)
+            put(MediaStore.Downloads.MIME_TYPE, "text/plain")
+            put(MediaStore.Downloads.RELATIVE_PATH, RELATIVE_PATH)
+        }
+        return context.contentResolver.insert(
+            MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+            values
+        )
+    }
+
+    @Suppress("DEPRECATION")
+    private fun appendViaFile(fileName: String, text: String) {
+        val dir = File(
+            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+            LOG_DIR_NAME
+        )
+        if (!dir.exists()) dir.mkdirs()
+        FileOutputStream(File(dir, fileName), true).use { out ->
+            out.write(text.toByteArray(Charsets.UTF_8))
+            out.flush()
+        }
+    }
+}

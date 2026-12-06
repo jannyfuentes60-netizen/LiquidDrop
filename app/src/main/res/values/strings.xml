@@ -1,6 +1,6 @@
 <resources>
-    <string name="app_name">LiquidDrop</string>
-    <string name="share_menu_label">Descargar con LiquidDrop</string>
+    <string name="app_name">PocoyiTUBE Music</string>
+    <string name="share_menu_label">Descargar con PocoyiTUBE Music</string>
 
     <string name="nav_discover">Explorar</string>
     <string name="nav_downloads">Descargas</string>
@@ -49,7 +49,7 @@
 
     <string name="empty_downloads_title">Sin descargas aún</string>
     <string name="empty_downloads_subtitle">Busca un video, pega un enlace o comparte directo desde la app de YouTube.</string>
-    <string name="share_tip_banner">Comparte cualquier video desde YouTube y elige LiquidDrop para abrir el menú flotante al instante.</string>
+    <string name="share_tip_banner">Comparte cualquier video desde YouTube y elige PocoyiTUBE Music para abrir el menú flotante al instante.</string>
 
     <string name="notif_channel_name">Descargas multimedia</string>
     <string name="notif_channel_desc">Progreso en tiempo real de tus descargas con yt-dlp</string>

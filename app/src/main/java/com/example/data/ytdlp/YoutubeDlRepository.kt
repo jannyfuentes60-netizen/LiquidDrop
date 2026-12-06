@@ -17,6 +17,7 @@ import com.example.model.RecommendationCategory
 import com.example.model.defaultAudioQualities
 import com.example.model.defaultVideoQualities
 import com.example.model.formatBytes
+import com.example.util.AppLog
 import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLRequest
 import kotlinx.coroutines.Dispatchers
@@ -136,12 +137,13 @@ class YoutubeDlRepository(private val context: Context) {
                     "youtube:player_client=android;player_skip=webpage,configs"
                 )
             }
+            AppLog.logAction(context, "yt-dlp dump-json: $cleanUrl")
             val response = YoutubeDL.getInstance().execute(request)
             val dto = json.decodeFromString<YtDlpDumpDto>(response.out)
             val media = mapDumpToMediaItem(dto, cleanUrl)
             videoId?.let { synchronized(detailsCache) { detailsCache[it] = media } }
             media
-        }
+        }.onFailure { AppLog.logAction(context, "yt-dlp dump-json FALLO: ${it.message}") }
     }
 
     private fun extractVideoId(url: String): String? {
@@ -164,10 +166,11 @@ class YoutubeDlRepository(private val context: Context) {
                     addOption("--no-warnings")
                     addOption("--skip-download")
                 }
+                AppLog.logAction(context, "yt-dlp buscar: $trimmed (limit $limit)")
                 val response = YoutubeDL.getInstance().execute(request)
                 val dump = json.decodeFromString<YtDlpDumpDto>(response.out)
                 parseEntries(dump)
-            }
+            }.onFailure { AppLog.logAction(context, "yt-dlp buscar FALLO: ${it.message}") }
         }
 
     suspend fun fetchRecommendations(
@@ -250,6 +253,10 @@ class YoutubeDlRepository(private val context: Context) {
                 addOption("-o", "${stagingDir.absolutePath}/%(title).80s.%(ext)s")
             }
 
+            AppLog.logAction(
+                context,
+                "yt-dlp descargar: ${config.media.title} (${config.media.webpageUrl}) modo=${config.mode}"
+            )
             YoutubeDL.getInstance().execute(request, downloadId) { progress, etaInSeconds, line ->
                 val cleanProgress = progress.coerceIn(0f, 100f)
                 onProgress(cleanProgress, etaInSeconds, line ?: "")
@@ -266,7 +273,7 @@ class YoutubeDlRepository(private val context: Context) {
             )
             stagingDir.deleteRecursively()
             savedResult
-        }
+        }.onFailure { AppLog.logAction(context, "yt-dlp descargar FALLO: ${it.message}") }
     }
 
     fun cancelDownload(downloadId: String) {

@@ -76,6 +76,9 @@ enum class DownloadStatus(val value: String) {
 }
 
 sealed class EngineInitState {
+    // El motor todavía no se ha pedido: con el arranque perezoso solo se
+    // inicializa al buscar, analizar un enlace o descargar.
+    data object Idle : EngineInitState()
     data object Initializing : EngineInitState()
     data object Ready : EngineInitState()
     data class Error(val message: String) : EngineInitState()
