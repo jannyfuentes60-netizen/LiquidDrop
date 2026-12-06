@@ -75,10 +75,10 @@ class PlayerManager(private val context: Context) {
     val player: ExoPlayer = ExoPlayer.Builder(context)
         .setWakeMode(C.WAKE_MODE_LOCAL)
         .setMediaSourceFactory(
-            DefaultMediaSourceFactory(
-                context,
-                DefaultDataSource.Factory(context, streamHttpDataSourceFactory)
-            )
+            DefaultMediaSourceFactory(context)
+                .setDataSourceFactory(
+                    DefaultDataSource.Factory(context, streamHttpDataSourceFactory)
+                )
         )
         .build()
 
