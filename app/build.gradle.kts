@@ -77,7 +77,7 @@ android {
       // Firma fija v1.5.1: si el workflow dejó el keystore fijo en
       // ~/.android/debug.keystore, se firma con él; si no, AGP usa su
       // debug keystore por defecto (build local).
-      val fixedKeystore = java.io.File(System.getProperty("user.home"), ".android/debug.keystore")
+      val fixedKeystore = File(System.getProperty("user.home"), ".android/debug.keystore")
       if (fixedKeystore.exists()) {
         signingConfig = signingConfigs.getByName("fixedDebug")
       }
