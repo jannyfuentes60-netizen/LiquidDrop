@@ -73,15 +73,8 @@ private data class YtDlpFormatDto(
     val vcodec: String? = null,
     val acodec: String? = null,
     val abr: Double? = null,
-    val url: String? = null,
     val filesize: Long? = null,
     @SerialName("filesize_approx") val filesizeApprox: Long? = null
-)
-
-data class StreamUrls(
-    val audioUrl: String?,
-    val videoUrl: String?,
-    val durationSeconds: Long
 )
 
 data class DownloadedFileResult(
@@ -148,47 +141,6 @@ class YoutubeDlRepository(private val context: Context) {
             val media = mapDumpToMediaItem(dto, cleanUrl)
             videoId?.let { synchronized(detailsCache) { detailsCache[it] = media } }
             media
-        }
-    }
-
-    // URLs directas de audio y video para la vista previa (sin descargar el archivo).
-    suspend fun fetchStreamUrls(rawUrl: String): Result<StreamUrls> = withContext(Dispatchers.IO) {
-        runCatching {
-            LiquidDropApp.awaitEngineReady()
-            val cleanUrl = extractYoutubeUrl(rawUrl) ?: rawUrl.trim()
-            val request = YoutubeDLRequest(cleanUrl).apply {
-                addOption("--dump-single-json")
-                addOption("--no-playlist")
-                addOption("--no-warnings")
-                addOption("--skip-download")
-                addOption(
-                    "--extractor-args",
-                    "youtube:player_client=android;player_skip=webpage,configs"
-                )
-            }
-            val response = YoutubeDL.getInstance().execute(request)
-            val dto = json.decodeFromString<YtDlpDumpDto>(response.out)
-            val formats = dto.formats.orEmpty()
-            val audioUrl = formats
-                .filter { (it.vcodec == "none" || it.vcodec == null) && it.acodec != "none" && !it.url.isNullOrBlank() }
-                .maxByOrNull { it.abr ?: 0.0 }
-                ?.url
-                ?: error("No se encontró flujo de audio para la vista previa.")
-            val videoUrl = formats
-                .filter {
-                    it.vcodec != "none" && it.vcodec != null && it.acodec != "none" &&
-                        it.ext == "mp4" && !it.url.isNullOrBlank()
-                }
-                .sortedWith(
-                    compareByDescending<YtDlpFormatDto> { (it.height ?: 0) <= 720 }
-                        .thenByDescending { it.height ?: 0 }
-                )
-                .firstOrNull()?.url
-            StreamUrls(
-                audioUrl = audioUrl,
-                videoUrl = videoUrl,
-                durationSeconds = dto.duration?.toLong() ?: 0L
-            )
         }
     }
 

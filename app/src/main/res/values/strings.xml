@@ -36,6 +36,10 @@
     <string name="label_delete">Eliminar</string>
     <string name="label_play">Reproducir</string>
     <string name="label_close">Cerrar</string>
+    <string name="label_up_next">A continuación</string>
+    <string name="label_repeat">Repetir</string>
+    <string name="label_shuffle">Aleatorio</string>
+    <string name="label_speed">Velocidad</string>
 
     <string name="engine_initializing">Inicializando motor yt-dlp...</string>
     <string name="engine_ready">Motor yt-dlp listo</string>

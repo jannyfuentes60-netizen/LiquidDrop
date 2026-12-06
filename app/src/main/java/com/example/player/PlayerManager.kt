@@ -26,6 +26,8 @@ data class PlayerTrack(
     val isVideo: Boolean
 )
 
+enum class RepeatMode { OFF, ALL, ONE }
+
 data class PlayerState(
     val current: PlayerTrack? = null,
     val queue: List<PlayerTrack> = emptyList(),
@@ -33,7 +35,10 @@ data class PlayerState(
     val durationMs: Long = 0L,
     val positionMs: Long = 0L,
     val isPlaying: Boolean = false,
-    val isBuffering: Boolean = false
+    val isBuffering: Boolean = false,
+    val repeatMode: RepeatMode = RepeatMode.OFF,
+    val shuffle: Boolean = false,
+    val playbackSpeed: Float = 1f
 )
 
 class PlayerManager(private val context: Context) {
@@ -45,6 +50,7 @@ class PlayerManager(private val context: Context) {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var tickerJob: Job? = null
+    private var originalQueue: List<PlayerTrack> = emptyList()
 
     init {
         player.addListener(object : Player.Listener {
@@ -72,13 +78,22 @@ class PlayerManager(private val context: Context) {
 
     fun playQueue(tracks: List<PlayerTrack>, index: Int) {
         if (tracks.isEmpty() || index !in tracks.indices) return
+        originalQueue = tracks
         _state.update {
-            it.copy(queue = tracks, current = tracks[index], currentIndex = index)
+            it.copy(queue = tracks, current = tracks[index], currentIndex = index, shuffle = false)
         }
-        player.setMediaItems(tracks.mapIndexed { i, track -> track.toMediaItem(i.toString()) }, index, 0L)
+        applyToPlayer(tracks, index, 0L)
         player.prepare()
         player.play()
         startPlaybackService()
+    }
+
+    private fun applyToPlayer(tracks: List<PlayerTrack>, index: Int, positionMs: Long) {
+        player.setMediaItems(
+            tracks.mapIndexed { i, track -> track.toMediaItem(i.toString()) },
+            index,
+            positionMs
+        )
     }
 
     fun playStream(url: String, title: String, channel: String, thumbnail: String, isVideo: Boolean) {
@@ -89,7 +104,8 @@ class PlayerManager(private val context: Context) {
             uri = url,
             isVideo = isVideo
         )
-        _state.update { it.copy(queue = listOf(track), current = track, currentIndex = 0) }
+        originalQueue = listOf(track)
+        _state.update { it.copy(queue = listOf(track), current = track, currentIndex = 0, shuffle = false) }
         player.setMediaItem(track.toMediaItem("0"))
         player.prepare()
         player.play()
@@ -114,9 +130,65 @@ class PlayerManager(private val context: Context) {
         if (player.hasPreviousMediaItem()) player.seekToPreviousMediaItem()
     }
 
+    fun cycleRepeatMode() {
+        val next = when (_state.value.repeatMode) {
+            RepeatMode.OFF -> RepeatMode.ALL
+            RepeatMode.ALL -> RepeatMode.ONE
+            RepeatMode.ONE -> RepeatMode.OFF
+        }
+        _state.update { it.copy(repeatMode = next) }
+        player.repeatMode = when (next) {
+            RepeatMode.OFF -> Player.REPEAT_MODE_OFF
+            RepeatMode.ALL -> Player.REPEAT_MODE_ALL
+            RepeatMode.ONE -> Player.REPEAT_MODE_ONE
+        }
+    }
+
+    fun toggleShuffle() {
+        val state = _state.value
+        val current = state.current
+        if (current == null) {
+            _state.update { it.copy(shuffle = !it.shuffle) }
+            return
+        }
+        val position = player.currentPosition
+        val wasPlaying = player.isPlaying
+        if (!state.shuffle) {
+            val rest = state.queue.filterIndexed { i, _ -> i != state.currentIndex }.shuffled()
+            val newQueue = listOf(current) + rest
+            _state.update { it.copy(queue = newQueue, currentIndex = 0, shuffle = true) }
+            applyToPlayer(newQueue, 0, position)
+        } else {
+            val restored = originalQueue
+            val index = restored.indexOfFirst { it == current }.takeIf { it >= 0 } ?: 0
+            _state.update { it.copy(queue = restored, currentIndex = index, shuffle = false) }
+            applyToPlayer(restored, index, position)
+        }
+        player.prepare()
+        if (wasPlaying) player.play()
+    }
+
+    fun setPlaybackSpeed(speed: Float) {
+        _state.update { it.copy(playbackSpeed = speed) }
+        player.setPlaybackSpeed(speed)
+    }
+
+    fun seekRelative(seconds: Long) {
+        seekTo(player.currentPosition + seconds * 1000L)
+    }
+
+    fun playAt(index: Int) {
+        val queue = _state.value.queue
+        if (index !in queue.indices) return
+        player.seekTo(index, 0L)
+        player.prepare()
+        player.play()
+    }
+
     fun stop() {
         stopTicker()
         player.stop()
+        originalQueue = emptyList()
         _state.update { PlayerState() }
         runCatching { context.stopService(Intent(context, PlaybackService::class.java)) }
     }

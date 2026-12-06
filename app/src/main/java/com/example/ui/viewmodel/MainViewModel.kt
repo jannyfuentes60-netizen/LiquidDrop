@@ -18,6 +18,7 @@ import com.example.model.RecommendationCategory
 import com.example.model.VideoFormatOption
 import com.example.player.PlayerState
 import com.example.player.PlayerTrack
+import com.example.ui.components.YoutubeWebPlayerController
 import androidx.media3.exoplayer.ExoPlayer
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -41,8 +42,7 @@ data class DiscoverUiState(
     val isLoadingRecommendations: Boolean = true,
     val recommendationsError: String? = null,
     val selectedMediaForMenu: MediaItem? = null,
-    val isLoadingMenuMetadata: Boolean = false,
-    val previewingId: String? = null
+    val isLoadingMenuMetadata: Boolean = false
 )
 
 class MainViewModel(private val container: AppContainer) : ViewModel() {
@@ -72,6 +72,11 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
     val player: ExoPlayer
         get() = container.playerManager.player
 
+    val previewController = YoutubeWebPlayerController()
+
+    private val _previewMedia = MutableStateFlow<MediaItem?>(null)
+    val previewMedia: StateFlow<MediaItem?> = _previewMedia.asStateFlow()
+
     private val _isPlayerExpanded = MutableStateFlow(false)
     val isPlayerExpanded: StateFlow<Boolean> = _isPlayerExpanded.asStateFlow()
 
@@ -82,6 +87,16 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
     fun playNext() = container.playerManager.next()
 
     fun playPrevious() = container.playerManager.previous()
+
+    fun cycleRepeatMode() = container.playerManager.cycleRepeatMode()
+
+    fun toggleShuffle() = container.playerManager.toggleShuffle()
+
+    fun setPlaybackSpeed(speed: Float) = container.playerManager.setPlaybackSpeed(speed)
+
+    fun seekRelative(seconds: Long) = container.playerManager.seekRelative(seconds)
+
+    fun playQueueTrack(index: Int) = container.playerManager.playAt(index)
 
     fun expandPlayer() {
         _isPlayerExpanded.update { true }
@@ -118,32 +133,18 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
     }
 
     fun previewMedia(item: MediaItem) {
-        viewModelScope.launch {
-            _discoverState.update { it.copy(previewingId = item.id, searchError = null) }
-            val result = container.youtubeDlRepository.fetchStreamUrls(item.webpageUrl)
-            result.fold(
-                onSuccess = { streams ->
-                    _discoverState.update { it.copy(previewingId = null) }
-                    val url = streams.videoUrl ?: streams.audioUrl ?: return@fold
-                    container.playerManager.playStream(
-                        url = url,
-                        title = item.title,
-                        channel = item.channel,
-                        thumbnail = item.thumbnailUrl,
-                        isVideo = streams.videoUrl != null
-                    )
-                    expandPlayer()
-                },
-                onFailure = { error ->
-                    _discoverState.update {
-                        it.copy(
-                            previewingId = null,
-                            searchError = error.message ?: "No se pudo cargar la vista previa."
-                        )
-                    }
-                }
-            )
-        }
+        container.playerManager.stop()
+        collapsePlayer()
+        _previewMedia.update { item }
+    }
+
+    fun closePreview() {
+        _previewMedia.update { null }
+    }
+
+    fun openFormatMenuFromPreview(item: MediaItem) {
+        closePreview()
+        openFormatMenu(item)
     }
 
     private var recommendationJob: Job? = null

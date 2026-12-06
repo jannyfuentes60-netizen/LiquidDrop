@@ -12,10 +12,17 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -58,6 +65,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -73,9 +81,11 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.example.model.DownloadConfig
+import com.example.model.MediaItem
 import com.example.ui.components.ExpressiveFormatMenuOverlay
 import com.example.ui.components.FullPlayerScreen
 import com.example.ui.components.MiniPlayerBar
+import com.example.ui.components.YoutubePreviewScreen
 import com.example.ui.screens.DiscoverScreen
 import com.example.ui.screens.DownloadsScreen
 import com.example.ui.screens.SettingsScreen
@@ -133,6 +143,7 @@ private fun LiquidDropMainApp(viewModel: MainViewModel) {
     val userPrefs by viewModel.userPreferences.collectAsStateWithLifecycle()
     val playerState by viewModel.playerState.collectAsStateWithLifecycle()
     val isPlayerExpanded by viewModel.isPlayerExpanded.collectAsStateWithLifecycle()
+    val previewMedia by viewModel.previewMedia.collectAsStateWithLifecycle()
 
     val pendingDownloadConfig = remember { mutableStateOf<DownloadConfig?>(null) }
 
@@ -272,9 +283,8 @@ private fun LiquidDropMainApp(viewModel: MainViewModel) {
                                     onClearSearch = viewModel::clearSearch,
                                     onSelectCategory = viewModel::selectCategory,
                                     onRetryRecommendations = { viewModel.loadRecommendations() },
-                                    onMediaClick = viewModel::openFormatMenu,
-                                    onPreviewClick = viewModel::previewMedia,
-                                    previewingId = discoverState.previewingId,
+                                    onCardClick = viewModel::previewMedia,
+                                    onDownloadClick = viewModel::openFormatMenu,
                                     bottomContentPadding = PaddingValues(
                                         bottom = if (isExpandedWidth) 24.dp else 104.dp
                                     )
@@ -355,19 +365,25 @@ private fun LiquidDropMainApp(viewModel: MainViewModel) {
                 }
             }
 
-            if (playerState.current != null && !isPlayerExpanded) {
+            val lastPlayerState = remember { mutableStateOf(playerState) }
+            if (playerState.current != null) lastPlayerState.value = playerState
+            AnimatedVisibility(
+                visible = playerState.current != null && !isPlayerExpanded,
+                enter = slideInVertically { it } + fadeIn(),
+                exit = slideOutVertically { it } + fadeOut(),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(
+                        start = 16.dp,
+                        end = 16.dp,
+                        bottom = if (isExpandedWidth) 16.dp else 96.dp
+                    )
+            ) {
                 MiniPlayerBar(
-                    state = playerState,
+                    state = lastPlayerState.value,
                     onTogglePlay = viewModel::togglePlay,
-                    onClick = viewModel::expandPlayer,
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .navigationBarsPadding()
-                        .padding(
-                            start = 16.dp,
-                            end = 16.dp,
-                            bottom = if (isExpandedWidth) 16.dp else 96.dp
-                        )
+                    onClick = viewModel::expandPlayer
                 )
             }
 
@@ -391,7 +407,11 @@ private fun LiquidDropMainApp(viewModel: MainViewModel) {
                 }
             }
 
-            if (isPlayerExpanded) {
+            AnimatedVisibility(
+                visible = isPlayerExpanded,
+                enter = slideInVertically { it } + fadeIn(),
+                exit = slideOutVertically { it } + fadeOut()
+            ) {
                 BackHandler {
                     viewModel.collapsePlayer()
                 }
@@ -402,8 +422,33 @@ private fun LiquidDropMainApp(viewModel: MainViewModel) {
                     onNext = viewModel::playNext,
                     onPrevious = viewModel::playPrevious,
                     onSeek = viewModel::seekTo,
-                    onClose = viewModel::collapsePlayer
+                    onClose = viewModel::collapsePlayer,
+                    onCycleRepeat = viewModel::cycleRepeatMode,
+                    onToggleShuffle = viewModel::toggleShuffle,
+                    onSpeedChange = viewModel::setPlaybackSpeed,
+                    onSeekRelative = viewModel::seekRelative,
+                    onPlayTrack = viewModel::playQueueTrack
                 )
+            }
+
+            val lastPreviewMedia = remember { mutableStateOf<MediaItem?>(null) }
+            if (previewMedia != null) lastPreviewMedia.value = previewMedia
+            AnimatedVisibility(
+                visible = previewMedia != null,
+                enter = slideInVertically { it } + fadeIn(),
+                exit = slideOutVertically { it } + fadeOut()
+            ) {
+                lastPreviewMedia.value?.let { media ->
+                    BackHandler {
+                        viewModel.closePreview()
+                    }
+                    YoutubePreviewScreen(
+                        media = media,
+                        controller = viewModel.previewController,
+                        onDownloadClick = { viewModel.openFormatMenuFromPreview(media) },
+                        onClose = viewModel::closePreview
+                    )
+                }
             }
         }
     }
@@ -418,22 +463,57 @@ private fun FloatingNavToolbarTab(
     testTag: String,
     onClick: () -> Unit
 ) {
-    Surface(
-        onClick = onClick,
-        shape = CircleShape,
-        color = if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
-        contentColor = if (selected) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val containerColor by animateColorAsState(
+        targetValue = if (selected) {
+            MaterialTheme.colorScheme.primaryContainer
+        } else {
+            Color.Transparent
+        },
+        label = "tabContainerColor"
+    )
+    val contentColor by animateColorAsState(
+        targetValue = if (selected) {
             MaterialTheme.colorScheme.onPrimaryContainer
         } else {
             MaterialTheme.colorScheme.onSurfaceVariant
         },
+        label = "tabContentColor"
+    )
+    val iconScale by animateFloatAsState(
+        targetValue = if (selected) 1.15f else 1f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMedium
+        ),
+        label = "tabIconScale"
+    )
+    val pressScale by animateFloatAsState(
+        targetValue = if (isPressed) 0.9f else 1f,
+        animationSpec = spring(stiffness = Spring.StiffnessMedium),
+        label = "tabPressScale"
+    )
+
+    Surface(
+        onClick = onClick,
+        shape = CircleShape,
+        color = containerColor,
+        contentColor = contentColor,
         tonalElevation = 0.dp,
+        interactionSource = interactionSource,
         modifier = Modifier
             .height(48.dp)
+            .graphicsLayer {
+                scaleX = pressScale
+                scaleY = pressScale
+            }
             .testTag(testTag)
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = if (selected) 18.dp else 14.dp),
+            modifier = Modifier
+                .padding(horizontal = if (selected) 18.dp else 14.dp)
+                .animateContentSize(),
             horizontalArrangement = Arrangement.Center,
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -451,14 +531,24 @@ private fun FloatingNavToolbarTab(
                     Icon(
                         imageVector = icon,
                         contentDescription = label,
-                        modifier = Modifier.size(22.dp)
+                        modifier = Modifier
+                            .size(22.dp)
+                            .graphicsLayer {
+                                scaleX = iconScale
+                                scaleY = iconScale
+                            }
                     )
                 }
             } else {
                 Icon(
                     imageVector = icon,
                     contentDescription = label,
-                    modifier = Modifier.size(22.dp)
+                    modifier = Modifier
+                        .size(22.dp)
+                        .graphicsLayer {
+                            scaleX = iconScale
+                            scaleY = iconScale
+                        }
                 )
             }
             if (selected) {
