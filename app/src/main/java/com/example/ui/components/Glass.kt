@@ -1,113 +1,346 @@
 package com.example.ui.components
 
 import android.os.Build
+import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.shape.CornerBasedShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.BlurEffect
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Shape
-import androidx.compose.ui.graphics.TileMode
-import androidx.compose.ui.graphics.drawscope.translate
-import androidx.compose.ui.graphics.layer.GraphicsLayer
-import androidx.compose.ui.graphics.layer.drawLayer
-import androidx.compose.ui.graphics.rememberGraphicsLayer
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.graphics.drawscope.ContentDrawScope
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.drawRect
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
+import com.example.ui.backdrop.Backdrop
+import com.example.ui.backdrop.backdrops.LayerBackdrop
+import com.example.ui.backdrop.backdrops.rememberLayerBackdrop
+import com.example.ui.backdrop.drawBackdrop
+import com.example.ui.backdrop.effects.blur
+import com.example.ui.backdrop.effects.colorControls
+import com.example.ui.backdrop.effects.lens
+import com.example.ui.backdrop.highlight.Highlight
+import com.example.ui.backdrop.highlight.HighlightElement
+import com.example.ui.backdrop.internal.ShapeProvider
+import com.example.ui.backdrop.shadow.Shadow
 
-// Vidrio líquido estilo BitChord / Apple Music, implementado con
-// nuestro propio código (sin copiar el suyo: su pegamento de vidrio
-// deriva de Echo, GPL-3.0; su librería de backdrop es Apache-2.0
-// vendoreada). La librería de backdrop de Kyant NO está publicada en
-// Maven Central, así que el blur se hace con RenderEffect (BlurEffect,
-// API 31+) directamente sobre una capa GraphicsLayer.
+// Vidrio líquido estilo BitChord / Apple Music, implementación propia
+// sobre la librería de backdrop de Kyant0 (Apache-2.0, vendoreada en
+// ui/backdrop). El contenido de la pantalla se graba una vez en una
+// capa (rememberAppBackdrop + layerBackdrop) y cada superficie de
+// vidrio vuelve a dibujar su rebanada de ahí con blur + lente + tinte.
+// El vidrio NUNCA va dentro de lo que difumina (sería un bucle) — las
+// superficies son hermanas del contenido, dibujadas después de él.
 //
-// Cómo funciona (patrón verificado, el mismo que usan los launchers
-// con vidrio real): el contenido de la pantalla se graba UNA vez por
-// pantalla en un GraphicsLayer compartido (recordBackdrop); cada
-// superficie de vidrio vuelve a dibujar esa capa, desplazada a su
-// propia posición, con blur, y encima le pone tinte + sheen + borde.
-// El vidrio NUNCA va dentro de lo que difumina (sería un bucle: se
-// difuminaría a sí mismo) — las superficies de vidrio son hermanas del
-// contenido, dibujadas después de él.
-//
-// MODO SEGURO (obligatorio, el A07 es gama baja): si el blur no está
-// disponible (API < 31, el A07 es Android 13 así que sí lo tiene) o no
-// hay backdrop, la superficie cae a un fondo sólido translúcido — nunca
-// crashear ni trabar la app. Pocas superficies de vidrio (barra, mini
-// reproductor, hoja de descarga, reproductor completo) para no cargar
-// el GPU.
+// MODO SEGURO (el A07 es gama baja): sin RenderEffect (API < 31) o
+// sin backdrop, la superficie cae a un fondo sólido — nunca crashear.
+// Pocas superficies de vidrio (barra, pastilla, mini reproductor,
+// hoja de descarga, reproductor completo) para no cargar el GPU.
 
-// Graba el contenido en el backdrop compartido y lo dibuja en pantalla
-// (la pantalla se ve a través de la capa grabada, igual que sin ella).
-// Se aplica SOLO al contenido (el Scaffold/NavHost); las superficies
-// de vidrio son hermanas, nunca hijas de este contenido.
-fun Modifier.recordBackdrop(backdrop: GraphicsLayer): Modifier = this.drawWithContent {
-    backdrop.record { this@drawWithContent.drawContent() }
-    drawLayer(backdrop)
+/** El contenido de la app que las superficies de vidrio muestrean.
+ * Nulo donde no hay contenido que grabar (ShareOverlayActivity): el
+ * vidrio cae ahí a fondo sólido. */
+val LocalAppBackdrop = compositionLocalOf<Backdrop?> { null }
+
+/** Si el vidrio líquido está prendido (siempre, en esta app). */
+val LocalLiquidGlassEnabled = staticCompositionLocalOf { true }
+
+/**
+ * Donde una superficie de vidrio también exporta el vidrio que dibuja
+ * (su rebanada ya difuminada y teñida, sin borde ni sombra) para que
+ * una lente encima refracte ESA superficie en vez de la página de
+ * atrás. La pastilla de selección de la barra es la única lectora.
+ */
+internal val LocalGlassExport = compositionLocalOf<LayerBackdrop?> { null }
+
+/**
+ * El blur necesita RenderEffect sobre RenderNode, disponible desde
+ * Android 12 (API 31). El A07 es Android 13, así que sí lo tiene.
+ */
+fun isGlassSupported(sdkInt: Int = Build.VERSION.SDK_INT): Boolean = sdkInt >= Build.VERSION_CODES.S
+
+/** Valores de BitChord, medidos contra Apple Music (sin sliders). */
+private const val VIBRANCY = 1f
+private const val BLUR_RADIUS_DP = 8f
+private const val LENS_HEIGHT = 0.5f
+private const val LENS_AMOUNT = 0.5f
+private const val LENS_MAX_DP = 48f
+private const val SURFACE_OPACITY = 0.4f
+
+/**
+ * Fracción de resolución a la que el vidrio graba y procesa su
+ * backdrop: un tercio. Nueve veces menos píxeles por la matriz de
+ * color, el blur y el shader de lente; el blur esconde el reescalado.
+ */
+private const val GLASS_RESOLUTION_SCALE = 0.33f
+
+/**
+ * Sin lente que doble lo de atrás, el esmerilado solo tiene que romper
+ * el texto de la página: el doble de radio y una grabación aún menor.
+ */
+private const val FROST_BLUR_RADIUS_DP = 16f
+private const val FROST_RESOLUTION_SCALE = 0.25f
+
+/** El filete de 0.5dp blanco 10% del borde de cada superficie. */
+val GLASS_EDGE_WIDTH = 0.5.dp
+val GLASS_EDGE_COLOR = Color.White.copy(alpha = 0.10f)
+
+/**
+ * Color del contenido sobre una superficie de vidrio. El vidrio muestra
+ * lo que hay detrás y no el color de superficie del tema, así que solo
+ * el negro o blanco puros se sostienen contra cualquier fondo.
+ */
+@Composable
+fun glassContentColor(): Color =
+    if (MaterialTheme.colorScheme.surface.luminance() > 0.5f) Color.Black else Color.White
+
+/**
+ * Color del indicador de la pestaña activa sobre vidrio: blanco en
+ * ambos temas (50% en claro, 14% en oscuro — un levantamiento sutil
+ * sobre el vidrio oscuro, no un hueco).
+ */
+@Composable
+fun glassIndicatorColor(): Color =
+    if (MaterialTheme.colorScheme.surface.luminance() > 0.5f) {
+        Color.White.copy(alpha = 0.5f)
+    } else {
+        Color.White.copy(alpha = 0.14f)
+    }
+
+/**
+ * El backdrop de la app: graba el contenido con el fondo de la ventana
+ * como base (sin él, la grabación es transparente donde la página no
+ * pinta nada y el vidrio no tendría nada que difuminar ahí).
+ */
+@Composable
+fun rememberAppBackdrop(): LayerBackdrop {
+    val windowBackground = MaterialTheme.colorScheme.background
+    val paintBackdrop: ContentDrawScope.() -> Unit = remember(windowBackground) {
+        {
+            drawRect(windowBackground)
+            drawContent()
+        }
+    }
+    return rememberLayerBackdrop(onDraw = paintBackdrop)
 }
 
-// Superficie de vidrio: blur real de lo que hay detrás + tinte al 40%
-// + borde fino 0.5dp blanco 10% + un gradiente sutil tipo lente.
-// Parámetros de referencia: blur 8dp, opacidad 0.4.
-// Sin blur disponible, cae a fallbackColor (sólido, como antes).
+/**
+ * Una superficie de vidrio líquido que muestrea [LocalAppBackdrop]:
+ * vibrancia, blur y refracción de lente, y encima un tinte de
+ * superficie según el tema. Con [frost] = true no hay lente (solo
+ * esmerilado, más barato: para superficies grandes como el
+ * reproductor completo). Sin soporte de blur cae a un fondo sólido.
+ *
+ * [shape] tiene que ser [CornerBasedShape]: el efecto de lente no
+ * acepta otra forma (por eso la barra y las píldoras usan
+ * RoundedCornerShape(percent = 50) y nunca CircleShape).
+ */
 @Composable
-fun Modifier.glassSurface(
-    backdrop: GraphicsLayer?,
-    shape: Shape,
-    tint: Color = MaterialTheme.colorScheme.surface.copy(alpha = 0.4f),
-    fallbackColor: Color = MaterialTheme.colorScheme.surface,
-    blurRadius: Dp = 8.dp,
-    borderColor: Color = Color.White.copy(alpha = 0.1f)
-): Modifier = composed {
-    val layer = rememberGraphicsLayer()
-    var offset by remember { mutableStateOf(Offset.Zero) }
-    val supportsBlur = backdrop != null &&
-        Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
-    val blurPx = with(LocalDensity.current) { blurRadius.toPx() }
-    val backdropLayer = backdrop
-    this
-        .onGloballyPositioned { offset = it.positionInRoot() }
-        .clip(shape)
-        .drawBehind {
-            if (supportsBlur && backdropLayer != null) {
-                layer.renderEffect = BlurEffect(blurPx, blurPx, TileMode.Clamp)
-                layer.record {
-                    translate(-offset.x, -offset.y) { drawLayer(backdropLayer) }
-                }
-                drawLayer(layer)
-                // Tinte al 40% sobre el blur: legibilidad sin taparlo.
-                drawRect(tint)
-            } else {
-                // Modo seguro: sin blur, superficie sólida.
-                drawRect(fallbackColor)
-            }
-            // Sheen sutil tipo lente: luz desde arriba a la izquierda.
-            drawRect(
-                brush = Brush.linearGradient(
-                    colors = listOf(
-                        Color.White.copy(alpha = 0.10f),
-                        Color.White.copy(alpha = 0.02f),
-                        Color.Transparent
-                    ),
-                    start = Offset(0f, 0f),
-                    end = Offset(size.width * 0.5f, size.height)
+fun Modifier.liquidGlass(
+    shape: CornerBasedShape,
+    /** Se dibuja sobre el vidrio en lugar del tinte por defecto. */
+    surfaceTint: Color? = null,
+    /** Esmerilado sin lente (superficies grandes / gama baja). */
+    frost: Boolean = false,
+): Modifier {
+    if (!LocalLiquidGlassEnabled.current || !isGlassSupported()) {
+        return background(MaterialTheme.colorScheme.surface, shape)
+            .border(GLASS_EDGE_WIDTH, GLASS_EDGE_COLOR, shape)
+    }
+    val backdrop = LocalAppBackdrop.current
+        ?: return background(MaterialTheme.colorScheme.surface, shape)
+            .border(GLASS_EDGE_WIDTH, GLASS_EDGE_COLOR, shape)
+    val exportedBackdrop = LocalGlassExport.current
+    val density = LocalDensity.current
+    val resolutionScale = if (frost) FROST_RESOLUTION_SCALE else GLASS_RESOLUTION_SCALE
+    val blurRadiusDp = if (frost) FROST_BLUR_RADIUS_DP else BLUR_RADIUS_DP
+    val blurPx = with(density) { blurRadiusDp.dp.toPx() } * resolutionScale
+    val lensHeightPx = with(density) { (LENS_HEIGHT * LENS_MAX_DP).dp.toPx() } * resolutionScale
+    val lensAmountPx = with(density) { (LENS_AMOUNT * LENS_MAX_DP).dp.toPx() } * resolutionScale
+    val themeTint = if (MaterialTheme.colorScheme.surface.luminance() > 0.5f) {
+        Color(0xFFFAFAFA)
+    } else {
+        Color(0xFF121212)
+    }
+    val surfaceTintColor = surfaceTint ?: themeTint.copy(alpha = SURFACE_OPACITY)
+
+    return drawBackdrop(
+        backdrop = backdrop,
+        shape = { shape },
+        effects = {
+            colorControls(saturation = 1f + 0.5f * VIBRANCY)
+            blur(blurPx)
+            if (!frost && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                lens(
+                    refractionHeight = lensHeightPx,
+                    refractionAmount = lensAmountPx,
+                    depthEffect = true,
+                    chromaticAberration = true,
                 )
+            }
+        },
+        highlight = { Highlight.Default },
+        shadow = { Shadow.Default },
+        onDrawSurface = {
+            drawRect(color = surfaceTintColor, size = size)
+        },
+        exportedBackdrop = exportedBackdrop,
+        backdropScale = resolutionScale,
+    )
+}
+
+/**
+ * Vidrio ligero: mismo tinte translúcido, highlight direccional y
+ * filete que [liquidGlass], pero sin captura de backdrop, blur ni
+ * lente. Para controles sobre un fondo estable.
+ */
+@Composable
+fun Modifier.lightweightLiquidGlass(
+    shape: CornerBasedShape,
+    fallbackColor: Color,
+): Modifier {
+    val useGlass = LocalLiquidGlassEnabled.current && isGlassSupported()
+    val glassTint = if (MaterialTheme.colorScheme.surface.luminance() > 0.5f) {
+        Color(0xFFFAFAFA)
+    } else {
+        Color(0xFF121212)
+    }
+    val shapeProvider = ShapeProvider { shape }
+
+    return clip(shape)
+        .background(
+            color = if (useGlass) glassTint.copy(alpha = SURFACE_OPACITY) else fallbackColor,
+            shape = shape,
+        )
+        .then(
+            if (useGlass) {
+                HighlightElement(
+                    shapeProvider = shapeProvider,
+                    highlight = { Highlight.Default },
+                )
+            } else {
+                Modifier
+            },
+        )
+        .border(GLASS_EDGE_WIDTH, GLASS_EDGE_COLOR, shape)
+}
+
+/**
+ * Solo el borde del vidrio — el highlight direccional — para un
+ * control que conserva su propio relleno.
+ */
+@Composable
+fun Modifier.liquidGlassRim(shape: CornerBasedShape): Modifier {
+    if (!LocalLiquidGlassEnabled.current || !isGlassSupported()) return this
+    val shapeProvider = remember(shape) { ShapeProvider { shape } }
+    return then(
+        HighlightElement(
+            shapeProvider = shapeProvider,
+            highlight = { Highlight.Default },
+        ),
+    )
+}
+
+/**
+ * La pastilla de selección de la barra inferior, como lente de vidrio
+ * que viaja: mientras [material] sube de 0 a 1 la pastilla se vuelve
+ * vidrio (lente + highlight + sombra) y su relleno plano se apaga; al
+ * aterrizar vuelve a ser el relleno plano. [glassPresence] es cuánto
+ * del vidrio queda visible. Valores de BitChord: lente 12dp/14dp,
+ * sombra radio 12dp, desplazamiento (0, 2dp), negro 30%.
+ *
+ * La pastilla refracta, de abajo a arriba: la página, el vidrio de la
+ * barra ([barGlass]), el relleno y la fila de pestañas ([tabRow]).
+ */
+@Composable
+fun Modifier.glassSelectionPill(
+    fillColor: Color,
+    barGlass: LayerBackdrop,
+    tabRow: LayerBackdrop,
+    /** 0 = relleno plano en reposo, 1 = vidrio levantado. */
+    material: Float,
+    /** 0 = sin vidrio visible, 1 = vidrio completo. */
+    glassPresence: Float,
+    frost: Boolean = false,
+): Modifier {
+    val page = LocalAppBackdrop.current
+        ?: return background(fillColor, shape)
+    val shape = remember { androidx.compose.foundation.shape.RoundedCornerShape(percent = 50) }
+    val density = LocalDensity.current
+    val backdrop = remember(page, barGlass, tabRow, fillColor, frost) {
+        GlassPillBackdrop(page, barGlass, tabRow) {
+            if (frost) fillColor
+            else fillColor.copy(alpha = fillColor.alpha * (1f - material))
+        }
+    }
+    val lensHeightPx = with(density) { 12.dp.toPx() * glassPresence }
+    val lensAmountPx = with(density) { 14.dp.toPx() * material }
+    return drawBackdrop(
+        backdrop = backdrop,
+        shape = { shape },
+        effects = {
+            if (!frost && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                lens(
+                    refractionHeight = lensHeightPx,
+                    refractionAmount = lensAmountPx,
+                    chromaticAberration = true,
+                )
+            }
+        },
+        highlight = {
+            val alpha = material * rimOf(glassPresence)
+            if (alpha > 0f) Highlight.Default.copy(alpha = alpha) else null
+        },
+        shadow = {
+            val alpha = material * rimOf(glassPresence)
+            if (alpha > 0f) PillShadow.copy(alpha = alpha) else null
+        },
+    )
+}
+
+/** El borde y la sombra se van cuando el traspaso lleva 55%. */
+private fun rimOf(presence: Float): Float = ((presence - 0.45f) / 0.55f).coerceIn(0f, 1f)
+
+private val PillShadow = Shadow(
+    radius = 12.dp,
+    offset = DpOffset(0.dp, 2.dp),
+    color = Color.Black.copy(alpha = 0.3f),
+)
+
+/** Lo que refracta la pastilla, de abajo a arriba: página, barra, relleno, pestañas. */
+private class GlassPillBackdrop(
+    private val page: Backdrop,
+    private val bar: Backdrop,
+    private val tabs: Backdrop,
+    private val fill: () -> Color,
+) : Backdrop {
+
+    override val isCoordinatesDependent: Boolean = true
+
+    override fun DrawScope.drawBackdrop(
+        density: androidx.compose.ui.unit.Density,
+        coordinates: androidx.compose.ui.layout.LayoutCoordinates?,
+        layerBlock: (androidx.compose.ui.graphics.GraphicsLayerScope.() -> Unit)?,
+    ) {
+        with(page) { drawBackdrop(density, coordinates, layerBlock) }
+        with(bar) { drawBackdrop(density, coordinates, layerBlock) }
+        val color = fill()
+        if (color.alpha > 0f) {
+            // Más allá de cada borde: el área grabada incluye el
+            // relleno de la lente.
+            drawRect(
+                color = color,
+                topLeft = androidx.compose.ui.geometry.Offset(-size.width, -size.height),
+                size = androidx.compose.ui.geometry.Size(size.width * 3, size.height * 3),
             )
         }
-        .border(0.5.dp, borderColor, shape)
+        with(tabs) { drawBackdrop(density, coordinates, layerBlock) }
+    }
 }

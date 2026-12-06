@@ -12,37 +12,39 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateContentSize
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.VectorConverter
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
-import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.onSizeChanged
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Explore
@@ -64,27 +66,30 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.layer.GraphicsLayer
-import androidx.compose.ui.graphics.rememberGraphicsLayer
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavDestination.Companion.hasRoute
@@ -94,11 +99,17 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.example.model.DownloadConfig
+import com.example.ui.backdrop.backdrops.layerBackdrop
+import com.example.ui.backdrop.backdrops.rememberLayerBackdrop
 import com.example.ui.components.ExpressiveFormatMenuOverlay
 import com.example.ui.components.FullPlayerScreen
+import com.example.ui.components.LocalAppBackdrop
+import com.example.ui.components.LocalGlassExport
 import com.example.ui.components.MiniPlayerBar
-import com.example.ui.components.glassSurface
-import com.example.ui.components.recordBackdrop
+import com.example.ui.components.glassContentColor
+import com.example.ui.components.glassSelectionPill
+import com.example.ui.components.liquidGlass
+import com.example.ui.components.rememberAppBackdrop
 import com.example.ui.screens.DiscoverScreen
 import com.example.ui.screens.DownloadsScreen
 import com.example.ui.screens.ListDetailScreen
@@ -108,6 +119,8 @@ import com.example.ui.theme.LiquidDropTheme
 import com.example.ui.viewmodel.MainViewModel
 import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 @Serializable
 data object DiscoverRoute
@@ -153,24 +166,13 @@ private fun LiquidDropMainApp(viewModel: MainViewModel) {
     val snackbarHostState = remember { SnackbarHostState() }
     val navController = rememberNavController()
 
-    // Backdrop compartido del vidrio: el contenido se graba una vez por
-    // pantalla en esta capa y las superficies de vidrio (barra, mini
-    // reproductor, hoja de descarga, reproductor completo) dibujan su
-    // rebanada difuminada de aquí. Las superficies son hermanas del
-    // contenido, nunca hijas (si no, se difuminarían a sí mismas).
-    val backdrop = rememberGraphicsLayer()
-
-    // Pastilla de selección de la barra inferior: VIAJA animada a la
-    // pestaña activa (estilo BitChord). La primera vez se coloca sin
-    // animar; después viaja con spring.
-    val pillX = remember { Animatable(0.dp, Dp.VectorConverter) }
-    val pillY = remember { Animatable(0.dp, Dp.VectorConverter) }
-    val pillWidth = remember { Animatable(0.dp, Dp.VectorConverter) }
-    var pillPlaced by remember { mutableStateOf(false) }
-    val pillSpring = spring<Dp>(
-        dampingRatio = Spring.DampingRatioMediumBouncy,
-        stiffness = Spring.StiffnessMediumLow
-    )
+    // Backdrop compartido del vidrio real (Kyant/backdrop vendoreado):
+    // el contenido se graba una vez por pantalla en esta capa y las
+    // superficies de vidrio (barra, mini reproductor, hoja de descarga,
+    // reproductor completo) dibujan su rebanada difuminada de aquí. Las
+    // superficies son hermanas del contenido, nunca hijas (si no, se
+    // difuminarían a sí mismas).
+    val appBackdrop = rememberAppBackdrop()
 
     val discoverState by viewModel.discoverState.collectAsStateWithLifecycle()
     val engineState by viewModel.engineState.collectAsStateWithLifecycle()
@@ -252,11 +254,12 @@ private fun LiquidDropMainApp(viewModel: MainViewModel) {
         modifier = Modifier.fillMaxSize(),
         color = MaterialTheme.colorScheme.background
     ) {
+        CompositionLocalProvider(LocalAppBackdrop provides appBackdrop) {
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
             val isExpandedWidth = maxWidth >= 840.dp
 
             Scaffold(
-                modifier = Modifier.recordBackdrop(backdrop),
+                modifier = Modifier.layerBackdrop(appBackdrop),
                 containerColor = MaterialTheme.colorScheme.background,
                 snackbarHost = {
                     SnackbarHost(
@@ -381,68 +384,158 @@ private fun LiquidDropMainApp(viewModel: MainViewModel) {
             }
 
             if (!isExpandedWidth) {
-                // Barra inferior FLOTANTE de vidrio (estilo BitChord): una
-                // píldora de vidrio sobre el contenido, con una pastilla
-                // de selección que VIAJA animada a la pestaña activa.
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .navigationBarsPadding()
-                        .padding(horizontal = 20.dp, vertical = 14.dp)
-                        .glassSurface(
-                            backdrop = backdrop,
-                            shape = CircleShape,
-                            fallbackColor = MaterialTheme.colorScheme.surfaceContainerHigh
-                        )
-                ) {
-                    // Pastilla de selección, detrás de las pestañas.
+                // Barra inferior FLOTANTE de vidrio, modelo exacto de
+                // BitChord (FloatingBottomBar.kt): píldora
+                // RoundedCornerShape(50) sobre el contenido, con una
+                // pastilla de selección que VIAJA animada a la pestaña
+                // activa y se ESTIRA (16%) y se APLASTA (8%) en el camino.
+                val density = LocalDensity.current
+                val haptics = LocalHapticFeedback.current
+                val glassSpec = remember { spring<Float>(dampingRatio = 0.72f, stiffness = 320f) }
+                val pillShape = remember { RoundedCornerShape(percent = 50) }
+                val floatingBarInsets = remember {
+                    WindowInsets.navigationBars.union(WindowInsets(bottom = 15.dp))
+                }
+                // La barra exporta su vidrio para que la pastilla lo
+                // refracte; la fila de pestañas se graba aparte para lo
+                // mismo. (Glass.kt)
+                val barGlass = rememberLayerBackdrop()
+                val tabRow = rememberLayerBackdrop()
+                var rowSize by remember { mutableStateOf(IntSize.Zero) }
+                var dragOffset by remember { mutableFloatStateOf(0f) }
+                var dragStartIndex by remember { mutableIntStateOf(0) }
+                var lastHapticTab by remember { mutableIntStateOf(0) }
+                val n = destinations.size
+                val gapPx = with(density) { 6.dp.toPx() }
+                val tabWidthPx = if (rowSize.width > 0 && n > 0) {
+                    (rowSize.width - gapPx * (n - 1)) / n
+                } else 0f
+                val tabStepPx = if (rowSize.width > 0 && n > 0) {
+                    (rowSize.width + gapPx) / n
+                } else 0f
+                val selectedIndex = destinations.indexOfFirst {
+                    currentDestination?.hasRoute(it.route::class) == true
+                }.takeIf { it >= 0 } ?: 0
+                val pillTargetPx = if (tabStepPx > 0f) {
+                    selectedIndex * tabStepPx + dragOffset
+                } else 0f
+                val animatedPillOffset by animateFloatAsState(
+                    targetValue = pillTargetPx,
+                    animationSpec = glassSpec,
+                    label = "pillOffset"
+                )
+                // Retraso del movimiento: 0 en reposo, 1 en pleno viaje.
+                // Estira la pastilla y la vuelve vidrio mientras viaja.
+                val lag = if (tabStepPx > 0f) {
+                    (abs(pillTargetPx - animatedPillOffset) / tabStepPx).coerceIn(0f, 1f)
+                } else 0f
+                LaunchedEffect(selectedIndex) {
+                    dragOffset = 0f
+                    lastHapticTab = selectedIndex
+                }
+                val pillFill = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                val rowHeightDp = with(density) { rowSize.height.toDp() }
+
+                CompositionLocalProvider(LocalGlassExport provides barGlass) {
                     Box(
                         modifier = Modifier
-                            .offset(x = pillX.value, y = pillY.value)
-                            .width(pillWidth.value)
-                            .height(48.dp)
-                            .background(
-                                MaterialTheme.colorScheme.primaryContainer,
-                                CircleShape
-                            )
-                    )
-                    Row(
-                        modifier = Modifier.padding(6.dp),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                            .align(Alignment.BottomCenter)
+                            .windowInsetsPadding(floatingBarInsets)
+                            .padding(horizontal = 19.dp, bottom = 6.dp)
+                            .fillMaxWidth()
+                            .liquidGlass(shape = pillShape)
+                            .padding(horizontal = 4.dp, vertical = 4.dp)
                     ) {
-                        destinations.forEach { item ->
-                            val selected = currentDestination?.hasRoute(item.route::class) == true
-                            FloatingNavToolbarTab(
-                                selected = selected,
-                                label = stringResource(item.labelRes),
-                                icon = if (selected) item.selectedIcon else item.unselectedIcon,
-                                badgeCount = if (item.route == DownloadsRoute) activeCount else 0,
-                                testTag = item.testTag,
-                                onSelectedPosition = { x, y, width ->
-                                    scope.launch {
-                                        if (!pillPlaced) {
-                                            pillPlaced = true
-                                            pillX.snapTo(x)
-                                            pillY.snapTo(y)
-                                            pillWidth.snapTo(width)
-                                        } else {
-                                            launch { pillX.animateTo(x, pillSpring) }
-                                            launch { pillY.animateTo(y, pillSpring) }
-                                            launch { pillWidth.animateTo(width, pillSpring) }
-                                        }
+                        // Pastilla de selección, detrás de las pestañas.
+                        Box(modifier = Modifier.matchParentSize()) {
+                            Box(
+                                modifier = Modifier
+                                    .offset {
+                                        IntOffset(
+                                            animatedPillOffset.roundToInt(),
+                                            (-lag * 4.5.dp.toPx()).roundToInt()
+                                        )
                                     }
-                                },
-                                onClick = {
-                                    navController.navigate(item.route) {
-                                        popUpTo(navController.graph.findStartDestination().id) {
-                                            saveState = true
-                                        }
-                                        launchSingleTop = true
-                                        restoreState = true
-                                    }
-                                }
+                                    .size(
+                                        width = with(density) { tabWidthPx.toDp() },
+                                        height = rowHeightDp + lag * 9.dp
+                                    )
+                                    .scale(
+                                        scaleX = 1f + lag * 0.16f,
+                                        scaleY = 1f - lag * 0.16f * 0.5f
+                                    )
+                                    .glassSelectionPill(
+                                        fillColor = pillFill,
+                                        barGlass = barGlass,
+                                        tabRow = tabRow,
+                                        material = lag,
+                                        glassPresence = lag
+                                    )
                             )
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .onSizeChanged { rowSize = it }
+                                .layerBackdrop(tabRow)
+                                .pointerInput(destinations, tabStepPx) {
+                                    detectHorizontalDragGestures(
+                                        onDragStart = { dragStartIndex = selectedIndex },
+                                        onDragCancel = { dragOffset = 0f },
+                                        onDragEnd = {
+                                            if (tabStepPx <= 0f) {
+                                                dragOffset = 0f
+                                                return@detectHorizontalDragGestures
+                                            }
+                                            dragOffset = 0f
+                                            if (target != selectedIndex) {
+                                                navController.navigate(destinations[target].route) {
+                                                    popUpTo(navController.graph.findStartDestination().id) {
+                                                        saveState = true
+                                                    }
+                                                    launchSingleTop = true
+                                                    restoreState = true
+                                                }
+                                            }
+                                        },
+                                        onHorizontalDrag = { _, dragAmount ->
+                                            if (tabStepPx <= 0f) return@detectHorizontalDragGestures
+                                            dragOffset = (dragOffset + dragAmount).coerceIn(
+                                                -dragStartIndex * tabStepPx,
+                                                (n - 1 - dragStartIndex) * tabStepPx
+                                            )
+                                            val hovered = (dragStartIndex + (dragOffset / tabStepPx).roundToInt())
+                                                .coerceIn(0, n - 1)
+                                            if (hovered != lastHapticTab) {
+                                                lastHapticTab = hovered
+                                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            }
+                                        }
+                                    )
+                                },
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            destinations.forEachIndexed { index, item ->
+                                val selected = index == selectedIndex
+                                FloatingNavToolbarTab(
+                                    selected = selected,
+                                    label = stringResource(item.labelRes),
+                                    icon = if (selected) item.selectedIcon else item.unselectedIcon,
+                                    badgeCount = if (item.route == DownloadsRoute) activeCount else 0,
+                                    testTag = item.testTag,
+                                    onClick = {
+                                        navController.navigate(item.route) {
+                                            popUpTo(navController.graph.findStartDestination().id) {
+                                                saveState = true
+                                            }
+                                            launchSingleTop = true
+                                            restoreState = true
+                                        }
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
                         }
                     }
                 }
@@ -460,14 +553,15 @@ private fun LiquidDropMainApp(viewModel: MainViewModel) {
                     .padding(
                         start = 16.dp,
                         end = 16.dp,
-                        bottom = if (isExpandedWidth) 16.dp else 96.dp
+                        bottom = if (isExpandedWidth) 16.dp else 92.dp
                     )
             ) {
                 MiniPlayerBar(
                     state = lastPlayerState.value,
                     onTogglePlay = viewModel::togglePlay,
-                    onClick = viewModel::expandPlayer,
-                    backdrop = backdrop
+                    onNext = viewModel::playNext,
+                    onPrevious = viewModel::playPrevious,
+                    onClick = viewModel::expandPlayer
                 )
             }
 
@@ -486,8 +580,7 @@ private fun LiquidDropMainApp(viewModel: MainViewModel) {
                         isLoadingMetadata = discoverState.isLoadingMenuMetadata,
                         initialPreferences = userPrefs,
                         onDismiss = viewModel::dismissFormatMenu,
-                        onDownloadConfirmed = { cfg -> triggerDownloadWithPermissionCheck(cfg) },
-                        backdrop = backdrop
+                        onDownloadConfirmed = { cfg -> triggerDownloadWithPermissionCheck(cfg) }
                     )
                 }
             }
@@ -534,10 +627,10 @@ private fun LiquidDropMainApp(viewModel: MainViewModel) {
                     onToggleShuffle = viewModel::toggleShuffle,
                     onSpeedChange = viewModel::setPlaybackSpeed,
                     onSeekRelative = viewModel::seekRelative,
-                    onPlayTrack = viewModel::playQueueTrack,
-                    backdrop = backdrop
+                    onPlayTrack = viewModel::playQueueTrack
                 )
             }
+        }
         }
     }
 }
@@ -549,116 +642,67 @@ private fun FloatingNavToolbarTab(
     icon: ImageVector,
     badgeCount: Int,
     testTag: String,
-    onSelectedPosition: (x: Dp, y: Dp, width: Dp) -> Unit,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
-    val interactionSource = remember { MutableInteractionSource() }
-    val isPressed by interactionSource.collectIsPressedAsState()
-    val density = LocalDensity.current
-    // La pastilla de selección vive en la barra (detrás de las pestañas)
-    // y VIAJA a la activa: la pestaña seleccionada reporta su rectángulo
-    // (solo cuando cambia, para no lanzar animaciones en cada frame).
-    var lastReported by remember { mutableStateOf<Triple<Dp, Dp, Dp>?>(null) }
+    // Modelo exacto de BitChord (FloatingBottomBar.kt): columna con
+    // glifo de 28dp y etiqueta de 10sp SIEMPRE visible (no solo en la
+    // activa), padding vertical 6.5dp, separación glifo-etiqueta 1dp.
+    // El icono seleccionado crece 1.08x con el spring de vidrio y el
+    // tinte anima en 200ms: seleccionado = color de contenido sobre
+    // vidrio, no seleccionado = ese mismo color al 65%.
+    val glassSpec = remember { spring<Float>(dampingRatio = 0.72f, stiffness = 320f) }
     val contentColor by animateColorAsState(
-        targetValue = if (selected) {
-            MaterialTheme.colorScheme.onPrimaryContainer
-        } else {
-            MaterialTheme.colorScheme.onSurfaceVariant
-        },
-        label = "tabContentColor"
+        targetValue = if (selected) glassContentColor() else glassContentColor().copy(alpha = 0.65f),
+        animationSpec = tween(200),
+        label = "tabTint"
     )
     val iconScale by animateFloatAsState(
-        targetValue = if (selected) 1.15f else 1f,
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioMediumBouncy,
-            stiffness = Spring.StiffnessMedium
-        ),
+        targetValue = if (selected) 1.08f else 1f,
+        animationSpec = glassSpec,
         label = "tabIconScale"
     )
-    val pressScale by animateFloatAsState(
-        targetValue = if (isPressed) 0.9f else 1f,
-        animationSpec = spring(stiffness = Spring.StiffnessMedium),
-        label = "tabPressScale"
-    )
-
-    Surface(
-        onClick = onClick,
-        shape = CircleShape,
-        color = Color.Transparent,
-        contentColor = contentColor,
-        tonalElevation = 0.dp,
-        interactionSource = interactionSource,
-        modifier = Modifier
-            .height(48.dp)
-            .onGloballyPositioned { coords ->
-                if (!selected) return@onGloballyPositioned
-                val pos = coords.positionInParent()
-                val rect = Triple(
-                    with(density) { pos.x.toDp() },
-                    with(density) { pos.y.toDp() },
-                    with(density) { coords.size.width.toDp() }
-                )
-                if (rect != lastReported) {
-                    lastReported = rect
-                    onSelectedPosition(rect.first, rect.second, rect.third)
-                }
-            }
-            .graphicsLayer {
-                scaleX = pressScale
-                scaleY = pressScale
-            }
-            .testTag(testTag)
+    Column(
+        modifier = modifier
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onClick
+            )
+            .padding(vertical = 6.5.dp)
+            .testTag(testTag),
+        horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Row(
-            modifier = Modifier
-                .padding(horizontal = if (selected) 18.dp else 14.dp)
-                .animateContentSize(),
-            horizontalArrangement = Arrangement.Center,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            if (badgeCount > 0) {
-                BadgedBox(
-                    badge = {
-                        Badge(
-                            containerColor = MaterialTheme.colorScheme.primary,
-                            contentColor = MaterialTheme.colorScheme.onPrimary
-                        ) {
-                            Text(badgeCount.toString())
-                        }
+        BadgedBox(
+            badge = {
+                if (badgeCount > 0) {
+                    Badge(
+                        containerColor = MaterialTheme.colorScheme.tertiary,
+                        contentColor = MaterialTheme.colorScheme.onTertiary
+                    ) {
+                        Text(badgeCount.toString(), style = MaterialTheme.typography.labelSmall)
                     }
-                ) {
-                    Icon(
-                        imageVector = icon,
-                        contentDescription = label,
-                        modifier = Modifier
-                            .size(22.dp)
-                            .graphicsLayer {
-                                scaleX = iconScale
-                                scaleY = iconScale
-                            }
-                    )
                 }
-            } else {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = label,
-                    modifier = Modifier
-                        .size(22.dp)
-                        .graphicsLayer {
-                            scaleX = iconScale
-                            scaleY = iconScale
-                        }
-                )
             }
-            if (selected) {
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1
-                )
-            }
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = label,
+                modifier = Modifier
+                    .size(28.dp)
+                    .scale(iconScale),
+                tint = contentColor
+            )
         }
+        Spacer(modifier = Modifier.height(1.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontSize = 10.sp,
+                letterSpacing = 0.5.sp
+            ),
+            color = contentColor,
+            maxLines = 1
+        )
     }
 }

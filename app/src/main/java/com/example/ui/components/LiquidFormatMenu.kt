@@ -57,7 +57,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -87,10 +86,7 @@ fun ExpressiveFormatMenuOverlay(
     onDismiss: () -> Unit,
     onDownloadConfirmed: (DownloadConfig) -> Unit,
     modifier: Modifier = Modifier,
-    scrimDismissable: Boolean = true,
-    // Vidrio de la hoja: en MainActivity viene el backdrop del inicio;
-    // en ShareOverlayActivity es null y la hoja cae al fondo sólido.
-    backdrop: GraphicsLayer? = null
+    scrimDismissable: Boolean = true
 ) {
     var selectedMode by remember(media.id) { mutableStateOf(initialPreferences.defaultMode) }
     var selectedVideoFormat by remember(media.id) { mutableStateOf(initialPreferences.defaultVideoFormat) }
@@ -138,7 +134,8 @@ fun ExpressiveFormatMenuOverlay(
             ),
         contentAlignment = Alignment.BottomCenter
     ) {
-        // Hoja inferior de vidrio sobre el inicio difuminado.
+        // Hoja inferior de vidrio real sobre el inicio difuminado
+        // (en ShareOverlayActivity no hay backdrop y cae a sólido).
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -146,11 +143,7 @@ fun ExpressiveFormatMenuOverlay(
                 .navigationBarsPadding()
                 .imePadding()
                 .padding(horizontal = 12.dp, vertical = 12.dp)
-                .glassSurface(
-                    backdrop = backdrop,
-                    shape = RoundedCornerShape(28.dp),
-                    fallbackColor = MaterialTheme.colorScheme.surfaceContainerLow
-                )
+                .liquidGlass(shape = RoundedCornerShape(28.dp))
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,

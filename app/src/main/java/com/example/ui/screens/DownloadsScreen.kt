@@ -181,7 +181,7 @@ fun DownloadsScreen(
                 Text(
                     text = stringResource(R.string.section_active_downloads),
                     style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.primary
+                    color = MaterialTheme.colorScheme.onBackground
                 )
             }
             items(active, key = { it.id }) { record ->
@@ -292,13 +292,13 @@ private fun DownloadFlatCard(
                                 Icons.Rounded.Videocam
                             },
                             contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
+                            tint = MaterialTheme.colorScheme.tertiary,
                             modifier = Modifier.size(14.dp)
                         )
                         Text(
                             text = "${record.formatExt} • ${record.qualityLabel}",
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary
+                            color = MaterialTheme.colorScheme.tertiary
                         )
                         if (record.fileSizeBytes > 0L) {
                             Text(
@@ -342,7 +342,7 @@ private fun DownloadFlatCard(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(8.dp),
-                    color = MaterialTheme.colorScheme.primary,
+                    color = MaterialTheme.colorScheme.tertiary,
                     trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
                     strokeCap = StrokeCap.Round
                 )
@@ -364,7 +364,7 @@ private fun DownloadFlatCard(
                         text = "${record.progress.toInt()}%$etaText",
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.primary
+                        color = MaterialTheme.colorScheme.tertiary
                     )
                 }
             } else if (status == DownloadStatus.COMPLETED) {

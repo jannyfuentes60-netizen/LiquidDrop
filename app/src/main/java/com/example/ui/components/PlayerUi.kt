@@ -3,6 +3,8 @@ package com.example.ui.components
 import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -36,13 +38,13 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -52,13 +54,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.RectangleShape
-import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
@@ -77,92 +77,131 @@ import com.example.model.formatDuration
 import com.example.player.PlayerState
 import com.example.player.RepeatMode
 import kotlinx.coroutines.launch
+import kotlin.math.abs
 
 @Composable
 fun MiniPlayerBar(
     state: PlayerState,
     onTogglePlay: () -> Unit,
+    onNext: () -> Unit,
+    onPrevious: () -> Unit,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    backdrop: GraphicsLayer? = null
+    modifier: Modifier = Modifier
 ) {
     val current = state.current ?: return
-    // Mini reproductor: píldora flotante de vidrio encima de la barra,
-    // con portada, título y play/pausa.
+    val density = LocalDensity.current
+    val swipeThresholdPx = with(density) { 72.dp.toPx() }
+    var totalDrag by remember { mutableFloatStateOf(0f) }
+    var swipeDecided by remember { mutableStateOf(false) }
+    // Mini reproductor estilo BitChord (MiniPlayer.kt): píldora de vidrio
+    // de 56dp, portada 40dp (71x40 si es vídeo), título titleMedium y
+    // artista bodyMedium, play de 32dp en hueco de 40dp y botón de
+    // siguiente de 25dp. Deslizar a la izquierda = siguiente, a la
+    // derecha = anterior (umbral 72dp, se decide una sola vez por
+    // gesto); sin barra de progreso abajo.
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .glassSurface(
-                backdrop = backdrop,
-                shape = RoundedCornerShape(16.dp),
-                fallbackColor = MaterialTheme.colorScheme.surfaceContainerLow
-            )
+            .liquidGlass(shape = RoundedCornerShape(percent = 50))
+            .pointerInput(onNext, onPrevious) {
+                detectHorizontalDragGestures(
+                    onDragEnd = { totalDrag = 0f; swipeDecided = false },
+                    onDragCancel = { totalDrag = 0f; swipeDecided = false },
+                    onHorizontalDrag = { _, dragAmount ->
+                        totalDrag += dragAmount
+                        if (!swipeDecided && abs(totalDrag) >= swipeThresholdPx) {
+                            swipeDecided = true
+                            if (totalDrag < 0f) onNext() else onPrevious()
+                        }
+                    }
+                )
+            }
             .clickable { onClick() }
     ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            Row(
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            AsyncImage(
+                model = current.thumbnailUrl,
+                contentDescription = current.title,
+                contentScale = ContentScale.Crop,
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                AsyncImage(
-                    model = current.thumbnailUrl,
-                    contentDescription = current.title,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .size(44.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(MaterialTheme.colorScheme.surfaceContainerLow)
-                )
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(2.dp)
-                ) {
-                    Text(
-                        text = current.title,
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                    .then(
+                        if (current.isVideo) Modifier.size(width = 71.dp, height = 40.dp)
+                        else Modifier.size(40.dp)
                     )
-                    Text(
-                        text = current.channel,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(MaterialTheme.colorScheme.surfaceContainerLow)
+            )
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    text = current.title,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onBackground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = current.channel,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            if (state.isBuffering || state.isLoadingStream) {
+                Box(
+                    modifier = Modifier.size(40.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    androidx.compose.material3.CircularProgressIndicator(
+                        modifier = Modifier.size(22.dp),
+                        strokeWidth = 2.dp
                     )
                 }
-                if (state.isBuffering || state.isLoadingStream) {
-                    androidx.compose.material3.CircularProgressIndicator(
-                        modifier = Modifier.size(24.dp),
-                        strokeWidth = 2.5.dp
+            } else {
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = onTogglePlay
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = if (state.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                        contentDescription = stringResource(R.string.label_play),
+                        tint = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.size(32.dp)
                     )
-                } else {
-                    IconButton(onClick = onTogglePlay) {
-                        Icon(
-                            imageVector = if (state.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                            contentDescription = stringResource(R.string.label_play),
-                            tint = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.size(28.dp)
-                        )
-                    }
                 }
             }
-            if (state.durationMs > 0L) {
-                LinearProgressIndicator(
-                    progress = {
-                        (state.positionMs.toFloat() / state.durationMs.toFloat()).coerceIn(0f, 1f)
-                    },
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = onNext
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.SkipNext,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .height(2.dp),
-                    color = MaterialTheme.colorScheme.primary,
-                    trackColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                    strokeCap = StrokeCap.Round
+                        .size(25.dp)
+                        .graphicsLayer { scaleY = 0.85f }
                 )
             }
         }
@@ -183,8 +222,7 @@ fun FullPlayerScreen(
     onSpeedChange: (Float) -> Unit,
     onSeekRelative: (Long) -> Unit,
     onPlayTrack: (Int) -> Unit,
-    modifier: Modifier = Modifier,
-    backdrop: GraphicsLayer? = null
+    modifier: Modifier = Modifier
 ) {
     val current = state.current ?: return
     var sliderValue by remember(current) { mutableStateOf<Float?>(null) }
@@ -234,9 +272,9 @@ fun FullPlayerScreen(
         }
     }
 
-    // Reproductor completo: fondo de vidrio sobre el inicio difuminado
-    // (tinte más cerrado, 0.65, para que el título y los controles se
-    // lean bien), con la portada grande y los controles.
+    // Reproductor completo: esmerilado sin lente sobre el inicio
+    // difuminado (tinte más cerrado, 0.65, para que el título y los
+    // controles se lean bien), con la portada grande y los controles.
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -244,11 +282,10 @@ fun FullPlayerScreen(
                 translationY = dismissOffsetY.value
                 alpha = (1f - (dismissOffsetY.value / 1200f)).coerceIn(0.6f, 1f)
             }
-            .glassSurface(
-                backdrop = backdrop,
-                shape = RectangleShape,
-                tint = MaterialTheme.colorScheme.background.copy(alpha = 0.65f),
-                fallbackColor = MaterialTheme.colorScheme.background
+            .liquidGlass(
+                shape = RoundedCornerShape(0.dp),
+                surfaceTint = MaterialTheme.colorScheme.background.copy(alpha = 0.65f),
+                frost = true
             )
     ) {
         Column(
@@ -302,7 +339,7 @@ fun FullPlayerScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .aspectRatio(16f / 9f)
-                        .clip(RoundedCornerShape(16.dp))
+                        .clip(RoundedCornerShape(12.dp))
                         .background(MaterialTheme.colorScheme.surfaceContainerLow)
                 )
             } else {
@@ -310,7 +347,7 @@ fun FullPlayerScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .aspectRatio(1f)
-                        .clip(RoundedCornerShape(16.dp))
+                        .clip(RoundedCornerShape(12.dp))
                         .background(MaterialTheme.colorScheme.surfaceContainerLow),
                     contentAlignment = Alignment.Center
                 ) {
@@ -326,9 +363,8 @@ fun FullPlayerScreen(
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
                     text = current.title,
-                    style = MaterialTheme.typography.headlineSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSurface,
+                    style = MaterialTheme.typography.titleLarge,
+                    color = MaterialTheme.colorScheme.onBackground,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )

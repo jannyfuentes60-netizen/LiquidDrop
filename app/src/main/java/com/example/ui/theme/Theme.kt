@@ -13,7 +13,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 
-private val DarkExpressiveColorScheme = darkColorScheme(
+// Esquema EXACTO de BitChord (ui/theme/Theme.kt): solo los slots que
+// BitChord fija (primary blanco/negro, fondo, superficie, variante,
+// secundario, borde); el resto son los grises de la paleta. El acento
+// aqua de PocoyiTUBE vive en tertiary (descargas y progreso).
+private val DarkColorScheme = darkColorScheme(
     primary = DarkPrimary,
     onPrimary = DarkOnPrimary,
     primaryContainer = DarkPrimaryContainer,
@@ -42,7 +46,7 @@ private val DarkExpressiveColorScheme = darkColorScheme(
     error = StatusErrorDark
 )
 
-private val LightExpressiveColorScheme = lightColorScheme(
+private val LightColorScheme = lightColorScheme(
     primary = LightPrimary,
     onPrimary = LightOnPrimary,
     primaryContainer = LightPrimaryContainer,
@@ -71,20 +75,21 @@ private val LightExpressiveColorScheme = lightColorScheme(
     error = StatusError
 )
 
+// Formas Material 3 por defecto (BitChord no las personaliza);
+// las esquinas de cada componente se fijan en su sitio.
 val ExpressiveShapes = Shapes(
-    extraSmall = RoundedCornerShape(6.dp),
-    small = RoundedCornerShape(10.dp),
-    medium = RoundedCornerShape(16.dp),
-    large = RoundedCornerShape(20.dp),
+    extraSmall = RoundedCornerShape(4.dp),
+    small = RoundedCornerShape(8.dp),
+    medium = RoundedCornerShape(12.dp),
+    large = RoundedCornerShape(16.dp),
     extraLarge = RoundedCornerShape(28.dp)
 )
 
 @Composable
 fun LiquidDropTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
-    // Sin color dinámico: la paleta curada Frutiger Aero (aqua/hoja) es la
-    // identidad de PocoyiTUBE Music; con dynamicColor=true el fondo de
-    // pantalla del teléfono la pisaba.
+    // Sin color dinámico: la paleta de BitChord es la identidad; con
+    // dynamicColor=true el fondo de pantalla del teléfono la pisaba.
     dynamicColor: Boolean = false,
     content: @Composable () -> Unit
 ) {
@@ -93,8 +98,8 @@ fun LiquidDropTheme(
             val context = LocalContext.current
             if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
         }
-        darkTheme -> DarkExpressiveColorScheme
-        else -> LightExpressiveColorScheme
+        darkTheme -> DarkColorScheme
+        else -> LightColorScheme
     }
 
     MaterialTheme(
