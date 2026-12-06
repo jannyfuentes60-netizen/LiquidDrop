@@ -126,6 +126,7 @@ class LiquidDropApp : Application() {
             val last = prefs.getLong(YTDLP_LAST_UPDATE_KEY, 0L)
             val now = System.currentTimeMillis()
             if (now - last < YTDLP_UPDATE_INTERVAL_MS) return
+            _engineState.value = EngineInitState.UpdatingYtDlp
             AppLog.logAction(app, "yt-dlp actualizando…")
             val outcome = runCatching {
                 withTimeoutOrNull(YTDLP_UPDATE_TIMEOUT_MS) {

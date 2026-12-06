@@ -276,9 +276,10 @@ fun SettingsScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         val engineText = when (engineState) {
-                            is EngineInitState.Idle -> "Motor en espera (arranca al buscar o descargar)"
+                            is EngineInitState.Idle -> "Motor en espera (arranca al abrir la app)"
                             is EngineInitState.Ready -> "yt-dlp + FFmpeg integrados y listos"
                             is EngineInitState.Initializing -> "Inicializando binarios integrados..."
+                            is EngineInitState.UpdatingYtDlp -> "Actualizando yt-dlp…"
                             is EngineInitState.Error -> "Error: ${engineState.message}"
                         }
                         Text(

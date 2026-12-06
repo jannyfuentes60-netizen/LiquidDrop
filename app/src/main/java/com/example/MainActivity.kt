@@ -277,8 +277,8 @@ private fun LiquidDropMainApp(viewModel: MainViewModel) {
                                     onQueryChange = viewModel::onQueryChange,
                                     onSubmitQuery = viewModel::submitQuery,
                                     onClearSearch = viewModel::clearSearch,
-                                    onCardClick = { viewModel.playStream(it, isVideo = false) },
-                                    onVideoClick = { viewModel.playStream(it, isVideo = true) },
+                                    onCardClick = { item, list -> viewModel.playStream(item, isVideo = false, queueContext = list) },
+                                    onVideoClick = { item, list -> viewModel.playStream(item, isVideo = true, queueContext = list) },
                                     onDownloadClick = viewModel::openFormatMenu,
                                     bottomContentPadding = PaddingValues(
                                         bottom = if (isExpandedWidth) 24.dp else 104.dp

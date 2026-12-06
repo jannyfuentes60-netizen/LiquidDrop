@@ -137,9 +137,14 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
     // Reproduce por STREAM (sin descargar nada): resuelve la URL directa
     // con yt-dlp y la pasa al ExoPlayer que ya existe. Canción = solo
     // sonido con la imagen; video = video en el reproductor completo.
+    // queueContext es la lista de donde salió la rola (una sección del
+    // inicio o los resultados de buscar): la rola tocada suena y las
+    // siguientes de esa lista quedan en cola, así el botón "siguiente"
+    // funciona sin esperar. La siguiente rola se resuelve PRIMERO
+    // (antes que el resto) para que esté lista cuanto antes.
     private var streamJob: Job? = null
 
-    fun playStream(item: MediaItem, isVideo: Boolean) {
+    fun playStream(item: MediaItem, isVideo: Boolean, queueContext: List<MediaItem> = emptyList()) {
         // Una playlist/álbum/artista de YT Music no es una rola: se abre
         // su lista y suena la primera con las demás en cola.
         if (item.browseId != null) {
@@ -148,6 +153,17 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
         }
         streamJob?.cancel()
         playlistJob?.cancel()
+        // Cola: la rola tocada + las siguientes canciones de su lista
+        // (máx. 10). Las playlists dentro de la lista se saltan: no son
+        // una rola suelta y suenan por su propio camino (playPlaylist).
+        val startIndex = queueContext.indexOfFirst { it.id == item.id }.takeIf { it >= 0 } ?: 0
+        val queueItems = if (queueContext.isEmpty()) {
+            listOf(item)
+        } else {
+            listOf(item) + queueContext.drop(startIndex + 1)
+                .filter { it.browseId == null && it.id != item.id }
+                .take(10)
+        }
         // El reproductor se abre AL INSTANTE con la rola y "Cargando…";
         // la URL se resuelve en segundo plano y suena cuando llega.
         container.playerManager.showLoadingTrack(
@@ -171,6 +187,12 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
                         item.thumbnailUrl,
                         isVideo
                     )
+                    // Prefetch: la siguiente rola de la cola ya se va
+                    // resolviendo mientras suena esta; cuando le da a
+                    // "siguiente", la URL ya está en la caché de streams
+                    // y suena al instante. Si el prefetch falla, la rola
+                    // se resuelve normal al picarle, como antes.
+                    resolveAndAppendTail(queueItems.drop(1), isVideo)
                 },
                 onFailure = { error ->
                     _discoverState.update {
@@ -183,6 +205,53 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
                     failStream(item, error.message ?: "error")
                 }
             )
+        }
+    }
+
+    // Resuelve en segundo plano las siguientes rolas de la cola y las
+    // agrega al reproductor sin cortar la que suena. La INMEDIATA
+    // siguiente se resuelve primero (una sola, esperando a que llegue)
+    // para que el botón "siguiente" funcione cuanto antes; el resto va
+    // en paralelo (máx. 3 a la vez). Se detiene solo si se paró la
+    // reproducción o se picó otra rola (el job se cancela).
+    private suspend fun resolveAndAppendTail(items: List<MediaItem>, isVideo: Boolean) {
+        if (items.isEmpty()) return
+        val next = items.first()
+        if (container.playerManager.state.value.current != null) {
+            val url = container.youtubeDlRepository
+                .resolveStreamUrl(next, isVideo).getOrNull()
+            if (url != null && container.playerManager.state.value.current != null) {
+                container.playerManager.appendStreamTrack(
+                    url,
+                    next.title,
+                    next.channel,
+                    next.thumbnailUrl,
+                    isVideo
+                )
+            }
+        }
+        val rest = items.drop(1)
+        if (rest.isEmpty()) return
+        val semaphore = Semaphore(3)
+        coroutineScope {
+            rest.map { track ->
+                async {
+                    semaphore.withPermit {
+                        if (container.playerManager.state.value.current == null) return@withPermit
+                        val url = container.youtubeDlRepository
+                            .resolveStreamUrl(track, isVideo).getOrNull()
+                            ?: return@withPermit
+                        if (container.playerManager.state.value.current == null) return@withPermit
+                        container.playerManager.appendStreamTrack(
+                            url,
+                            track.title,
+                            track.channel,
+                            track.thumbnailUrl,
+                            isVideo
+                        )
+                    }
+                }
+            }.awaitAll()
         }
     }
 
@@ -243,28 +312,9 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
                 first.thumbnailUrl,
                 isVideo = false
             )
-            val rest = tracks.drop(1).take(20)
-            val semaphore = Semaphore(3)
-            coroutineScope {
-                rest.map { track ->
-                    async {
-                        semaphore.withPermit {
-                            if (container.playerManager.state.value.current == null) return@withPermit
-                            val url = container.youtubeDlRepository
-                                .resolveStreamUrl(track, isVideo = false).getOrNull()
-                                ?: return@withPermit
-                            if (container.playerManager.state.value.current == null) return@withPermit
-                            container.playerManager.appendStreamTrack(
-                                url,
-                                track.title,
-                                track.channel,
-                                track.thumbnailUrl,
-                                isVideo = false
-                            )
-                        }
-                    }
-                }.awaitAll()
-            }
+            // Prefetch: la siguiente rola primero y el resto en segundo
+            // plano (máx. 20), igual que en playStream.
+            resolveAndAppendTail(tracks.drop(1).take(20), isVideo = false)
         }
     }
 
@@ -273,6 +323,20 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
 
     init {
         loadHomeSections()
+        warmUpEngine()
+    }
+
+    // Calienta el motor en segundo plano al abrir la app: el init de
+    // yt-dlp + FFmpeg y el update de yt-dlp (si toca) corren mientras
+    // él navega el inicio, y la primera rola ya no espera ese minuto.
+    // No bloquea el arranque: si le pica a una rola antes de que
+    // termine, el resolve espera como siempre. Si falla, no pasa nada:
+    // el motor arranca igual al primer uso real.
+    private fun warmUpEngine() {
+        viewModelScope.launch {
+            AppLog.logAction(container.application, "motor yt-dlp: calentando en segundo plano (al abrir)")
+            runCatching { LiquidDropApp.awaitEngineReady() }
+        }
     }
 
     fun onQueryChange(newQuery: String) {

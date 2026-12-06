@@ -73,6 +73,8 @@ sealed class EngineInitState {
     // inicializa al buscar, analizar un enlace o descargar.
     data object Idle : EngineInitState()
     data object Initializing : EngineInitState()
+    // Init listo, descargando el yt-dlp nuevo (máx. 1 vez al día).
+    data object UpdatingYtDlp : EngineInitState()
     data object Ready : EngineInitState()
     data class Error(val message: String) : EngineInitState()
 }

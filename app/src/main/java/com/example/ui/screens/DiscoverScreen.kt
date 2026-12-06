@@ -84,8 +84,8 @@ fun DiscoverScreen(
     onQueryChange: (String) -> Unit,
     onSubmitQuery: (String?) -> Unit,
     onClearSearch: () -> Unit,
-    onCardClick: (MediaItem) -> Unit,
-    onVideoClick: (MediaItem) -> Unit,
+    onCardClick: (MediaItem, List<MediaItem>) -> Unit,
+    onVideoClick: (MediaItem, List<MediaItem>) -> Unit,
     onDownloadClick: (MediaItem) -> Unit,
     bottomContentPadding: PaddingValues = PaddingValues(bottom = 104.dp),
     modifier: Modifier = Modifier
@@ -275,8 +275,8 @@ fun DiscoverScreen(
                     items(state.searchResults, key = { "search_${it.id}" }) { item ->
                         MediaFlatCard(
                             item = item,
-                            onClick = { onCardClick(item) },
-                            onVideoClick = { onVideoClick(item) },
+                            onClick = { onCardClick(item, state.searchResults) },
+                            onVideoClick = { onVideoClick(item, state.searchResults) },
                             onDownloadClick = { onDownloadClick(item) }
                         )
                     }
@@ -309,8 +309,8 @@ fun DiscoverScreen(
 @Composable
 private fun MusicHomeSection(
     section: HomeSection,
-    onCardClick: (MediaItem) -> Unit,
-    onVideoClick: (MediaItem) -> Unit,
+    onCardClick: (MediaItem, List<MediaItem>) -> Unit,
+    onVideoClick: (MediaItem, List<MediaItem>) -> Unit,
     onDownloadClick: (MediaItem) -> Unit
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -323,8 +323,8 @@ private fun MusicHomeSection(
             items(section.items, key = { "home_${section.title}_${it.id}" }) { item ->
                 MusicCard(
                     item = item,
-                    onClick = { onCardClick(item) },
-                    onVideoClick = { onVideoClick(item) },
+                    onClick = { onCardClick(item, section.items) },
+                    onVideoClick = { onVideoClick(item, section.items) },
                     onDownloadClick = { onDownloadClick(item) }
                 )
             }
