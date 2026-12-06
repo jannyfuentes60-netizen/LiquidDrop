@@ -1,0 +1,123 @@
+package com.example.model
+
+enum class DownloadMode(val label: String) {
+    VIDEO("Video"),
+    AUDIO("Audio")
+}
+
+enum class VideoFormatOption(val ext: String, val label: String, val badge: String) {
+    MP4("mp4", "MP4", "H.264 / Universal"),
+    MKV("mkv", "MKV", "Alta fidelidad"),
+    WEBM("webm", "WEBM", "VP9 / AV1")
+}
+
+enum class AudioFormatOption(val ext: String, val label: String, val badge: String) {
+    MP3("mp3", "MP3", "Compatible"),
+    M4A("m4a", "M4A", "AAC Nativo"),
+    OPUS("opus", "OPUS", "Alta eficiencia"),
+    FLAC("flac", "FLAC", "Sin pérdida")
+}
+
+data class QualityOption(
+    val id: String,
+    val label: String,
+    val shortBadge: String,
+    val heightLimit: Int? = null,
+    val audioBitrate: String? = null,
+    val estimatedSizeLabel: String? = null
+)
+
+data class MediaItem(
+    val id: String,
+    val title: String,
+    val channel: String,
+    val durationSeconds: Long,
+    val thumbnailUrl: String,
+    val webpageUrl: String,
+    val viewCount: Long? = null,
+    val availableVideoQualities: List<QualityOption> = defaultVideoQualities(),
+    val availableAudioQualities: List<QualityOption> = defaultAudioQualities(),
+    val hasExactFormatMetadata: Boolean = false
+)
+
+data class DownloadConfig(
+    val media: MediaItem,
+    val mode: DownloadMode,
+    val videoFormat: VideoFormatOption,
+    val audioFormat: AudioFormatOption,
+    val selectedQuality: QualityOption,
+    val embedMetadata: Boolean,
+    val includeSubtitles: Boolean
+)
+
+enum class RecommendationCategory(
+    val title: String,
+    val searchQuery: String
+) {
+    FOR_YOU("Para ti", "tendencias musica tecnologia hoy"),
+    TRENDING("Tendencias", "videos virales tendencias youtube"),
+    MUSIC("Música", "official music video hits"),
+    TECH("Tecnología", "review tecnologia smartphones ia"),
+    GAMING("Gaming", "gaming gameplay trailers"),
+    PODCASTS("Podcasts", "podcast entrevista español completo")
+}
+
+enum class DownloadStatus(val value: String) {
+    QUEUED("QUEUED"),
+    DOWNLOADING("DOWNLOADING"),
+    COMPLETED("COMPLETED"),
+    FAILED("FAILED"),
+    CANCELLED("CANCELLED");
+
+    companion object {
+        fun fromValue(raw: String): DownloadStatus =
+            entries.firstOrNull { it.value == raw } ?: FAILED
+    }
+}
+
+sealed class EngineInitState {
+    data object Initializing : EngineInitState()
+    data object Ready : EngineInitState()
+    data class Error(val message: String) : EngineInitState()
+}
+
+fun defaultVideoQualities(): List<QualityOption> = listOf(
+    QualityOption(id = "v_best", label = "Mejor disponible", shortBadge = "MAX", heightLimit = null),
+    QualityOption(id = "v_2160", label = "2160p 4K UHD", shortBadge = "4K", heightLimit = 2160),
+    QualityOption(id = "v_1440", label = "1440p 2K QHD", shortBadge = "2K", heightLimit = 1440),
+    QualityOption(id = "v_1080", label = "1080p Full HD", shortBadge = "1080p", heightLimit = 1080),
+    QualityOption(id = "v_720", label = "720p HD", shortBadge = "720p", heightLimit = 720),
+    QualityOption(id = "v_480", label = "480p SD", shortBadge = "480p", heightLimit = 480),
+    QualityOption(id = "v_360", label = "360p Ligero", shortBadge = "360p", heightLimit = 360)
+)
+
+fun defaultAudioQualities(): List<QualityOption> = listOf(
+    QualityOption(id = "a_320", label = "320 kbps Máxima", shortBadge = "320k", audioBitrate = "320K"),
+    QualityOption(id = "a_256", label = "256 kbps Alta", shortBadge = "256k", audioBitrate = "256K"),
+    QualityOption(id = "a_192", label = "192 kbps Balanceada", shortBadge = "192k", audioBitrate = "192K"),
+    QualityOption(id = "a_128", label = "128 kbps Ligera", shortBadge = "128k", audioBitrate = "128K")
+)
+
+fun formatDuration(seconds: Long): String {
+    if (seconds <= 0L) return "En vivo"
+    val hrs = seconds / 3600
+    val mins = (seconds % 3600) / 60
+    val secs = seconds % 60
+    return if (hrs > 0) {
+        String.format("%d:%02d:%02d", hrs, mins, secs)
+    } else {
+        String.format("%d:%02d", mins, secs)
+    }
+}
+
+fun formatBytes(bytes: Long): String {
+    if (bytes <= 0L) return ""
+    val kb = bytes / 1024.0
+    val mb = kb / 1024.0
+    val gb = mb / 1024.0
+    return when {
+        gb >= 1.0 -> String.format("%.2f GB", gb)
+        mb >= 1.0 -> String.format("%.1f MB", mb)
+        else -> String.format("%.0f KB", kb)
+    }
+}

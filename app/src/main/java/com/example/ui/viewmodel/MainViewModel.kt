@@ -1,0 +1,287 @@
+package com.example.ui.viewmodel
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
+import com.example.AppContainer
+import com.example.LiquidDropApp
+import com.example.data.local.DownloadEntity
+import com.example.data.local.SearchHistoryEntity
+import com.example.data.local.UserDownloadPreferences
+import com.example.model.AudioFormatOption
+import com.example.model.DownloadConfig
+import com.example.model.DownloadMode
+import com.example.model.EngineInitState
+import com.example.model.MediaItem
+import com.example.model.RecommendationCategory
+import com.example.model.VideoFormatOption
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+data class DiscoverUiState(
+    val query: String = "",
+    val isSearching: Boolean = false,
+    val isAnalyzingLink: Boolean = false,
+    val searchResults: List<MediaItem> = emptyList(),
+    val hasSearched: Boolean = false,
+    val searchError: String? = null,
+    val selectedCategory: RecommendationCategory = RecommendationCategory.FOR_YOU,
+    val recommendations: List<MediaItem> = emptyList(),
+    val isLoadingRecommendations: Boolean = true,
+    val recommendationsError: String? = null,
+    val selectedMediaForMenu: MediaItem? = null,
+    val isLoadingMenuMetadata: Boolean = false
+)
+
+class MainViewModel(private val container: AppContainer) : ViewModel() {
+
+    private val _discoverState = MutableStateFlow(DiscoverUiState())
+    val discoverState: StateFlow<DiscoverUiState> = _discoverState.asStateFlow()
+
+    val engineState: StateFlow<EngineInitState> = LiquidDropApp.engineState
+
+    val downloads: StateFlow<List<DownloadEntity>> = container.downloadManager.allDownloads
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val activeDownloadCount: StateFlow<Int> = container.downloadManager.activeDownloads
+        .combine(MutableStateFlow(Unit)) { list, _ -> list.size }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
+
+    val recentQueries: StateFlow<List<SearchHistoryEntity>> =
+        container.database.searchHistoryDao().observeRecentQueries()
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val userPreferences: StateFlow<UserDownloadPreferences> =
+        container.preferencesRepository.preferencesFlow
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), UserDownloadPreferences())
+
+    private var recommendationJob: Job? = null
+    private var menuMetadataJob: Job? = null
+
+    init {
+        loadRecommendations(RecommendationCategory.FOR_YOU)
+    }
+
+    fun onQueryChange(newQuery: String) {
+        _discoverState.update { it.copy(query = newQuery, searchError = null) }
+    }
+
+    fun clearSearch() {
+        _discoverState.update {
+            it.copy(
+                query = "",
+                hasSearched = false,
+                searchResults = emptyList(),
+                searchError = null
+            )
+        }
+    }
+
+    fun submitQuery(explicitQuery: String? = null) {
+        val raw = (explicitQuery ?: _discoverState.value.query).trim()
+        if (raw.isEmpty()) return
+
+        _discoverState.update { it.copy(query = raw, searchError = null) }
+
+        if (container.youtubeDlRepository.isYoutubeOrDirectUrl(raw)) {
+            analyzeLinkAndOpenMenu(raw)
+        } else {
+            executeSearch(raw)
+        }
+    }
+
+    private fun analyzeLinkAndOpenMenu(url: String) {
+        viewModelScope.launch {
+            _discoverState.update { it.copy(isAnalyzingLink = true, searchError = null) }
+            val result = container.youtubeDlRepository.fetchVideoDetails(url)
+            result.fold(
+                onSuccess = { media ->
+                    _discoverState.update {
+                        it.copy(
+                            isAnalyzingLink = false,
+                            selectedMediaForMenu = media,
+                            isLoadingMenuMetadata = false
+                        )
+                    }
+                },
+                onFailure = { error ->
+                    _discoverState.update {
+                        it.copy(
+                            isAnalyzingLink = false,
+                            searchError = error.message ?: "No se pudo analizar ese enlace con yt-dlp."
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    private fun executeSearch(query: String) {
+        viewModelScope.launch {
+            _discoverState.update {
+                it.copy(isSearching = true, hasSearched = true, searchError = null)
+            }
+            container.database.searchHistoryDao().upsert(SearchHistoryEntity(query = query))
+            val result = container.youtubeDlRepository.searchYouTube(query)
+            result.fold(
+                onSuccess = { items ->
+                    _discoverState.update {
+                        it.copy(
+                            isSearching = false,
+                            searchResults = items,
+                            searchError = if (items.isEmpty()) "No se encontraron resultados." else null
+                        )
+                    }
+                },
+                onFailure = { error ->
+                    _discoverState.update {
+                        it.copy(
+                            isSearching = false,
+                            searchError = error.message ?: "Error al buscar en YouTube con yt-dlp."
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    fun selectCategory(category: RecommendationCategory) {
+        _discoverState.update { it.copy(selectedCategory = category) }
+        loadRecommendations(category)
+    }
+
+    fun loadRecommendations(category: RecommendationCategory = _discoverState.value.selectedCategory) {
+        recommendationJob?.cancel()
+        recommendationJob = viewModelScope.launch {
+            _discoverState.update {
+                it.copy(isLoadingRecommendations = true, recommendationsError = null)
+            }
+            val topHistory = container.database.searchHistoryDao().getTopQueries().map { it.query }
+            val result = container.youtubeDlRepository.fetchRecommendations(category, topHistory)
+            result.fold(
+                onSuccess = { items ->
+                    _discoverState.update {
+                        it.copy(
+                            isLoadingRecommendations = false,
+                            recommendations = items,
+                            recommendationsError = null
+                        )
+                    }
+                },
+                onFailure = { error ->
+                    _discoverState.update {
+                        it.copy(
+                            isLoadingRecommendations = false,
+                            recommendationsError = error.message ?: "No se pudieron cargar recomendaciones."
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    fun openFormatMenu(item: MediaItem) {
+        menuMetadataJob?.cancel()
+        _discoverState.update {
+            it.copy(
+                selectedMediaForMenu = item,
+                isLoadingMenuMetadata = !item.hasExactFormatMetadata
+            )
+        }
+        if (!item.hasExactFormatMetadata) {
+            menuMetadataJob = viewModelScope.launch {
+                val detailed = container.youtubeDlRepository.fetchVideoDetails(item.webpageUrl)
+                detailed.onSuccess { fullMedia ->
+                    _discoverState.update { current ->
+                        if (current.selectedMediaForMenu?.id == item.id) {
+                            current.copy(
+                                selectedMediaForMenu = fullMedia,
+                                isLoadingMenuMetadata = false
+                            )
+                        } else {
+                            current
+                        }
+                    }
+                }.onFailure {
+                    _discoverState.update { it.copy(isLoadingMenuMetadata = false) }
+                }
+            }
+        }
+    }
+
+    fun dismissFormatMenu() {
+        menuMetadataJob?.cancel()
+        _discoverState.update {
+            it.copy(selectedMediaForMenu = null, isLoadingMenuMetadata = false)
+        }
+    }
+
+    fun startDownload(config: DownloadConfig) {
+        container.downloadManager.enqueueDownload(config)
+        dismissFormatMenu()
+    }
+
+    fun cancelDownload(downloadId: String) {
+        container.downloadManager.cancelDownload(downloadId)
+    }
+
+    fun deleteDownload(downloadId: String) {
+        container.downloadManager.deleteRecord(downloadId)
+    }
+
+    fun clearFinishedDownloads() {
+        container.downloadManager.clearFinished()
+    }
+
+    fun retryDownload(entity: DownloadEntity) {
+        analyzeLinkAndOpenMenu(entity.sourceUrl)
+    }
+
+    fun removeSearchHistory(query: String) {
+        viewModelScope.launch {
+            container.database.searchHistoryDao().delete(query)
+        }
+    }
+
+    fun updateDefaultMode(mode: DownloadMode) = viewModelScope.launch {
+        container.preferencesRepository.setDefaultMode(mode)
+    }
+
+    fun updateDefaultVideoFormat(format: VideoFormatOption) = viewModelScope.launch {
+        container.preferencesRepository.setDefaultVideoFormat(format)
+    }
+
+    fun updateDefaultAudioFormat(format: AudioFormatOption) = viewModelScope.launch {
+        container.preferencesRepository.setDefaultAudioFormat(format)
+    }
+
+    fun updateDefaultVideoHeight(height: Int) = viewModelScope.launch {
+        container.preferencesRepository.setDefaultVideoHeight(height)
+    }
+
+    fun updateDefaultAudioBitrate(bitrate: String) = viewModelScope.launch {
+        container.preferencesRepository.setDefaultAudioBitrate(bitrate)
+    }
+
+    fun updateEmbedMetadata(enabled: Boolean) = viewModelScope.launch {
+        container.preferencesRepository.setEmbedMetadata(enabled)
+    }
+
+    fun updateIncludeSubtitles(enabled: Boolean) = viewModelScope.launch {
+        container.preferencesRepository.setIncludeSubtitles(enabled)
+    }
+
+    class Factory(private val container: AppContainer) : ViewModelProvider.Factory {
+        @Suppress("UNCHECKED_CAST")
+        override fun <T : ViewModel> create(modelClass: Class<T>): T {
+            return MainViewModel(container) as T
+        }
+    }
+}

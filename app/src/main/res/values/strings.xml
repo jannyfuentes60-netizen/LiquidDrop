@@ -1,0 +1,51 @@
+<resources>
+    <string name="app_name">LiquidDrop</string>
+    <string name="share_menu_label">Descargar con LiquidDrop</string>
+
+    <string name="nav_discover">Explorar</string>
+    <string name="nav_downloads">Descargas</string>
+    <string name="nav_settings">Ajustes</string>
+
+    <string name="search_hint">Busca en YouTube o pega un enlace...</string>
+    <string name="paste_link_action">Pegar</string>
+    <string name="analyze_link_action">Analizar</string>
+    <string name="clear_search">Limpiar</string>
+
+    <string name="section_recommendations">Recomendados para ti</string>
+    <string name="section_search_results">Resultados de YouTube</string>
+    <string name="section_active_downloads">En progreso</string>
+    <string name="section_completed_downloads">Completadas</string>
+
+    <string name="category_trending">Tendencias</string>
+    <string name="category_music">Música</string>
+    <string name="category_tech">Tecnología</string>
+    <string name="category_gaming">Gaming</string>
+    <string name="category_podcasts">Podcasts</string>
+
+    <string name="mode_video">Video</string>
+    <string name="mode_audio">Audio</string>
+    <string name="label_format">Formato</string>
+    <string name="label_quality">Calidad</string>
+    <string name="label_embed_metadata">Incrustar portada y metadatos</string>
+    <string name="label_subtitles">Incluir subtítulos</string>
+    <string name="label_download_now">Descargar ahora</string>
+    <string name="label_cancel">Cancelar</string>
+    <string name="label_retry">Reintentar</string>
+    <string name="label_open_file">Abrir</string>
+    <string name="label_share_file">Compartir</string>
+    <string name="label_delete">Eliminar</string>
+
+    <string name="engine_initializing">Inicializando motor yt-dlp...</string>
+    <string name="engine_ready">Motor yt-dlp listo</string>
+    <string name="fetching_video_info">Analizando formatos con yt-dlp...</string>
+    <string name="searching_youtube">Buscando en YouTube...</string>
+    <string name="loading_recommendations">Cargando recomendaciones...</string>
+
+    <string name="empty_downloads_title">Sin descargas aún</string>
+    <string name="empty_downloads_subtitle">Busca un video, pega un enlace o comparte directo desde la app de YouTube.</string>
+    <string name="share_tip_banner">Comparte cualquier video desde YouTube y elige LiquidDrop para abrir el menú flotante al instante.</string>
+
+    <string name="notif_channel_name">Descargas multimedia</string>
+    <string name="notif_channel_desc">Progreso en tiempo real de tus descargas con yt-dlp</string>
+    <string name="download_started_toast">Descarga iniciada en segundo plano</string>
+</resources>
