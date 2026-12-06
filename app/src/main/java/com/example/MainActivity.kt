@@ -13,6 +13,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.animateColorAsState
@@ -21,6 +22,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.background
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -33,6 +35,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -68,11 +71,17 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.layer.GraphicsLayer
+import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -86,6 +95,8 @@ import com.example.model.DownloadConfig
 import com.example.ui.components.ExpressiveFormatMenuOverlay
 import com.example.ui.components.FullPlayerScreen
 import com.example.ui.components.MiniPlayerBar
+import com.example.ui.components.glassSurface
+import com.example.ui.components.recordBackdrop
 import com.example.ui.screens.DiscoverScreen
 import com.example.ui.screens.DownloadsScreen
 import com.example.ui.screens.ListDetailScreen
@@ -139,6 +150,25 @@ private fun LiquidDropMainApp(viewModel: MainViewModel) {
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
     val navController = rememberNavController()
+
+    // Backdrop compartido del vidrio: el contenido se graba una vez por
+    // pantalla en esta capa y las superficies de vidrio (barra, mini
+    // reproductor, hoja de descarga, reproductor completo) dibujan su
+    // rebanada difuminada de aquí. Las superficies son hermanas del
+    // contenido, nunca hijas (si no, se difuminarían a sí mismas).
+    val backdrop = rememberGraphicsLayer()
+
+    // Pastilla de selección de la barra inferior: VIAJA animada a la
+    // pestaña activa (estilo BitChord). La primera vez se coloca sin
+    // animar; después viaja con spring.
+    val pillX = remember { Animatable(0.dp, Dp.VectorConverter) }
+    val pillY = remember { Animatable(0.dp, Dp.VectorConverter) }
+    val pillWidth = remember { Animatable(0.dp, Dp.VectorConverter) }
+    var pillPlaced by remember { mutableStateOf(false) }
+    val pillSpring = spring<Dp>(
+        dampingRatio = Spring.DampingRatioMediumBouncy,
+        stiffness = Spring.StiffnessMediumLow
+    )
 
     val discoverState by viewModel.discoverState.collectAsStateWithLifecycle()
     val engineState by viewModel.engineState.collectAsStateWithLifecycle()
@@ -224,6 +254,7 @@ private fun LiquidDropMainApp(viewModel: MainViewModel) {
             val isExpandedWidth = maxWidth >= 840.dp
 
             Scaffold(
+                modifier = Modifier.recordBackdrop(backdrop),
                 containerColor = MaterialTheme.colorScheme.background,
                 snackbarHost = {
                     SnackbarHost(
@@ -348,16 +379,31 @@ private fun LiquidDropMainApp(viewModel: MainViewModel) {
             }
 
             if (!isExpandedWidth) {
-                Surface(
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    tonalElevation = 0.dp,
-                    shadowElevation = 0.dp,
+                // Barra inferior FLOTANTE de vidrio (estilo BitChord): una
+                // píldora de vidrio sobre el contenido, con una pastilla
+                // de selección que VIAJA animada a la pestaña activa.
+                Box(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .navigationBarsPadding()
                         .padding(horizontal = 20.dp, vertical = 14.dp)
+                        .glassSurface(
+                            backdrop = backdrop,
+                            shape = CircleShape,
+                            fallbackColor = MaterialTheme.colorScheme.surfaceContainerHigh
+                        )
                 ) {
+                    // Pastilla de selección, detrás de las pestañas.
+                    Box(
+                        modifier = Modifier
+                            .offset(x = pillX.value, y = pillY.value)
+                            .width(pillWidth.value)
+                            .height(48.dp)
+                            .background(
+                                MaterialTheme.colorScheme.primaryContainer,
+                                CircleShape
+                            )
+                    )
                     Row(
                         modifier = Modifier.padding(6.dp),
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -371,6 +417,20 @@ private fun LiquidDropMainApp(viewModel: MainViewModel) {
                                 icon = if (selected) item.selectedIcon else item.unselectedIcon,
                                 badgeCount = if (item.route == DownloadsRoute) activeCount else 0,
                                 testTag = item.testTag,
+                                onSelectedPosition = { x, y, width ->
+                                    scope.launch {
+                                        if (!pillPlaced) {
+                                            pillPlaced = true
+                                            pillX.snapTo(x)
+                                            pillY.snapTo(y)
+                                            pillWidth.snapTo(width)
+                                        } else {
+                                            launch { pillX.animateTo(x, pillSpring) }
+                                            launch { pillY.animateTo(y, pillSpring) }
+                                            launch { pillWidth.animateTo(width, pillSpring) }
+                                        }
+                                    }
+                                },
                                 onClick = {
                                     navController.navigate(item.route) {
                                         popUpTo(navController.graph.findStartDestination().id) {
@@ -404,7 +464,8 @@ private fun LiquidDropMainApp(viewModel: MainViewModel) {
                 MiniPlayerBar(
                     state = lastPlayerState.value,
                     onTogglePlay = viewModel::togglePlay,
-                    onClick = viewModel::expandPlayer
+                    onClick = viewModel::expandPlayer,
+                    backdrop = backdrop
                 )
             }
 
@@ -423,7 +484,8 @@ private fun LiquidDropMainApp(viewModel: MainViewModel) {
                         isLoadingMetadata = discoverState.isLoadingMenuMetadata,
                         initialPreferences = userPrefs,
                         onDismiss = viewModel::dismissFormatMenu,
-                        onDownloadConfirmed = { cfg -> triggerDownloadWithPermissionCheck(cfg) }
+                        onDownloadConfirmed = { cfg -> triggerDownloadWithPermissionCheck(cfg) },
+                        backdrop = backdrop
                     )
                 }
             }
@@ -470,7 +532,8 @@ private fun LiquidDropMainApp(viewModel: MainViewModel) {
                     onToggleShuffle = viewModel::toggleShuffle,
                     onSpeedChange = viewModel::setPlaybackSpeed,
                     onSeekRelative = viewModel::seekRelative,
-                    onPlayTrack = viewModel::playQueueTrack
+                    onPlayTrack = viewModel::playQueueTrack,
+                    backdrop = backdrop
                 )
             }
         }
@@ -484,18 +547,16 @@ private fun FloatingNavToolbarTab(
     icon: ImageVector,
     badgeCount: Int,
     testTag: String,
+    onSelectedPosition: (x: Dp, y: Dp, width: Dp) -> Unit,
     onClick: () -> Unit
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
-    val containerColor by animateColorAsState(
-        targetValue = if (selected) {
-            MaterialTheme.colorScheme.primaryContainer
-        } else {
-            Color.Transparent
-        },
-        label = "tabContainerColor"
-    )
+    val density = LocalDensity.current
+    // La pastilla de selección vive en la barra (detrás de las pestañas)
+    // y VIAJA a la activa: la pestaña seleccionada reporta su rectángulo
+    // (solo cuando cambia, para no lanzar animaciones en cada frame).
+    var lastReported by remember { mutableStateOf<Triple<Dp, Dp, Dp>?>(null) }
     val contentColor by animateColorAsState(
         targetValue = if (selected) {
             MaterialTheme.colorScheme.onPrimaryContainer
@@ -521,12 +582,25 @@ private fun FloatingNavToolbarTab(
     Surface(
         onClick = onClick,
         shape = CircleShape,
-        color = containerColor,
+        color = Color.Transparent,
         contentColor = contentColor,
         tonalElevation = 0.dp,
         interactionSource = interactionSource,
         modifier = Modifier
             .height(48.dp)
+            .onGloballyPositioned { coords ->
+                if (!selected) return@onGloballyPositioned
+                val pos = coords.positionInParent()
+                val rect = Triple(
+                    with(density) { pos.x.toDp() },
+                    with(density) { pos.y.toDp() },
+                    with(density) { coords.size.width.toDp() }
+                )
+                if (rect != lastReported) {
+                    lastReported = rect
+                    onSelectedPosition(rect.first, rect.second, rect.third)
+                }
+            }
             .graphicsLayer {
                 scaleX = pressScale
                 scaleY = pressScale

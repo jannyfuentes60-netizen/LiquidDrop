@@ -31,6 +31,20 @@ import java.io.FileInputStream
 import java.net.HttpURLConnection
 import java.net.URL
 
+// Headers del cliente VISIONOS (el que crea las URLs de stream): el
+// User-Agent y el Origin/Referer con los que googlevideo espera que se
+// pidan los bytes. BitChord documenta que googlevideo mete el cliente
+// en la URL y COMPARA los headers de quien descarga con los de quien
+// creó la URL: si no coinciden, estrangula la descarga hasta hacerla
+// lentísima o la rechaza con 403. Por eso el reproductor (PlayerManager)
+// y el probe usan estos mismos headers. El resolve VISIONOS crea la URL
+// con este User-Agent.
+const val VISIONOS_USER_AGENT =
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 " +
+        "(KHTML, like Gecko) Version/26.0 Safari/605.1.15"
+const val VISIONOS_ORIGIN = "https://www.youtube.com"
+const val VISIONOS_REFERER = "https://www.youtube.com/"
+
 @Serializable
 private data class YtDlpDumpDto(
     val id: String? = null,
@@ -487,11 +501,7 @@ class YoutubeDlRepository(private val context: Context) {
             readTimeout = 10000
             doOutput = true
             setRequestProperty("Content-Type", "application/json")
-            setRequestProperty(
-                "User-Agent",
-                "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 " +
-                    "(KHTML, like Gecko) Version/26.0 Safari/605.1.15"
-            )
+            setRequestProperty("User-Agent", VISIONOS_USER_AGENT)
         }
         try {
             connection.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
@@ -567,6 +577,55 @@ class YoutubeDlRepository(private val context: Context) {
         }
     }
 
+    // Probe: antes de pasarle la URL a ExoPlayer, pedir los primeros
+    // bytes con los mismos headers del cliente que creó la URL (VISIONOS).
+    // googlevideo compara los headers de quien descarga con los de quien
+    // creó la URL: si no coinciden, estrangula la descarga hasta hacerla
+    // lentísima o la rechaza con 403 (eso es lo que hacía lenta la rola
+    // aunque el resolve fuera de 0.5 s). El probe pide Range bytes=0-1023
+    // y exige 2xx + Content-Type de audio/video/manifest + al menos un
+    // byte real. Si falla, el resolve cae al plan B (yt-dlp) en vez de
+    // dejar la rola en "Cargando…" para siempre.
+    private fun probeStreamUrl(url: String, isVideo: Boolean): Boolean {
+        val started = System.currentTimeMillis()
+        val connection = (URL(url).openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = 5000
+            readTimeout = 5000
+            setRequestProperty("Range", "bytes=0-1023")
+            setRequestProperty("User-Agent", VISIONOS_USER_AGENT)
+            setRequestProperty("Origin", VISIONOS_ORIGIN)
+            setRequestProperty("Referer", VISIONOS_REFERER)
+        }
+        try {
+            val code = connection.responseCode
+            val contentType = connection.contentType.orEmpty()
+            val okType = if (isVideo) {
+                contentType.startsWith("video/") ||
+                    contentType.contains("dash") ||
+                    contentType.contains("mpegurl") ||
+                    contentType.contains("mpd") ||
+                    contentType.contains("m3u8")
+            } else {
+                contentType.startsWith("audio/")
+            }
+            val firstByte = runCatching { connection.inputStream.read() }.getOrDefault(-1)
+            val ok = code in 200..299 && okType && firstByte >= 0
+            val elapsed = System.currentTimeMillis() - started
+            AppLog.logAction(
+                context,
+                "probe stream: ${if (ok) "OK" else "RECHAZADO"} " +
+                    "($code, $contentType, ${elapsed}ms)"
+            )
+            return ok
+        } catch (e: Exception) {
+            AppLog.logAction(context, "probe stream FALLO: ${e.message}")
+            return false
+        } finally {
+            connection.disconnect()
+        }
+    }
+
     // Resuelve la URL directa de stream de una rola o video, SIN descargar
     // nada. Primero visionOS (POST directo, <1 s, sin arrancar Python);
     // si no da URL, plan B con yt-dlp (-g). Audio: mejor audio-only;
@@ -582,17 +641,26 @@ class YoutubeDlRepository(private val context: Context) {
                 }
                 if (cached != null) return@runCatching cached
 
-                // 1) visionOS: rápido y sin motor.
+                // 1) visionOS: rápido y sin motor. La URL pasa por el
+                // probe (headers VISIONOS): si googlevideo no sirve los
+                // bytes con esos headers, se cae al plan B en vez de
+                // dejar la rola cargando para siempre.
                 val videoId = media.id.takeIf { it.matches(Regex("[\\w-]{11}")) }
                     ?: extractVideoId(media.webpageUrl)
                 val fastUrl = videoId?.let {
                     runCatching { resolveViaVisionOs(it, isVideo) }.getOrNull()
                 }
                 if (!fastUrl.isNullOrBlank()) {
-                    synchronized(streamCache) {
-                        streamCache[cacheKey] = CachedStream(fastUrl, now)
+                    if (probeStreamUrl(fastUrl, isVideo)) {
+                        synchronized(streamCache) {
+                            streamCache[cacheKey] = CachedStream(fastUrl, now)
+                        }
+                        return@runCatching fastUrl
                     }
-                    return@runCatching fastUrl
+                    AppLog.logAction(
+                        context,
+                        "visionOS URL no pasó el probe, cae a yt-dlp"
+                    )
                 }
 
                 // 2) Plan B: yt-dlp -g (necesita el motor). Directo con
@@ -631,13 +699,22 @@ class YoutubeDlRepository(private val context: Context) {
                     }
                     if (outcome.isSuccess) {
                         val url = outcome.getOrThrow()
-                        synchronized(streamCache) {
-                            streamCache[cacheKey] = CachedStream(url, now)
+                        // La URL de yt-dlp también pasa por el probe: si
+                        // googlevideo no sirve los bytes, el intento cuenta
+                        // como fallido y se reintenta (o se devuelve error
+                        // visible en vez de dejar la rola cargando).
+                        if (probeStreamUrl(url, isVideo)) {
+                            synchronized(streamCache) {
+                                streamCache[cacheKey] = CachedStream(url, now)
+                            }
+                            return@runCatching url
                         }
-                        return@runCatching url
+                        lastError = error("yt-dlp URL no pasó el probe")
+                        AppLog.logAction(context, "yt-dlp stream FALLO: URL no pasó el probe")
+                    } else {
+                        lastError = outcome.exceptionOrNull()
+                        AppLog.logAction(context, "yt-dlp stream FALLO: ${lastError?.message}")
                     }
-                    lastError = outcome.exceptionOrNull()
-                    AppLog.logAction(context, "yt-dlp stream FALLO: ${lastError?.message}")
                 }
                 throw lastError ?: error("No se pudo resolver el stream")
             }

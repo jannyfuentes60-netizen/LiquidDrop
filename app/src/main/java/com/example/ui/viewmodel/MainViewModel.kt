@@ -1,5 +1,8 @@
 package com.example.ui.viewmodel
 
+import android.content.Context
+import android.net.Uri
+import android.provider.MediaStore
 import android.widget.Toast
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -21,6 +24,7 @@ import com.example.player.PlayerState
 import com.example.player.PlayerTrack
 import com.example.util.AppLog
 import androidx.media3.exoplayer.ExoPlayer
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -36,6 +40,11 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
+import java.util.Locale
+
+// Flag de la restauración de Biblioteca (una sola vez, primer arranque).
+private const val LIBRARY_RESTORE_DONE_KEY = "library_restore_done_v1"
 
 data class DiscoverUiState(
     val query: String = "",
@@ -392,6 +401,109 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
     init {
         loadHomeSections()
         warmUpEngine()
+        restoreLibraryIfEmpty()
+    }
+
+    // Biblioteca tras la última desinstalación: la DB interna (Room) se
+    // borra al desinstalar, pero los archivos descargados siguen en el
+    // almacenamiento compartido (Music/"LiquidDrop" y Music/"PocoyiTUBE
+    // Music"). En el primer arranque se escanean esas dos carpetas por
+    // MediaStore y se vuelven a registrar las rolas que falten, una sola
+    // vez (flag en SharedPreferences). El título sale del metadata de
+    // MediaStore y si no hay, del nombre del archivo. Sin el permiso de
+    // lectura de medios, MediaStore devuelve solo los archivos que creó
+    // esta misma app (mismo paquete), que son justo los descargados.
+    private fun restoreLibraryIfEmpty() {
+        viewModelScope.launch {
+            runCatching {
+                val prefs = container.application
+                    .getSharedPreferences("liquiddrop", Context.MODE_PRIVATE)
+                if (prefs.getBoolean(LIBRARY_RESTORE_DONE_KEY, false)) return@launch
+                val restored = withContext(Dispatchers.IO) { scanAndRestoreLibrary() }
+                prefs.edit().putBoolean(LIBRARY_RESTORE_DONE_KEY, true).apply()
+                if (restored > 0) {
+                    AppLog.logAction(
+                        container.application,
+                        "biblioteca restaurada: $restored rolas de Music/"
+                    )
+                }
+            }.onFailure { error ->
+                AppLog.logAction(
+                    container.application,
+                    "restaurar biblioteca FALLO: ${error.message}"
+                )
+            }
+        }
+    }
+
+    private suspend fun scanAndRestoreLibrary(): Int {
+        val dao = container.database.downloadDao()
+        val existingUris = dao.getAllFileUris().toSet()
+        val resolver = container.application.contentResolver
+        var restored = 0
+        val folders = listOf("Music/LiquidDrop", "Music/PocoyiTUBE Music")
+        for (folder in folders) {
+            val projection = arrayOf(
+                MediaStore.Audio.Media._ID,
+                MediaStore.Audio.Media.DISPLAY_NAME,
+                MediaStore.Audio.Media.TITLE,
+                MediaStore.Audio.Media.ARTIST,
+                MediaStore.Audio.Media.SIZE,
+                MediaStore.Audio.Media.DATA
+            )
+            val selection = "${MediaStore.Audio.Media.RELATIVE_PATH} LIKE ?"
+            val args = arrayOf("$folder/%")
+            resolver.query(
+                MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+                projection, selection, args, null
+            )?.use { cursor ->
+                val idIdx = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media._ID)
+                val nameIdx = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DISPLAY_NAME)
+                val titleIdx = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.TITLE)
+                val artistIdx = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ARTIST)
+                val sizeIdx = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.SIZE)
+                val dataIdx = cursor.getColumnIndex(MediaStore.Audio.Media.DATA)
+                while (cursor.moveToNext()) {
+                    val mediaId = cursor.getLong(idIdx)
+                    val uri = Uri.withAppendedPath(
+                        MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+                        mediaId.toString()
+                    ).toString()
+                    if (uri in existingUris) continue
+                    val displayName = cursor.getString(nameIdx).orEmpty()
+                    val title = cursor.getString(titleIdx)?.takeIf { it.isNotBlank() }
+                        ?: displayName.substringBeforeLast('.').takeIf { it.isNotBlank() }
+                        ?: displayName
+                    val artist = cursor.getString(artistIdx)?.takeIf { it.isNotBlank() }
+                        ?: "Desconocido"
+                    val size = cursor.getLong(sizeIdx)
+                    val path = if (dataIdx >= 0) cursor.getString(dataIdx) else null
+                    val ext = displayName.substringAfterLast('.', "")
+                        .uppercase(Locale.US)
+                    dao.upsert(
+                        DownloadEntity(
+                            id = "restored_$mediaId",
+                            videoId = "",
+                            title = title,
+                            channel = artist,
+                            thumbnailUrl = "",
+                            sourceUrl = "",
+                            mode = DownloadMode.AUDIO.name,
+                            formatExt = ext,
+                            qualityLabel = ext,
+                            status = DownloadStatus.COMPLETED.value,
+                            progress = 100f,
+                            statusLine = "Restaurado de Music/",
+                            fileUri = uri,
+                            filePath = path,
+                            fileSizeBytes = size
+                        )
+                    )
+                    restored++
+                }
+            }
+        }
+        return restored
     }
 
     // Calienta el motor en segundo plano al abrir la app: el init de

@@ -120,7 +120,7 @@ fun ListDetailScreen(
                 ) {
                     Text(
                         text = list.title,
-                        style = MaterialTheme.typography.headlineSmall,
+                        style = MaterialTheme.typography.headlineLarge,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 2,

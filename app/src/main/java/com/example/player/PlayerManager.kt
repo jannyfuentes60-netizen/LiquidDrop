@@ -8,7 +8,13 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import com.example.data.ytdlp.VISIONOS_ORIGIN
+import com.example.data.ytdlp.VISIONOS_REFERER
+import com.example.data.ytdlp.VISIONOS_USER_AGENT
 import com.example.util.AppLog
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -47,10 +53,33 @@ data class PlayerState(
 
 class PlayerManager(private val context: Context) {
 
+    // Las descargas de stream (googlevideo) se piden vestidas como el
+    // cliente VISIONOS que creó la URL: mismo User-Agent, Origin y
+    // Referer. googlevideo compara esos headers con los de la petición
+    // que creó la URL y si no coinciden estrangula la descarga (la rola
+    // tardaba en cargar aunque el resolve fuera de 0.5 s). Los archivos
+    // locales (content:// y file://) no pasan por HTTP: DefaultDataSource
+    // los resuelve con sus fuentes locales, así que estos headers solo
+    // afectan a los streams de YouTube.
+    private val streamHttpDataSourceFactory = DefaultHttpDataSource.Factory()
+        .setUserAgent(VISIONOS_USER_AGENT)
+        .setDefaultRequestProperties(
+            mapOf(
+                "Origin" to VISIONOS_ORIGIN,
+                "Referer" to VISIONOS_REFERER
+            )
+        )
+
     // Wake lock parcial: la CPU no se duerme a mitad de una rola local en
     // segundo plano; sin esto la reproducción se corta al apagar la pantalla.
     val player: ExoPlayer = ExoPlayer.Builder(context)
         .setWakeMode(C.WAKE_MODE_LOCAL)
+        .setMediaSourceFactory(
+            DefaultMediaSourceFactory(
+                context,
+                DefaultDataSource.Factory(context, streamHttpDataSourceFactory)
+            )
+        )
         .build()
 
     private val _state = MutableStateFlow(PlayerState())

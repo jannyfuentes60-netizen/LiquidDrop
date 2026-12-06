@@ -17,8 +17,8 @@ android {
     applicationId = "com.aistudio.liquiddrop.vrmxkp"
     minSdk = 24
     targetSdk = 36
-    versionCode = 9
-    versionName = "1.5.0"
+    versionCode = 10
+    versionName = "1.5.1"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     ndk {
@@ -48,6 +48,20 @@ android {
       keyAlias = "androiddebugkey"
       keyPassword = "android"
     }
+    // FIRMA FIJA (v1.5.1): el keystore fijo vive en
+    // ~/.android/debug.keystore — el workflow lo decodifica ahí desde el
+    // base64 embebido antes de compilar (patrón Liquid YT v1.0.12). Sin
+    // ese archivo (build local sin workflow), AGP usa su debug keystore
+    // por defecto. El certificado de este keystore es DISTINTO al de las
+    // v1.4.4/v1.5 (cada runner generaba el suyo), así que la v1.5.1 exige
+    // desinstalar UNA ÚLTIMA VEZ; de ahí en adelante todas las versiones
+    // actualizan encima sin perder nada. NO cambiar el applicationId.
+    create("fixedDebug") {
+      storeFile = file("${System.getProperty("user.home")}/.android/debug.keystore")
+      storePassword = "android"
+      keyAlias = "androiddebugkey"
+      keyPassword = "android"
+    }
   }
 
   buildTypes {
@@ -60,8 +74,13 @@ android {
       signingConfig = signingConfigs.getByName("release")
     }
     debug {
-      // CI: sin keystore de AI Studio, AGP genera su debug keystore por defecto.
-      // (README original: quitar signingConfig debugConfig para correr fuera de AI Studio.)
+      // Firma fija v1.5.1: si el workflow dejó el keystore fijo en
+      // ~/.android/debug.keystore, se firma con él; si no, AGP usa su
+      // debug keystore por defecto (build local).
+      val fixedKeystore = java.io.File(System.getProperty("user.home"), ".android/debug.keystore")
+      if (fixedKeystore.exists()) {
+        signingConfig = signingConfigs.getByName("fixedDebug")
+      }
     }
   }
   compileOptions {

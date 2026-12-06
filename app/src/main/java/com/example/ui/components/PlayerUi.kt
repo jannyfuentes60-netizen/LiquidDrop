@@ -1,6 +1,8 @@
 package com.example.ui.components
 
+import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -31,6 +33,7 @@ import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -42,17 +45,27 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.layer.GraphicsLayer
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.exoplayer.ExoPlayer
@@ -63,21 +76,28 @@ import com.example.R
 import com.example.model.formatDuration
 import com.example.player.PlayerState
 import com.example.player.RepeatMode
+import kotlinx.coroutines.launch
 
 @Composable
 fun MiniPlayerBar(
     state: PlayerState,
     onTogglePlay: () -> Unit,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    backdrop: GraphicsLayer? = null
 ) {
     val current = state.current ?: return
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        tonalElevation = 0.dp,
-        modifier = modifier.fillMaxWidth()
+    // Mini reproductor: píldora flotante de vidrio encima de la barra,
+    // con portada, título y play/pausa.
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .glassSurface(
+                backdrop = backdrop,
+                shape = RoundedCornerShape(16.dp),
+                fallbackColor = MaterialTheme.colorScheme.surfaceContainerLow
+            )
+            .clickable { onClick() }
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
             Row(
@@ -163,23 +183,98 @@ fun FullPlayerScreen(
     onSpeedChange: (Float) -> Unit,
     onSeekRelative: (Long) -> Unit,
     onPlayTrack: (Int) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    backdrop: GraphicsLayer? = null
 ) {
     val current = state.current ?: return
     var sliderValue by remember(current) { mutableStateOf<Float?>(null) }
 
-    Surface(
-        color = MaterialTheme.colorScheme.background,
-        modifier = modifier.fillMaxSize()
+    // Cerrar deslizando para abajo (como Apple Music / YouTube Music):
+    // el arrastre hacia abajo estando arriba del todo baja el reproductor
+    // con el dedo; al soltar, si pasó el umbral (o va con velocidad) se
+    // cierra, y si no, vuelve a su lugar con animación. El botón de
+    // cerrar sigue existiendo.
+    val scope = rememberCoroutineScope()
+    val density = LocalDensity.current
+    val dismissOffsetY = remember { Animatable(0f) }
+    val dismissThresholdPx = with(density) { 200.dp.toPx() }
+    val scrollState = rememberScrollState()
+    val nestedScrollConnection = remember {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                // Hacia abajo (available.y > 0) estando arriba del todo
+                // (o ya deslizando): el gesto baja el reproductor en vez
+                // de desplazar el contenido. Hacia arriba con offset, lo recoge.
+                if (available.y > 0f && (dismissOffsetY.value > 0f || scrollState.value == 0)) {
+                    scope.launch {
+                        dismissOffsetY.snapTo(
+                            (dismissOffsetY.value + available.y).coerceAtLeast(0f)
+                        )
+                    }
+                    return available
+                }
+                if (available.y < 0f && dismissOffsetY.value > 0f) {
+                    val consumed = minOf(-available.y, dismissOffsetY.value)
+                    scope.launch { dismissOffsetY.snapTo(dismissOffsetY.value - consumed) }
+                    return Offset(0f, -consumed)
+                }
+                return Offset.Zero
+            }
+
+            override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
+                if (dismissOffsetY.value > 0f) {
+                    if (dismissOffsetY.value > dismissThresholdPx || available.y > 1000f) {
+                        onClose()
+                    } else {
+                        dismissOffsetY.animateTo(0f)
+                    }
+                }
+                return super.onPostFling(consumed, available)
+            }
+        }
+    }
+
+    // Reproductor completo: fondo de vidrio sobre el inicio difuminado
+    // (tinte más cerrado, 0.65, para que el título y los controles se
+    // lean bien), con la portada grande y los controles.
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .graphicsLayer {
+                translationY = dismissOffsetY.value
+                alpha = (1f - (dismissOffsetY.value / 1200f)).coerceIn(0.6f, 1f)
+            }
+            .glassSurface(
+                backdrop = backdrop,
+                shape = RectangleShape,
+                tint = MaterialTheme.colorScheme.background.copy(alpha = 0.65f),
+                fallbackColor = MaterialTheme.colorScheme.background
+            )
     ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .verticalScroll(rememberScrollState())
+                .nestedScroll(nestedScrollConnection)
+                .verticalScroll(scrollState)
                 .statusBarsPadding()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
+                .padding(horizontal = 24.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
+            // Tirador de arrastre (la barrita de arriba, como Apple Music).
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 2.dp, bottom = 2.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(width = 36.dp, height = 4.dp)
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.3f))
+                )
+            }
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.Start,
@@ -391,6 +486,10 @@ fun FullPlayerScreen(
 
             if (state.queue.isNotEmpty()) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    HorizontalDivider(
+                        thickness = 1.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant
+                    )
                     Text(
                         text = stringResource(R.string.label_up_next),
                         style = MaterialTheme.typography.titleMedium,

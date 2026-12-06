@@ -57,6 +57,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -86,7 +87,10 @@ fun ExpressiveFormatMenuOverlay(
     onDismiss: () -> Unit,
     onDownloadConfirmed: (DownloadConfig) -> Unit,
     modifier: Modifier = Modifier,
-    scrimDismissable: Boolean = true
+    scrimDismissable: Boolean = true,
+    // Vidrio de la hoja: en MainActivity viene el backdrop del inicio;
+    // en ShareOverlayActivity es null y la hoja cae al fondo sólido.
+    backdrop: GraphicsLayer? = null
 ) {
     var selectedMode by remember(media.id) { mutableStateOf(initialPreferences.defaultMode) }
     var selectedVideoFormat by remember(media.id) { mutableStateOf(initialPreferences.defaultVideoFormat) }
@@ -134,18 +138,19 @@ fun ExpressiveFormatMenuOverlay(
             ),
         contentAlignment = Alignment.BottomCenter
     ) {
-        Surface(
-            shape = RoundedCornerShape(28.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerLow,
-            contentColor = MaterialTheme.colorScheme.onSurface,
-            tonalElevation = 0.dp,
-            shadowElevation = 0.dp,
+        // Hoja inferior de vidrio sobre el inicio difuminado.
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .widthIn(max = 560.dp)
                 .navigationBarsPadding()
                 .imePadding()
                 .padding(horizontal = 12.dp, vertical = 12.dp)
+                .glassSurface(
+                    backdrop = backdrop,
+                    shape = RoundedCornerShape(28.dp),
+                    fallbackColor = MaterialTheme.colorScheme.surfaceContainerLow
+                )
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,

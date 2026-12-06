@@ -47,6 +47,12 @@ interface DownloadDao {
     @Query("SELECT * FROM downloads WHERE id = :id LIMIT 1")
     suspend fun getById(id: String): DownloadEntity?
 
+    @Query("SELECT COUNT(*) FROM downloads")
+    suspend fun countAll(): Int
+
+    @Query("SELECT fileUri FROM downloads WHERE fileUri IS NOT NULL")
+    suspend fun getAllFileUris(): List<String>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(item: DownloadEntity)
 
