@@ -39,6 +39,7 @@ data class PlayerState(
     val positionMs: Long = 0L,
     val isPlaying: Boolean = false,
     val isBuffering: Boolean = false,
+    val isLoadingStream: Boolean = false,
     val repeatMode: RepeatMode = RepeatMode.OFF,
     val shuffle: Boolean = false,
     val playbackSpeed: Float = 1f
@@ -109,7 +110,7 @@ class PlayerManager(private val context: Context) {
         )
         originalQueue = tracks
         _state.update {
-            it.copy(queue = tracks, current = tracks[index], currentIndex = index, shuffle = false)
+            it.copy(queue = tracks, current = tracks[index], currentIndex = index, shuffle = false, isLoadingStream = false)
         }
         applyToPlayer(tracks, index, 0L)
         player.prepare()
@@ -138,11 +139,30 @@ class PlayerManager(private val context: Context) {
             "player playStream: $title (${if (isVideo) "video" else "audio"})"
         )
         originalQueue = listOf(track)
-        _state.update { it.copy(queue = listOf(track), current = track, currentIndex = 0, shuffle = false) }
+        _state.update { it.copy(queue = listOf(track), current = track, currentIndex = 0, shuffle = false, isLoadingStream = false) }
         player.setMediaItem(track.toMediaItem("0"))
         player.prepare()
         player.play()
         startPlaybackService()
+    }
+
+    // Muestra la rola en el reproductor ANTES de que se resuelva su
+    // stream: el reproductor completo se abre al instante con la imagen
+    // y "Cargando…", y la reproducción arranca cuando llega la URL. No
+    // toca el ExoPlayer (uri vacía): solo es el estado visible.
+    fun showLoadingTrack(title: String, channel: String, thumbnail: String, isVideo: Boolean) {
+        val track = PlayerTrack(title, channel, thumbnail, "", isVideo)
+        originalQueue = listOf(track)
+        _state.update {
+            it.copy(
+                queue = listOf(track),
+                current = track,
+                currentIndex = 0,
+                shuffle = false,
+                isLoadingStream = true,
+                isBuffering = true
+            )
+        }
     }
 
     // Agrega una rola resuelta por stream al final de la cola sin cortar

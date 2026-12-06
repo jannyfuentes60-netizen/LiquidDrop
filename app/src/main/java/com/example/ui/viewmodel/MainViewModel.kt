@@ -1,5 +1,6 @@
 package com.example.ui.viewmodel
 
+import android.widget.Toast
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -18,11 +19,13 @@ import com.example.model.MediaItem
 import com.example.model.VideoFormatOption
 import com.example.player.PlayerState
 import com.example.player.PlayerTrack
+import com.example.util.AppLog
 import androidx.media3.exoplayer.ExoPlayer
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -145,6 +148,12 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
         }
         streamJob?.cancel()
         playlistJob?.cancel()
+        // El reproductor se abre AL INSTANTE con la rola y "Cargando…";
+        // la URL se resuelve en segundo plano y suena cuando llega.
+        container.playerManager.showLoadingTrack(
+            item.title, item.channel, item.thumbnailUrl, isVideo
+        )
+        expandPlayer()
         streamJob = viewModelScope.launch {
             _discoverState.update {
                 it.copy(isResolvingStream = true, resolvingTitle = item.title, searchError = null)
@@ -162,19 +171,33 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
                         item.thumbnailUrl,
                         isVideo
                     )
-                    expandPlayer()
                 },
                 onFailure = { error ->
                     _discoverState.update {
                         it.copy(
                             isResolvingStream = false,
                             resolvingTitle = null,
-                            searchError = error.message ?: "No se pudo reproducir esta rola."
+                            searchError = "No se pudo cargar la rola, inténtalo de nuevo."
                         )
                     }
+                    failStream(item, error.message ?: "error")
                 }
             )
         }
+    }
+
+    // Fallo al reproducir: se cierra el reproductor en "Cargando…", se
+    // avisa con Toast (visible) y queda en el log. Nunca silencioso.
+    private fun failStream(item: MediaItem, detail: String) {
+        if (container.playerManager.state.value.isLoadingStream) {
+            container.playerManager.stop()
+        }
+        Toast.makeText(
+            container.application,
+            "No se pudo cargar la rola, inténtalo de nuevo",
+            Toast.LENGTH_LONG
+        ).show()
+        AppLog.logAction(container.application, "stream FALLO (${item.title}): $detail")
     }
 
     private var playlistJob: Job? = null
@@ -182,11 +205,16 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
     // Reproduce una playlist/álbum/artista de YT Music: segundo browse
     // para sacar sus rolas, suena la primera en cuanto se resuelve su
     // stream y el resto se va agregando a la cola en segundo plano.
-    // Si la lista no se puede abrir, no se muestra error: no pasa nada.
+    // El reproductor se abre al instante; si la lista no se puede abrir
+    // o la primera rola no resuelve, se avisa (nunca silencioso).
     private fun playPlaylist(item: MediaItem) {
         val browseId = item.browseId ?: return
         streamJob?.cancel()
         playlistJob?.cancel()
+        container.playerManager.showLoadingTrack(
+            item.title, item.channel, item.thumbnailUrl, isVideo = false
+        )
+        expandPlayer()
         playlistJob = viewModelScope.launch {
             _discoverState.update {
                 it.copy(isResolvingStream = true, resolvingTitle = item.title, searchError = null)
@@ -196,6 +224,7 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
                 .getOrNull().orEmpty()
             if (tracks.isEmpty()) {
                 _discoverState.update { it.copy(isResolvingStream = false, resolvingTitle = null) }
+                failStream(item, "lista vacía")
                 return@launch
             }
             val first = tracks.first()
@@ -203,6 +232,7 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
                 .resolveStreamUrl(first, isVideo = false).getOrNull()
             if (firstUrl == null) {
                 _discoverState.update { it.copy(isResolvingStream = false, resolvingTitle = null) }
+                failStream(item, "sin URL de stream")
                 return@launch
             }
             _discoverState.update { it.copy(isResolvingStream = false, resolvingTitle = null) }
@@ -213,7 +243,6 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
                 first.thumbnailUrl,
                 isVideo = false
             )
-            expandPlayer()
             val rest = tracks.drop(1).take(20)
             val semaphore = Semaphore(3)
             coroutineScope {
@@ -329,25 +358,32 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
         }
     }
 
-    // Secciones del inicio: cada una que falle o venga vacía simplemente
-    // no se muestra, sin errores ni placeholders.
+    // Secciones del inicio: home y charts se piden EN PARALELO y cada
+    // una se muestra en cuanto llega (el home primero); la que falle o
+    // venga vacía simplemente no se muestra, sin errores ni placeholders.
+    // Es HTTP puro, no espera al motor yt-dlp.
     fun loadHomeSections() {
         homeSectionsJob?.cancel()
         homeSectionsJob = viewModelScope.launch {
-            _discoverState.update { it.copy(isLoadingHomeSections = true) }
-            val result = container.youtubeDlRepository.fetchHomeSections()
-            result.fold(
-                onSuccess = { sections ->
-                    _discoverState.update {
-                        it.copy(isLoadingHomeSections = false, homeSections = sections)
-                    }
-                },
-                onFailure = {
-                    _discoverState.update {
-                        it.copy(isLoadingHomeSections = false, homeSections = emptyList())
-                    }
+            _discoverState.update { it.copy(isLoadingHomeSections = true, homeSections = emptyList()) }
+            val jobs = listOf("FEmusic_home", "FEmusic_charts").map { browseId ->
+                launch {
+                    container.youtubeDlRepository.fetchYtmusicPage(browseId)
+                        .onSuccess { sections ->
+                            _discoverState.update { state ->
+                                // El home siempre va primero, llegue cuando llegue.
+                                val merged = if (browseId == "FEmusic_home") {
+                                    sections + state.homeSections
+                                } else {
+                                    state.homeSections + sections
+                                }
+                                state.copy(homeSections = merged)
+                            }
+                        }
                 }
-            )
+            }
+            jobs.joinAll()
+            _discoverState.update { it.copy(isLoadingHomeSections = false) }
         }
     }
 

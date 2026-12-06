@@ -118,7 +118,7 @@ fun MiniPlayerBar(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-                if (state.isBuffering) {
+                if (state.isBuffering || state.isLoadingStream) {
                     androidx.compose.material3.CircularProgressIndicator(
                         modifier = Modifier.size(24.dp),
                         strokeWidth = 2.5.dp
@@ -316,16 +316,23 @@ fun FullPlayerScreen(
                         modifier = Modifier.size(36.dp)
                     )
                 }
-                FilledIconButton(
-                    onClick = onTogglePlay,
-                    modifier = Modifier.size(76.dp),
-                    shape = CircleShape
-                ) {
-                    Icon(
-                        imageVector = if (state.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                        contentDescription = stringResource(R.string.label_play),
-                        modifier = Modifier.size(40.dp)
+                if (state.isLoadingStream) {
+                    androidx.compose.material3.CircularProgressIndicator(
+                        modifier = Modifier.size(48.dp),
+                        strokeWidth = 3.dp
                     )
+                } else {
+                    FilledIconButton(
+                        onClick = onTogglePlay,
+                        modifier = Modifier.size(76.dp),
+                        shape = CircleShape
+                    ) {
+                        Icon(
+                            imageVector = if (state.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                            contentDescription = stringResource(R.string.label_play),
+                            modifier = Modifier.size(40.dp)
+                        )
+                    }
                 }
                 IconButton(
                     onClick = onNext,

@@ -192,32 +192,29 @@ class YoutubeDlRepository(private val context: Context) {
             }.onFailure { AppLog.logAction(context, "yt-dlp buscar FALLO: ${it.message}") }
         }
 
-    // Secciones del inicio, extraídas DE VERDAD de music.youtube.com con
-    // la API interna de YouTube Music (youtubei, cliente WEB_REMIX): home
-    // (FEmusic_home) + charts (FEmusic_charts). Sin login, sin yt-dlp
-    // (que no puede con esa página: el home da "Unsupported URL"). Cada
-    // página que falle o cada sección vacía simplemente no se muestra.
-    suspend fun fetchHomeSections(): Result<List<HomeSection>> = withContext(Dispatchers.IO) {
-        runCatching {
-            val sections = mutableListOf<HomeSection>()
-            for (browseId in listOf("FEmusic_home", "FEmusic_charts")) {
-                runCatching {
-                    val root = ytmusicBrowseJson(browseId, null)
-                        ?: error("Sin respuesta de YouTube Music ($browseId)")
-                    val parsed = parseYtmusicSections(root)
-                    AppLog.logAction(
-                        context,
-                        "ytmusic home: $browseId -> ${parsed.size} secciones, " +
-                            "${parsed.sumOf { it.items.size }} items"
-                    )
-                    sections += parsed
-                }.onFailure {
-                    AppLog.logAction(context, "ytmusic home FALLO ($browseId): ${it.message}")
-                }
+    // Una página de secciones del inicio de music.youtube.com con la
+    // API interna de YouTube Music (youtubei, cliente WEB_REMIX): home
+    // (FEmusic_home) o charts (FEmusic_charts). Sin login, sin yt-dlp
+    // (que no puede con esa página: el home da "Unsupported URL"). El
+    // ViewModel pide las dos páginas en paralelo y muestra cada una en
+    // cuanto llega; la que falle simplemente no aporta nada.
+    suspend fun fetchYtmusicPage(browseId: String): Result<List<HomeSection>> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val root = ytmusicBrowseJson(browseId, null)
+                    ?: error("Sin respuesta de YouTube Music ($browseId)")
+                val parsed = parseYtmusicSections(root)
+                AppLog.logAction(
+                    context,
+                    "ytmusic home: $browseId -> ${parsed.size} secciones, " +
+                        "${parsed.sumOf { it.items.size }} items"
+                )
+                parsed
+            }.onFailure {
+                AppLog.logAction(context, "ytmusic home FALLO ($browseId): ${it.message}")
+                throw it
             }
-            sections
         }
-    }
 
     // Canciones de una playlist/álbum/artista de YouTube Music: segundo
     // POST browse con su browseId (+ params). Se recorre todo el JSON en
@@ -318,7 +315,8 @@ class YoutubeDlRepository(private val context: Context) {
             if (title.isBlank()) continue
             val itemsArray = shelf.optJSONArray("contents") ?: continue
             val items = mutableListOf<MediaItem>()
-            for (j in 0 until itemsArray.length()) {
+            // Máx. 20 por sección: la respuesta de charts pesa 3.5 MB.
+            for (j in 0 until minOf(itemsArray.length(), 20)) {
                 parseYtmusicItem(itemsArray.optJSONObject(j) ?: continue)?.let { items += it }
             }
             if (items.isNotEmpty()) out += HomeSection(title, items)
@@ -468,10 +466,11 @@ class YoutubeDlRepository(private val context: Context) {
     // nada: yt-dlp solo saca la metadata y la URL (-g). Audio: mejor
     // audio-only; video: mejor mp4 progresivo ≤720p con audio (un solo
     // archivo, para que ExoPlayer lo reproduzca directo).
-    // Intento 1 con el cliente android (el mismo de las descargas, que jala
-    // en el teléfono); intento 2 con los clientes por defecto de yt-dlp
-    // (en algunas sesiones YouTube le da al cliente android solo formatos
-    // SABR sin URL de audio).
+    // Directo con los clientes por defecto de yt-dlp: el cliente android
+    // ya NO sirve para streams, hoy YouTube le devuelve 0 URLs (formatos
+    // SABR sin URL directa) y solo hace perder ~10 s por intento. Se
+    // reintenta una vez si el primer intento falla. Requiere el yt-dlp
+    // actualizado (el incluido, 2025.11.12, tampoco saca URLs).
     suspend fun resolveStreamUrl(media: MediaItem, isVideo: Boolean): Result<String> =
         withContext(Dispatchers.IO) {
             runCatching {
@@ -490,21 +489,18 @@ class YoutubeDlRepository(private val context: Context) {
                     "bestaudio/best"
                 }
                 var lastError: Throwable? = null
-                for (useAndroidClient in listOf(true, false)) {
+                repeat(2) { attempt ->
                     val request = YoutubeDLRequest(targetUrl).apply {
                         addOption("-f", formatSelector)
                         addOption("-g")
                         addOption("--no-playlist")
                         addOption("--no-warnings")
                         addOption("--skip-download")
-                        if (useAndroidClient) {
-                            addOption("--extractor-args", "youtube:player_client=android")
-                        }
                     }
                     AppLog.logAction(
                         context,
                         "yt-dlp stream: ${media.title} (${if (isVideo) "video" else "audio"}) " +
-                            "cliente=${if (useAndroidClient) "android" else "defecto"}"
+                            "intento ${attempt + 1}/2"
                     )
                     val outcome = runCatching {
                         val response = YoutubeDL.getInstance().execute(request)

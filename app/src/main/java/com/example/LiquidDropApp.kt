@@ -1,6 +1,7 @@
 package com.example
 
 import android.app.Application
+import android.content.Context
 import com.example.data.DownloadManager
 import com.example.data.local.AppDatabase
 import com.example.data.local.UserPreferencesRepository
@@ -18,8 +19,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
-class AppContainer(application: Application) {
+class AppContainer(val application: Application) {
     val database: AppDatabase = AppDatabase.getInstance(application)
     val preferencesRepository = UserPreferencesRepository(application)
     val youtubeDlRepository = YoutubeDlRepository(application)
@@ -83,6 +85,12 @@ class LiquidDropApp : Application() {
                         YoutubeDL.getInstance().init(app)
                         FFmpeg.getInstance().init(app)
                     }.onSuccess {
+                        // yt-dlp nuevo ANTES de marcar Ready: el incluido
+                        // (2025.11.12) ya no saca URLs de stream con ningún
+                        // cliente (YouTube sirve los formatos SABR sin URL).
+                        // Si la actualización falla, se sigue con el incluido
+                        // sin romper nada.
+                        updateYtDlpIfDue(app)
                         _engineState.value = EngineInitState.Ready
                         AppLog.logAction(app, "motor yt-dlp: listo")
                         initDeferred.complete(Unit)
@@ -100,6 +108,39 @@ class LiquidDropApp : Application() {
         suspend fun awaitEngineReady() {
             ensureEngineStarted()
             initDeferred.await()
+        }
+
+        // Actualización de yt-dlp, máx. 1 vez cada 24 h.
+        private const val YTDLP_UPDATE_INTERVAL_MS = 24 * 60 * 60 * 1000L
+        private const val YTDLP_UPDATE_TIMEOUT_MS = 60_000L
+        private const val YTDLP_LAST_UPDATE_KEY = "ytdlp_last_update_ms"
+
+        /**
+         * Actualiza el binario de yt-dlp al canal STABLE (releases de
+         * GitHub) si hace más de 24 h de la última vez. Best-effort:
+         * con timeout de 60 s y dentro de runCatching; si falla (sin red,
+         * GitHub bloqueado), se sigue con el yt-dlp incluido sin romper nada.
+         */
+        private suspend fun updateYtDlpIfDue(app: Application) {
+            val prefs = app.getSharedPreferences("liquiddrop", Context.MODE_PRIVATE)
+            val last = prefs.getLong(YTDLP_LAST_UPDATE_KEY, 0L)
+            val now = System.currentTimeMillis()
+            if (now - last < YTDLP_UPDATE_INTERVAL_MS) return
+            AppLog.logAction(app, "yt-dlp actualizando…")
+            val outcome = runCatching {
+                withTimeoutOrNull(YTDLP_UPDATE_TIMEOUT_MS) {
+                    YoutubeDL.getInstance().updateYoutubeDL(app, YoutubeDL.UpdateChannel.STABLE)
+                } ?: error("timeout de 60 s")
+            }
+            outcome.onSuccess { status ->
+                AppLog.logAction(app, "yt-dlp actualizado ($status)")
+                prefs.edit().putLong(YTDLP_LAST_UPDATE_KEY, now).apply()
+            }.onFailure { error ->
+                AppLog.logAction(
+                    app,
+                    "yt-dlp update FALLO (${error.message}), sigo con el incluido"
+                )
+            }
         }
     }
 }
