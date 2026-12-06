@@ -130,11 +130,12 @@ class YoutubeDlRepository(private val context: Context) {
                 addOption("--no-playlist")
                 addOption("--no-warnings")
                 addOption("--skip-download")
-                // Cliente android (sin bloqueo 403) y sin descargar la página
-                // ni los configs del reproductor: es lo que más tarda.
+                // Cliente android (sin bloqueo 403). Sin player_skip: en
+                // algunos videos saltarse la página deja sin formatos y la
+                // descarga falla con "Requested format is not available".
                 addOption(
                     "--extractor-args",
-                    "youtube:player_client=android;player_skip=webpage,configs"
+                    "youtube:player_client=android"
                 )
             }
             AppLog.logAction(context, "yt-dlp dump-json: $cleanUrl")
@@ -201,11 +202,12 @@ class YoutubeDlRepository(private val context: Context) {
                 addOption("--no-playlist")
                 addOption("--no-warnings")
                 addOption("--newline")
-                // Cliente android (sin bloqueo 403) y sin descargar la página
-                // ni los configs del reproductor: es lo que más tarda.
+                // Cliente android (sin bloqueo 403). Sin player_skip: en
+                // algunos videos saltarse la página deja sin formatos y la
+                // descarga falla con "Requested format is not available".
                 addOption(
                     "--extractor-args",
-                    "youtube:player_client=android;player_skip=webpage,configs"
+                    "youtube:player_client=android"
                 )
 
                 if (config.mode == DownloadMode.VIDEO) {
