@@ -14,7 +14,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.graphics.drawscope.DrawScope
-import androidx.compose.ui.graphics.drawscope.drawRect
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.DpOffset
@@ -270,9 +269,9 @@ fun Modifier.glassSelectionPill(
     glassPresence: Float,
     frost: Boolean = false,
 ): Modifier {
+    val shape = remember { androidx.compose.foundation.shape.RoundedCornerShape(percent = 50) }
     val page = LocalAppBackdrop.current
         ?: return background(fillColor, shape)
-    val shape = remember { androidx.compose.foundation.shape.RoundedCornerShape(percent = 50) }
     val density = LocalDensity.current
     val backdrop = remember(page, barGlass, tabRow, fillColor, frost) {
         GlassPillBackdrop(page, barGlass, tabRow) {

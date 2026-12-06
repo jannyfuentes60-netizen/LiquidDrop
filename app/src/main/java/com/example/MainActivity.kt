@@ -20,6 +20,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -37,10 +38,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
-import androidx.compose.foundation.layout.onSizeChanged
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
@@ -81,6 +82,7 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -441,7 +443,7 @@ private fun LiquidDropMainApp(viewModel: MainViewModel) {
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
                             .windowInsetsPadding(floatingBarInsets)
-                            .padding(horizontal = 19.dp, bottom = 6.dp)
+                            .padding(start = 19.dp, end = 19.dp, bottom = 6.dp)
                             .fillMaxWidth()
                             .liquidGlass(shape = pillShape)
                             .padding(horizontal = 4.dp, vertical = 4.dp)
@@ -458,7 +460,7 @@ private fun LiquidDropMainApp(viewModel: MainViewModel) {
                                     }
                                     .size(
                                         width = with(density) { tabWidthPx.toDp() },
-                                        height = rowHeightDp + lag * 9.dp
+                                        height = rowHeightDp + 9.dp * lag
                                     )
                                     .scale(
                                         scaleX = 1f + lag * 0.16f,
@@ -488,8 +490,8 @@ private fun LiquidDropMainApp(viewModel: MainViewModel) {
                                                 return@detectHorizontalDragGestures
                                             }
                                             dragOffset = 0f
-                                            if (target != selectedIndex) {
-                                                navController.navigate(destinations[target].route) {
+                                            if (lastHapticTab != selectedIndex) {
+                                                navController.navigate(destinations[lastHapticTab].route) {
                                                     popUpTo(navController.graph.findStartDestination().id) {
                                                         saveState = true
                                                     }
