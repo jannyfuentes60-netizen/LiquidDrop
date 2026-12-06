@@ -119,6 +119,9 @@ class YoutubeDlRepository(private val context: Context) {
                 addOption("--no-playlist")
                 addOption("--no-warnings")
                 addOption("--skip-download")
+                // YouTube bloquea las URLs del cliente web con 403; el cliente
+                // android entrega los formatos sin ese bloqueo.
+                addOption("--extractor-args", "youtube:player_client=android")
             }
             val response = YoutubeDL.getInstance().execute(request)
             val dto = json.decodeFromString<YtDlpDumpDto>(response.out)
@@ -173,6 +176,9 @@ class YoutubeDlRepository(private val context: Context) {
                 addOption("--no-playlist")
                 addOption("--no-warnings")
                 addOption("--newline")
+                // YouTube bloquea las URLs del cliente web con 403; el cliente
+                // android entrega los formatos sin ese bloqueo.
+                addOption("--extractor-args", "youtube:player_client=android")
 
                 if (config.mode == DownloadMode.VIDEO) {
                     val height = config.selectedQuality.heightLimit
