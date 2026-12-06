@@ -1,13 +1,16 @@
 package com.example.ui.components
 
 import android.annotation.SuppressLint
+import android.webkit.ConsoleMessage
 import android.webkit.JavascriptInterface
+import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.AndroidView
+import com.example.util.AppLog
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -175,11 +178,28 @@ fun YoutubeWebPlayerView(
                 settings.domStorageEnabled = true
                 settings.mediaPlaybackRequiresUserGesture = false
                 setBackgroundColor(android.graphics.Color.BLACK)
+                webChromeClient = object : WebChromeClient() {
+                    // Si YouTube se queja de algo (por ejemplo, video sin
+                    // permiso de incrustación), que quede en last_action.log.
+                    override fun onConsoleMessage(message: ConsoleMessage): Boolean {
+                        if (message.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
+                            AppLog.logAction(ctx, "preview web: ${message.message()}")
+                        }
+                        return true
+                    }
+                }
                 webViewClient = object : WebViewClient() {
                     override fun shouldOverrideUrlLoading(
                         view: WebView,
                         request: WebResourceRequest
-                    ): Boolean = true
+                    ): Boolean {
+                        // Solo bloquear navegaciones del marco principal
+                        // (links externos). Antes se bloqueaba TODO, y eso
+                        // cancelaba también el iframe del reproductor de
+                        // YouTube: la vista previa se quedaba en negro con
+                        // el circulito cargando para siempre.
+                        return request.isForMainFrame
+                    }
                 }
                 addJavascriptInterface(YoutubeJsBridge(controller), "Android")
                 controller.attach(this)
