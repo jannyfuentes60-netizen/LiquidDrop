@@ -82,7 +82,7 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.onSizeChanged
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -395,8 +395,9 @@ private fun LiquidDropMainApp(viewModel: MainViewModel) {
                 val haptics = LocalHapticFeedback.current
                 val glassSpec = remember { spring<Float>(dampingRatio = 0.72f, stiffness = 320f) }
                 val pillShape = remember { RoundedCornerShape(percent = 50) }
-                val floatingBarInsets = remember {
-                    WindowInsets.navigationBars.union(WindowInsets(bottom = 15.dp))
+                val navBarInsets = WindowInsets.navigationBars
+                val floatingBarInsets = remember(navBarInsets) {
+                    navBarInsets.union(WindowInsets(bottom = 15.dp))
                 }
                 // La barra exporta su vidrio para que la pastilla lo
                 // refracte; la fila de pestañas se graba aparte para lo
