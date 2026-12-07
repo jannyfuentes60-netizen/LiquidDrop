@@ -34,7 +34,10 @@ data class PlayerTrack(
     val channel: String,
     val thumbnailUrl: String,
     val uri: String,
-    val isVideo: Boolean
+    val isVideo: Boolean,
+    // Id de YouTube de la rola (vacío en locales): con él se pide la
+    // letra (transcript de YouTube Music) y el radio. Sin él no hay letra.
+    val videoId: String = ""
 )
 
 enum class RepeatMode { OFF, ALL, ONE }
@@ -47,6 +50,11 @@ data class PlayerState(
     val isPlaying: Boolean = false,
     val isBuffering: Boolean = false,
     val isLoadingStream: Boolean = false,
+    // Adelantando (v1.10): el usuario está moviendo el slider. El
+    // reproductor sigue en play y solo carga: el icono de play NO
+    // debe cambiar a "pausa" y volver, como hacía antes (ExoPlayer
+    // pone isPlaying=false mientras busca la posición).
+    val isSeeking: Boolean = false,
     val repeatMode: RepeatMode = RepeatMode.OFF,
     val shuffle: Boolean = false,
     val playbackSpeed: Float = 1f,
@@ -111,7 +119,14 @@ class PlayerManager(private val context: Context) {
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
-                _state.update { it.copy(isBuffering = playbackState == Player.STATE_BUFFERING) }
+                _state.update {
+                    it.copy(
+                        isBuffering = playbackState == Player.STATE_BUFFERING,
+                        // Al llegar a READY después de un adelanto, el
+                        // seek ya terminó: el icono vuelve a ser el real.
+                        isSeeking = if (playbackState == Player.STATE_READY) false else it.isSeeking
+                    )
+                }
                 updatePosition()
             }
 
@@ -144,7 +159,7 @@ class PlayerManager(private val context: Context) {
                     player.play()
                 } else {
                     stopTicker()
-                    _state.update { it.copy(isPlaying = false, isBuffering = false) }
+                    _state.update { it.copy(isPlaying = false, isBuffering = false, isSeeking = false) }
                 }
             }
         })
@@ -181,13 +196,14 @@ class PlayerManager(private val context: Context) {
         )
     }
 
-    fun playStream(url: String, title: String, channel: String, thumbnail: String, isVideo: Boolean) {
+    fun playStream(url: String, title: String, channel: String, thumbnail: String, isVideo: Boolean, videoId: String = "") {
         val track = PlayerTrack(
             title = title,
             channel = channel,
             thumbnailUrl = thumbnail,
             uri = url,
-            isVideo = isVideo
+            isVideo = isVideo,
+            videoId = videoId
         )
         AppLog.logAction(
             context,
@@ -205,8 +221,8 @@ class PlayerManager(private val context: Context) {
     // stream: el reproductor completo se abre al instante con la imagen
     // y "Cargando…", y la reproducción arranca cuando llega la URL. No
     // toca el ExoPlayer (uri vacía): solo es el estado visible.
-    fun showLoadingTrack(title: String, channel: String, thumbnail: String, isVideo: Boolean) {
-        val track = PlayerTrack(title, channel, thumbnail, "", isVideo)
+    fun showLoadingTrack(title: String, channel: String, thumbnail: String, isVideo: Boolean, videoId: String = "") {
+        val track = PlayerTrack(title, channel, thumbnail, "", isVideo, videoId)
         originalQueue = listOf(track)
         _state.update {
             it.copy(
@@ -224,8 +240,8 @@ class PlayerManager(private val context: Context) {
     // Agrega una rola resuelta por stream al final de la cola sin cortar
     // la que está sonando (para las playlists de YT Music, que se van
     // resolviendo en segundo plano mientras suena la primera).
-    fun appendStreamTrack(url: String, title: String, channel: String, thumbnail: String, isVideo: Boolean) {
-        val track = PlayerTrack(title, channel, thumbnail, url, isVideo)
+    fun appendStreamTrack(url: String, title: String, channel: String, thumbnail: String, isVideo: Boolean, videoId: String = "") {
+        val track = PlayerTrack(title, channel, thumbnail, url, isVideo, videoId)
         val queue = _state.value.queue + track
         val index = queue.size - 1
         originalQueue = originalQueue + track
@@ -239,6 +255,13 @@ class PlayerManager(private val context: Context) {
     }
 
     fun seekTo(ms: Long) {
+        // Adelanto sin pausa (v1.10): si estaba sonando, el seek NO
+        // pausa el reproductor — solo queda cargando (isSeeking) hasta
+        // que ExoPlayer llega a READY en la posición nueva. El
+        // playWhenReady se queda en true todo el tiempo.
+        if (player.isPlaying) {
+            _state.update { it.copy(isSeeking = true) }
+        }
         player.seekTo(ms.coerceIn(0L, player.duration.coerceAtLeast(0L)))
         updatePosition()
     }

@@ -26,6 +26,8 @@ import com.metrolist.innertubex.extraction.ContentHints
 import com.metrolist.innertubex.extraction.InnerTubeExtractor
 import com.metrolist.innertubex.extraction.StreamResolveException
 import com.metrolist.innertubex.extraction.YtConfigParserImpl
+import com.metrolist.innertubex.models.YouTubeClient
+import com.metrolist.innertubex.transcriptCues
 import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLRequest
 import io.ktor.client.HttpClient
@@ -253,7 +255,9 @@ class YoutubeDlRepository(private val context: Context) {
 
     // Una sección del inicio: título + rolas reales de esa búsqueda.
     // Si la búsqueda falla o viene vacía, la sección simplemente no se muestra.
-    data class HomeSection(val title: String, val items: List<MediaItem>)
+    // source es la página de donde salió (FEmusic_home / FEmusic_charts):
+    // el pull-to-refresh reemplaza solo las de esa página, sin duplicar.
+    data class HomeSection(val title: String, val items: List<MediaItem>, val source: String = "")
 
     // Caché corta de URLs de stream (TTL 10 min, LRU 10): las URLs de
     // googlevideo caducan, pero resolver una tarda varios segundos.
@@ -368,6 +372,140 @@ class YoutubeDlRepository(private val context: Context) {
             }.onFailure { AppLog.logAction(context, "yt-dlp buscar FALLO: ${it.message}") }
         }
 
+    // Búsqueda en YouTube Music con TIPOS (v1.10): el endpoint
+    // youtubei "search" (WEB_REMIX) devuelve los resultados como
+    // musicResponsiveListItemRenderer sueltos, uno por
+    // itemSectionRenderer, SIN estantes con título. El tipo viene en
+    // el subtítulo: "Canción • Artista", "Video • Artista", "Álbum •
+    // Artista • año", "Single • ...", "Artista • ...". Verificado
+    // 2026-12-07 contra music.youtube.com en vivo (query "payaso de
+    // rodeo": 28 secciones, subtítulos con el tipo). Con eso las
+    // canciones van en tarjetas cuadradas, los videos en su propia
+    // sección 16:9 y los álbumes/artistas abren su lista. Si falla,
+    // el ViewModel cae a searchYouTube (yt-dlp, todo como canción).
+    enum class YtmKind { SONG, VIDEO, LIST }
+
+    data class YtmSearchResult(
+        val songs: List<MediaItem>,
+        val videos: List<MediaItem>,
+        val lists: List<MediaItem>
+    )
+
+    suspend fun searchYtmusic(query: String, limit: Int = 12): Result<YtmSearchResult> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val url = URL(
+                    "https://music.youtube.com/youtubei/v1/search" +
+                        "?key=AIzaSyAO_FJ2SlqU8Q4STEHLGCilw_Y9_11qcW8"
+                )
+                val bodyObj = JSONObject().apply {
+                    put("context", JSONObject().apply {
+                        put("client", JSONObject().apply {
+                            put("clientName", "WEB_REMIX")
+                            put("clientVersion", "1.20240122.01.00")
+                            put("hl", "es")
+                            put("gl", "MX")
+                        })
+                    })
+                    put("query", query)
+                }
+                val connection = (url.openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    connectTimeout = 15000
+                    readTimeout = 15000
+                    doOutput = true
+                    setRequestProperty("Content-Type", "application/json")
+                    setRequestProperty(
+                        "User-Agent",
+                        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
+                            "(KHTML, like Gecko) Chrome/120.0 Safari/537.36"
+                    )
+                    setRequestProperty("Origin", "https://music.youtube.com")
+                    setRequestProperty("Referer", "https://music.youtube.com/")
+                }
+                val root = try {
+                    connection.outputStream.use {
+                        it.write(bodyObj.toString().toByteArray(Charsets.UTF_8))
+                    }
+                    if (connection.responseCode != HttpURLConnection.HTTP_OK) {
+                        error("HTTP ${connection.responseCode}")
+                    }
+                    val text = connection.inputStream.bufferedReader(Charsets.UTF_8)
+                        .use { it.readText() }
+                    JSONObject(text)
+                } finally {
+                    connection.disconnect()
+                }
+                val sections = root.optJSONObject("contents")
+                    ?.optJSONObject("tabbedSearchResultsRenderer")
+                    ?.optJSONArray("tabs")?.optJSONObject(0)
+                    ?.optJSONObject("tabRenderer")
+                    ?.optJSONObject("content")
+                    ?.optJSONObject("sectionListRenderer")
+                    ?.optJSONArray("contents") ?: error("sin resultados")
+                val songs = mutableListOf<MediaItem>()
+                val videos = mutableListOf<MediaItem>()
+                val lists = mutableListOf<MediaItem>()
+                for (i in 0 until sections.length()) {
+                    val inner = sections.optJSONObject(i)
+                        ?.optJSONObject("itemSectionRenderer")
+                        ?.optJSONArray("contents") ?: continue
+                    for (j in 0 until inner.length()) {
+                        val wrapper = inner.optJSONObject(j) ?: continue
+                        val renderer = wrapper
+                            .optJSONObject("musicResponsiveListItemRenderer") ?: continue
+                        val subtitle = subtitleOf(renderer)
+                        val item = parseYtmusicItem(wrapper) ?: continue
+                        val (kind, artist) = classifyYtmSubtitle(subtitle)
+                        val fixed = when {
+                            kind == YtmKind.LIST && subtitle.startsWith("Artista") ->
+                                item.copy(channel = "Artista")
+                            artist.isNotBlank() -> item.copy(channel = artist)
+                            else -> item
+                        }
+                        when (kind) {
+                            YtmKind.SONG -> if (songs.size < limit) songs += fixed
+                            YtmKind.VIDEO -> if (videos.size < 8) videos += fixed
+                            YtmKind.LIST -> if (lists.size < 8) lists += fixed
+                        }
+                    }
+                }
+                AppLog.logAction(
+                    context,
+                    "ytmusic buscar: $query -> ${songs.size} rolas, " +
+                        "${videos.size} videos, ${lists.size} listas"
+                )
+                YtmSearchResult(songs, videos, lists)
+            }.onFailure {
+                AppLog.logAction(context, "ytmusic buscar FALLO: ${it.message}")
+            }
+        }
+
+    // Subtítulo de un musicResponsiveListItemRenderer (columna 1):
+    // "Canción • Artista • duración", "Álbum • Artista • año", etc.
+    private fun subtitleOf(renderer: JSONObject): String {
+        val col1 = renderer.optJSONArray("flexColumns")?.optJSONObject(1)
+            ?.optJSONObject("musicResponsiveListItemFlexColumnRenderer")
+        return runsText(col1?.optJSONObject("text"))
+    }
+
+    // Tipo + artista del subtítulo de búsqueda. Sin prefijo conocido
+    // se trata como canción y el subtítulo entero queda de artista.
+    private fun classifyYtmSubtitle(subtitle: String): Pair<YtmKind, String> {
+        val parts = subtitle.split(" • ").map { it.trim() }.filter { it.isNotEmpty() }
+        if (parts.isEmpty()) return YtmKind.SONG to ""
+        val kind = when (parts[0]) {
+            "Video" -> YtmKind.VIDEO
+            "Álbum", "Single", "Lista de reproducción", "Lista", "Artista" -> YtmKind.LIST
+            else -> YtmKind.SONG
+        }
+        // "Canción • Artista • 3:12" -> artista = partes[1]. En
+        // "Canción • Artista" sin duración, igual. Si solo viene el
+        // tipo ("Canción"), no hay artista.
+        val artist = parts.getOrNull(1).orEmpty()
+        return kind to artist
+    }
+
     // Una página de secciones del inicio de music.youtube.com con la
     // API interna de YouTube Music (youtubei, cliente WEB_REMIX): home
     // (FEmusic_home) o charts (FEmusic_charts). Sin login, sin yt-dlp
@@ -380,6 +518,7 @@ class YoutubeDlRepository(private val context: Context) {
                 val root = ytmusicBrowseJson(browseId, null)
                     ?: error("Sin respuesta de YouTube Music ($browseId)")
                 val parsed = parseYtmusicSections(root)
+                    .map { it.copy(source = browseId) }
                 AppLog.logAction(
                     context,
                     "ytmusic home: $browseId -> ${parsed.size} secciones, " +
@@ -734,7 +873,25 @@ class YoutubeDlRepository(private val context: Context) {
                 bestUrl = url
             }
         }
-        return bestUrl
+        // La portada en ALTA resolución (v1.10): YouTube Music sirve la
+        // miniatura al tamaño que se pida con el sufijo =wNNN-hNNN
+        // (verificado 2026-12-07: =w1080-h1080-l90-rj devuelve una
+        // imagen real de 1080x1074, 223 KB, en vez de la de 544).
+        // Sin esto la portada de 544 se estira en el reproductor y se
+        // ve borrosa ("dlv").
+        return upgradeThumbnailUrl(bestUrl)
+    }
+
+    // Sube la resolución de una miniatura conocida: las de
+    // googleusercontent (YouTube Music) se piden a 1080 con el sufijo
+    // =w1080-h1080-l90-rj; las demás se dejan tal cual (las de yt-dlp
+    // ya vienen con su mayor tamaño elegido por ancho).
+    private fun upgradeThumbnailUrl(url: String): String {
+        if (url.isBlank()) return url
+        if (!url.contains("googleusercontent.com/")) return url
+        val idx = url.indexOf("=w")
+        if (idx < 0) return url
+        return url.substring(0, idx) + "=w1080-h1080-l90-rj"
     }
 
     // La miniatura vive en "thumbnailRenderer" (tarjetas twoRow) o en
@@ -796,7 +953,10 @@ class YoutubeDlRepository(private val context: Context) {
     // sería pagar la descarga del player en cada rola. Si la creación
     // falla (sin red al primer uso), el stack queda en null y el
     // resolve cae a la rotación de siempre sin romper nada.
-    private data class InnerTubeXStack(val extractor: InnerTubeExtractor)
+    private data class InnerTubeXStack(
+        val extractor: InnerTubeExtractor,
+        val innerTube: InnerTube
+    )
 
     private val innerTubeXStack: InnerTubeXStack? by lazy {
         runCatching {
@@ -822,10 +982,200 @@ class YoutubeDlRepository(private val context: Context) {
                 cipherService = cipher,
                 innerTube = innerTube,
             )
-            InnerTubeXStack(extractor)
+            InnerTubeXStack(extractor, innerTube)
         }.onFailure {
             AppLog.logAction(context, "innertubeX: no se pudo crear (${it.message})")
         }.getOrNull()
+    }
+
+    // LETRAS (v1.10, cadena de BitChord, verificada en vivo
+    // 2026-12-07 con Rick Astley): YouTube Music no tiene endpoint
+    // de "lyrics" en InnerTubeX, pero su pestaña de letra sí existe:
+    // POST next (WEB_REMIX, videoId + RDAMVM + isAudioOnly) -> la
+    // pestaña "Letra"/"Lyrics" trae un browseEndpoint (browseId
+    // MPLYt_...) -> POST browse como ANDROID_MUSIC 7.21.50 (sin key,
+    // headers X-YouTube-Client-Name 21 / Version 7.21.50) ->
+    // timedLyricsData: lyricLine + cueRange con start/end en ms (59
+    // líneas en la prueba). Respaldo: el transcript de InnerTubeX
+    // (get_transcript), que también da líneas con tiempo. Si nada
+    // trae letra, el reproductor muestra "Sin letra disponible".
+    data class LyricLine(val text: String, val startMs: Long)
+
+    suspend fun fetchLyrics(videoId: String): Result<List<LyricLine>> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val ytm = runCatching { fetchLyricsYtm(videoId) }.getOrNull()
+                if (!ytm.isNullOrEmpty()) {
+                    AppLog.logAction(context, "letras YTM: $videoId -> ${ytm.size} líneas")
+                    return@runCatching ytm
+                }
+                val stack = innerTubeXStack ?: error("sin letra para esta rola")
+                val cues = stack.innerTube.transcriptCues(YouTubeClient.WEB_REMIX, videoId)
+                val lines = cues
+                    .filter { it.text.isNotBlank() }
+                    .map { LyricLine(text = it.text.trim(), startMs = it.startMs) }
+                if (lines.isEmpty()) error("sin letra para esta rola")
+                AppLog.logAction(context, "letras transcript: $videoId -> ${lines.size} líneas")
+                lines
+            }.onFailure {
+                AppLog.logAction(context, "letras FALLO ($videoId): ${it.message}")
+            }
+        }
+
+    // Letra por la pestaña de YouTube Music (BitChord
+    // YouTubeMusicLyrics.timedLyrics). Null si la rola no tiene
+    // pestaña de letra o el browse no trae timedLyricsData.
+    private fun fetchLyricsYtm(videoId: String): List<LyricLine>? {
+        val nextRoot = ytmusicNextJson(videoId) ?: return null
+        val tabs = nextRoot.optJSONObject("contents")
+            ?.optJSONObject("singleColumnMusicWatchNextResultsRenderer")
+            ?.optJSONObject("tabbedRenderer")
+            ?.optJSONObject("watchNextTabbedResultsRenderer")
+            ?.optJSONArray("tabs") ?: return null
+        var browseId: String? = null
+        var params: String? = null
+        // La pestaña de letra tiene título "Letra" (es) o "Lyrics" (en)
+        // y trae endpoint (no content). Respaldo (BitChord): el primer
+        // browseEndpoint que aparezca.
+        var fallback: JSONObject? = null
+        for (i in 0 until tabs.length()) {
+            val tab = tabs.optJSONObject(i)?.optJSONObject("tabRenderer") ?: continue
+            val endpoint = tab.optJSONObject("endpoint")
+                ?.optJSONObject("browseEndpoint") ?: continue
+            if (fallback == null) fallback = endpoint
+            val title = tab.optString("title", "")
+            if (title.equals("Lyrics", ignoreCase = true) ||
+                title.equals("Letra", ignoreCase = true)
+            ) {
+                browseId = endpoint.optString("browseId").takeIf { it.isNotBlank() }
+                params = endpoint.optString("params").takeIf { it.isNotBlank() }
+                break
+            }
+        }
+        if (browseId == null) {
+            browseId = fallback?.optString("browseId")?.takeIf { it.isNotBlank() }
+                ?: return null
+            params = fallback?.optString("params")?.takeIf { it.isNotBlank() }
+        }
+        val page = ytmusicBrowseMobileJson(browseId, params) ?: return null
+        val timed = findJsonArray(page, "timedLyricsData") ?: return null
+        val lines = mutableListOf<LyricLine>()
+        for (i in 0 until timed.length()) {
+            val line = timed.optJSONObject(i) ?: continue
+            val text = line.optString("lyricLine", "").trim()
+            if (text.isEmpty()) continue
+            val start = line.optJSONObject("cueRange")
+                ?.optString("startTimeMilliseconds")?.toLongOrNull() ?: continue
+            lines += LyricLine(text, start)
+        }
+        return lines.sortedBy { it.startMs }.takeIf { it.isNotEmpty() }
+    }
+
+    // POST next de YouTube Music (radio RDAMVM + solo audio), como en
+    // fetchRecommendations. Es el que trae las pestañas (A
+    // continuación / Letra / Comentarios / Relacionado).
+    private fun ytmusicNextJson(videoId: String): JSONObject? {
+        val url = URL(
+            "https://music.youtube.com/youtubei/v1/next" +
+                "?key=AIzaSyAO_FJ2SlqU8Q4STEHLGCilw_Y9_11qcW8"
+        )
+        val body = "{\"context\":{\"client\":{\"clientName\":\"WEB_REMIX\"," +
+            "\"clientVersion\":\"1.20240122.01.00\",\"hl\":\"es\",\"gl\":\"MX\"}}," +
+            "\"videoId\":\"$videoId\",\"playlistId\":\"RDAMVM$videoId\"," +
+            "\"isAudioOnly\":true}"
+        val connection = (url.openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            connectTimeout = 15000
+            readTimeout = 15000
+            doOutput = true
+            setRequestProperty("Content-Type", "application/json")
+            setRequestProperty(
+                "User-Agent",
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
+                    "(KHTML, like Gecko) Chrome/120.0 Safari/537.36"
+            )
+            setRequestProperty("Origin", "https://music.youtube.com")
+            setRequestProperty("Referer", "https://music.youtube.com/")
+        }
+        try {
+            connection.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+            if (connection.responseCode != HttpURLConnection.HTTP_OK) return null
+            val text = connection.inputStream.bufferedReader(Charsets.UTF_8)
+                .use { it.readText() }
+            return JSONObject(text)
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    // POST browse como el cliente de teléfono (BitChord browseMobile):
+    // ANDROID_MUSIC 7.21.50, SIN key en la URL, con los headers
+    // X-YouTube-Client-Name 21 / X-YouTube-Client-Version 7.21.50.
+    // Solo este cliente devuelve timedLyricsData; el web devuelve la
+    // letra sin tiempos.
+    private fun ytmusicBrowseMobileJson(browseId: String, params: String?): JSONObject? {
+        val url = URL("https://music.youtube.com/youtubei/v1/browse")
+        val bodyObj = JSONObject().apply {
+            put("context", JSONObject().apply {
+                put("client", JSONObject().apply {
+                    put("clientName", "ANDROID_MUSIC")
+                    put("clientVersion", "7.21.50")
+                    put("hl", "es")
+                    put("gl", "MX")
+                })
+            })
+            put("browseId", browseId)
+            if (!params.isNullOrBlank()) put("params", params)
+        }
+        val connection = (url.openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            connectTimeout = 15000
+            readTimeout = 15000
+            doOutput = true
+            setRequestProperty("Content-Type", "application/json")
+            setRequestProperty(
+                "User-Agent",
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
+                    "(KHTML, like Gecko) Chrome/120.0 Safari/537.36"
+            )
+            setRequestProperty("Origin", "https://music.youtube.com")
+            setRequestProperty("Referer", "https://music.youtube.com/")
+            setRequestProperty("X-YouTube-Client-Name", "21")
+            setRequestProperty("X-YouTube-Client-Version", "7.21.50")
+        }
+        try {
+            connection.outputStream.use {
+                it.write(bodyObj.toString().toByteArray(Charsets.UTF_8))
+            }
+            if (connection.responseCode != HttpURLConnection.HTTP_OK) return null
+            val text = connection.inputStream.bufferedReader(Charsets.UTF_8)
+                .use { it.readText() }
+            return JSONObject(text)
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    // Primer arreglo con este nombre en cualquier parte del JSON
+    // (para timedLyricsData, que vive anidado en el browse).
+    private fun findJsonArray(node: Any?, name: String): JSONArray? {
+        return when (node) {
+            is JSONObject -> {
+                node.optJSONArray(name)?.let { return it }
+                val keys = node.keys()
+                while (keys.hasNext()) {
+                    findJsonArray(node.opt(keys.next()), name)?.let { return it }
+                }
+                null
+            }
+            is JSONArray -> {
+                for (i in 0 until node.length()) {
+                    findJsonArray(node.opt(i), name)?.let { return it }
+                }
+                null
+            }
+            else -> null
+        }
     }
 
     // Precalienta InnerTubeX al abrir la app (mientras él navega el
@@ -1438,8 +1788,10 @@ class YoutubeDlRepository(private val context: Context) {
             val webpage = entry.webpageUrl
                 ?: entry.url?.takeIf { it.startsWith("http") }
                 ?: "https://www.youtube.com/watch?v=$videoId"
-            val thumb = entry.thumbnail
-                ?: entry.thumbnails?.lastOrNull()?.url
+            // La mayor por ancho real (v1.10): la lista de yt-dlp no
+            // garantiza orden, y lastOrNull a veces dejaba una chica.
+            val thumb = entry.thumbnail?.let { upgradeThumbnailUrl(it) }
+                ?: entry.thumbnails?.maxByOrNull { it.width ?: 0 }?.url?.let { upgradeThumbnailUrl(it) }
                 ?: "https://i.ytimg.com/vi/$videoId/hqdefault.jpg"
             MediaItem(
                 id = videoId,
@@ -1516,7 +1868,7 @@ class YoutubeDlRepository(private val context: Context) {
             title = dto.title ?: "Video de YouTube",
             channel = dto.channel ?: dto.uploader ?: "Canal de YouTube",
             durationSeconds = durationSec,
-            thumbnailUrl = dto.thumbnail ?: "https://i.ytimg.com/vi/$videoId/hqdefault.jpg",
+            thumbnailUrl = upgradeThumbnailUrl(dto.thumbnail ?: "https://i.ytimg.com/vi/$videoId/hqdefault.jpg"),
             webpageUrl = dto.webpageUrl ?: fallbackUrl,
             viewCount = dto.viewCount,
             availableVideoQualities = finalVideoQualities,

@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -27,10 +28,15 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.FormatQuote
 import androidx.compose.material.icons.rounded.Forward10
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -42,15 +48,17 @@ import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.VolumeDown
 import androidx.compose.material.icons.rounded.VolumeUp
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -91,9 +99,11 @@ import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
 import com.example.R
+import com.example.data.ytdlp.YoutubeDlRepository.LyricLine
 import com.example.model.formatDuration
 import com.example.player.PlayerState
 import com.example.player.RepeatMode
+import com.example.ui.viewmodel.LyricsUiState
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlin.math.abs
@@ -227,6 +237,7 @@ fun MiniPlayerBar(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun FullPlayerScreen(
     state: PlayerState,
@@ -244,16 +255,27 @@ fun FullPlayerScreen(
     onPlayTrack: (Int) -> Unit,
     onVolumeChange: (Float) -> Unit,
     onToggleLike: () -> Unit,
+    lyricsState: LyricsUiState = LyricsUiState.Idle,
     modifier: Modifier = Modifier
 ) {
     val current = state.current ?: return
     var isScrubbing by remember(current) { mutableStateOf(false) }
+    // Letra y cola (v1.10, como BitChord/Apple Music): la letra
+    // reemplaza la portada y la cola ("A continuación") vive en su
+    // propia hoja, abierta por su botón — no en una lista fija abajo.
+    var showLyrics by remember(current) { mutableStateOf(false) }
+    var showUpNext by remember { mutableStateOf(false) }
+
+    // Adelantando (v1.10): mientras se busca la posición el icono se
+    // queda en pausa (sonando) y solo se ve el cargando; no cambia a
+    // play y de vuelta como antes.
+    val playingShown = state.isPlaying || state.isSeeking
 
     // La portada se encoge al pausar (0.88) y al arrastrar el scrubber
     // (0.94), como BitChord: ease-out cúbico en 500ms, sin rebote.
     val artScale by animateFloatAsState(
         targetValue = when {
-            !state.isPlaying -> 0.88f
+            !playingShown -> 0.88f
             isScrubbing -> 0.94f
             else -> 1f
         },
@@ -374,7 +396,24 @@ fun FullPlayerScreen(
                 }
             }
 
-            if (current.isVideo) {
+            // Letra (v1.10): reemplaza la portada por el panel de letra
+            // sincronizada; el botón de letra está junto al like.
+            if (showLyrics) {
+                LyricsPanel(
+                    lyricsState = lyricsState,
+                    positionMs = positionMs,
+                    onSeek = onSeek,
+                    onClose = { showLyrics = false },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .aspectRatio(1f)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Color.Black.copy(alpha = 0.2f))
+                        .onGloballyPositioned {
+                            artBottomY = it.positionInWindow().y + it.size.height
+                        }
+                )
+            } else if (current.isVideo) {
                 AndroidView(
                     factory = { ctx ->
                         PlayerView(ctx).apply {
@@ -454,6 +493,18 @@ fun FullPlayerScreen(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
+                IconButton(onClick = { showLyrics = !showLyrics }) {
+                    Icon(
+                        imageVector = Icons.Rounded.FormatQuote,
+                        contentDescription = "Letra",
+                        tint = if (showLyrics) {
+                            Color.White
+                        } else {
+                            Color.White.copy(alpha = 0.55f)
+                        },
+                        modifier = Modifier.size(26.dp)
+                    )
+                }
                 IconButton(onClick = onToggleLike) {
                     Icon(
                         imageVector = if (state.isLiked) {
@@ -478,6 +529,7 @@ fun FullPlayerScreen(
                 SeekRow(
                     positionMs = positionMs,
                     durationMs = state.durationMs,
+                    isSeeking = state.isSeeking,
                     onSeek = onSeek,
                     onScrubbingChange = { isScrubbing = it }
                 )
@@ -543,8 +595,10 @@ fun FullPlayerScreen(
                             ),
                         contentAlignment = Alignment.Center
                     ) {
+                        // Adelantando no cambia el icono (v1.10): sigue
+                        // en pausa mientras busca la posición.
                         MorphPlayPauseIcon(
-                            isPlaying = state.isPlaying,
+                            isPlaying = playingShown,
                             tint = Color.White,
                             modifier = Modifier.size(74.dp)
                         )
@@ -670,24 +724,50 @@ fun FullPlayerScreen(
                         fontWeight = FontWeight.Bold
                     )
                 }
-            }
-
-            if (state.queue.isNotEmpty()) {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    HorizontalDivider(
-                        thickness = 1.dp,
-                        color = Color.White.copy(alpha = 0.2f)
+                // "A continuación" en su propio botón (v1.10): abre la
+                // cola en su hoja, no en una lista fija abajo.
+                IconButton(onClick = { showUpNext = true }) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.QueueMusic,
+                        contentDescription = stringResource(R.string.label_up_next),
+                        tint = Color.White,
+                        modifier = Modifier.size(26.dp)
                     )
+                }
+            }
+        }
+
+        // Hoja de "A continuación" (v1.10, como BitChord): la cola en
+        // su propia pantalla, con la rola actual marcada. Picarle a una
+        // rola la pone a sonar y cierra la hoja.
+        if (showUpNext) {
+            val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+            ModalBottomSheet(
+                onDismissRequest = { showUpNext = false },
+                sheetState = sheetState,
+                containerColor = Color(0xFF17181A),
+                contentColor = Color.White
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     Text(
                         text = stringResource(R.string.label_up_next),
-                        style = MaterialTheme.typography.titleMedium,
+                        style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold,
-                        color = Color.White
+                        color = Color.White,
+                        modifier = Modifier.padding(bottom = 4.dp)
                     )
                     state.queue.forEachIndexed { index, track ->
                         val isCurrent = index == state.currentIndex
                         Surface(
-                            onClick = { onPlayTrack(index) },
+                            onClick = {
+                                onPlayTrack(index)
+                                showUpNext = false
+                            },
                             shape = RoundedCornerShape(10.dp),
                             color = if (isCurrent) {
                                 Color.White.copy(alpha = 0.12f)
@@ -729,7 +809,7 @@ fun FullPlayerScreen(
                                 }
                                 if (isCurrent) {
                                     Icon(
-                                        imageVector = if (state.isPlaying) {
+                                        imageVector = if (playingShown) {
                                             Icons.Rounded.Pause
                                         } else {
                                             Icons.Rounded.PlayArrow
@@ -741,6 +821,7 @@ fun FullPlayerScreen(
                             }
                         }
                     }
+                    Spacer(modifier = Modifier.height(24.dp))
                 }
             }
         }
@@ -756,6 +837,7 @@ fun FullPlayerScreen(
 private fun SeekRow(
     positionMs: StateFlow<Long>,
     durationMs: Long,
+    isSeeking: Boolean,
     onSeek: (Long) -> Unit,
     onScrubbingChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier
@@ -785,13 +867,23 @@ private fun SeekRow(
         )
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
                 text = formatDuration((sliderValue ?: position.toFloat()).toLong() / 1000),
                 style = MaterialTheme.typography.labelMedium,
                 color = Color.White.copy(alpha = 0.55f)
             )
+            // Adelantando (v1.10): solo se ve el cargando, sin que el
+            // reproductor se pause y se reproduzca.
+            if (isSeeking) {
+                androidx.compose.material3.CircularProgressIndicator(
+                    modifier = Modifier.size(14.dp),
+                    strokeWidth = 2.dp,
+                    color = Color.White.copy(alpha = 0.7f)
+                )
+            }
             // A la derecha va lo que FALTA ("-mm:ss"), como BitChord.
             val playedMs = (sliderValue ?: position.toFloat()).toLong()
             Text(
@@ -800,6 +892,135 @@ private fun SeekRow(
                 ),
                 style = MaterialTheme.typography.labelMedium,
                 color = Color.White.copy(alpha = 0.55f)
+            )
+        }
+    }
+}
+
+// Panel de letra sincronizada (v1.10, como BitChord/Apple Music): la
+// línea que suena va en blanco y grande, las demás al 55%. Al picarle
+// a una línea, el reproductor salta a su tiempo. El auto-scroll sigue
+// a la línea actual salvo que el usuario esté desplazando a mano (en
+// ese caso se pausa 5 s). Sin letra: "Sin letra disponible".
+@Composable
+private fun LyricsPanel(
+    lyricsState: LyricsUiState,
+    positionMs: StateFlow<Long>,
+    onSeek: (Long) -> Unit,
+    onClose: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val position by positionMs.collectAsStateWithLifecycle()
+    Box(modifier = modifier, contentAlignment = Alignment.TopCenter) {
+        when (lyricsState) {
+            is LyricsUiState.Idle, is LyricsUiState.Loading -> {
+                Column(
+                    modifier = Modifier.fillMaxSize(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    androidx.compose.material3.CircularProgressIndicator(
+                        modifier = Modifier.size(28.dp),
+                        strokeWidth = 2.5.dp,
+                        color = Color.White
+                    )
+                    androidx.compose.foundation.layout.Spacer(
+                        modifier = Modifier.height(12.dp)
+                    )
+                    Text(
+                        text = "Cargando letra…",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = Color.White.copy(alpha = 0.55f)
+                    )
+                }
+            }
+            is LyricsUiState.Unavailable -> {
+                Column(
+                    modifier = Modifier.fillMaxSize(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    Text(
+                        text = "Sin letra disponible",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = Color.White.copy(alpha = 0.8f)
+                    )
+                    androidx.compose.foundation.layout.Spacer(
+                        modifier = Modifier.height(12.dp)
+                    )
+                    FilledTonalButton(onClick = onClose) {
+                        Text(text = "Ver portada")
+                    }
+                }
+            }
+            is LyricsUiState.Ready -> {
+                LyricsLines(
+                    lines = lyricsState.lines,
+                    positionMs = position,
+                    onSeek = onSeek
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun LyricsLines(
+    lines: List<LyricLine>,
+    positionMs: Long,
+    onSeek: (Long) -> Unit
+) {
+    // Línea actual: la última que ya empezó.
+    val currentIndex = remember(lines, positionMs) {
+        var idx = 0
+        for (i in lines.indices) {
+            if (lines[i].startMs <= positionMs) idx = i else break
+        }
+        idx
+    }
+    val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+    var lastManualScrollMs by remember { mutableStateOf(0L) }
+    // Auto-scroll a la línea actual (2 líneas arriba para que se vea
+    // el contexto), salvo que el usuario esté desplazando a mano.
+    androidx.compose.runtime.LaunchedEffect(currentIndex) {
+        if (System.currentTimeMillis() - lastManualScrollMs < 5000L) return@LaunchedEffect
+        if (listState.isScrollInProgress) return@LaunchedEffect
+        scope.launch {
+            listState.animateScrollToItem(maxOf(0, currentIndex - 2))
+        }
+    }
+    androidx.compose.runtime.LaunchedEffect(listState.isScrollInProgress) {
+        if (listState.isScrollInProgress) {
+            lastManualScrollMs = System.currentTimeMillis()
+        }
+    }
+    LazyColumn(
+        state = listState,
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(18.dp)
+    ) {
+        itemsIndexed(lines, key = { index, line -> "$index-${line.startMs}" }) { index, line ->
+            val isCurrent = index == currentIndex
+            Text(
+                text = line.text,
+                style = MaterialTheme.typography.titleLarge.copy(
+                    fontSize = if (isCurrent) 22.sp else 19.sp,
+                    fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal
+                ),
+                color = if (isCurrent) {
+                    Color.White
+                } else {
+                    Color.White.copy(alpha = 0.55f)
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = { onSeek(line.startMs) }
+                    )
             )
         }
     }

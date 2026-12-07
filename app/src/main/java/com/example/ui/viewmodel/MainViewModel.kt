@@ -51,6 +51,13 @@ data class DiscoverUiState(
     val isSearching: Boolean = false,
     val isAnalyzingLink: Boolean = false,
     val searchResults: List<MediaItem> = emptyList(),
+    // Búsqueda de YouTube Music con tipos (v1.10): canciones en
+    // tarjetas cuadradas, videos en su sección, álbumes/artistas
+    // como listas. Si YTM falla, todo cae en searchResults (yt-dlp).
+    val searchSongs: List<MediaItem> = emptyList(),
+    val searchVideos: List<MediaItem> = emptyList(),
+    val searchLists: List<MediaItem> = emptyList(),
+    val searchRecommendations: List<MediaItem> = emptyList(),
     val hasSearched: Boolean = false,
     val searchError: String? = null,
     val homeSections: List<HomeSection> = emptyList(),
@@ -65,6 +72,16 @@ data class DiscoverUiState(
     val listTracks: List<MediaItem> = emptyList(),
     val isLoadingList: Boolean = false
 )
+
+// Letra de la rola que suena (v1.10, transcript de YouTube Music
+// vía InnerTubeX): líneas con su tiempo de inicio para resaltar la
+// que toca. Unavailable = la rola no trae letra o falló la petición.
+sealed interface LyricsUiState {
+    data object Idle : LyricsUiState
+    data object Loading : LyricsUiState
+    data class Ready(val lines: List<com.example.data.ytdlp.YoutubeDlRepository.LyricLine>) : LyricsUiState
+    data object Unavailable : LyricsUiState
+}
 
 class MainViewModel(private val container: AppContainer) : ViewModel() {
 
@@ -96,6 +113,34 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
 
     val player: ExoPlayer
         get() = container.playerManager.player
+
+    // Letra de la rola actual (v1.10). Se pide cuando cambia la rola
+    // que suena; el videoId viene del PlayerTrack (vacío en locales,
+    // que no tienen letra).
+    private val _lyricsState = MutableStateFlow<LyricsUiState>(LyricsUiState.Idle)
+    val lyricsState: StateFlow<LyricsUiState> = _lyricsState.asStateFlow()
+    private var lyricsJob: Job? = null
+
+    fun loadLyrics(videoId: String) {
+        lyricsJob?.cancel()
+        if (videoId.isBlank()) {
+            _lyricsState.value = LyricsUiState.Unavailable
+            return
+        }
+        lyricsJob = viewModelScope.launch {
+            _lyricsState.value = LyricsUiState.Loading
+            val result = container.youtubeDlRepository.fetchLyrics(videoId)
+            _lyricsState.value = result.fold(
+                onSuccess = { LyricsUiState.Ready(it) },
+                onFailure = { LyricsUiState.Unavailable }
+            )
+        }
+    }
+
+    fun clearLyrics() {
+        lyricsJob?.cancel()
+        _lyricsState.value = LyricsUiState.Idle
+    }
 
     private val _isPlayerExpanded = MutableStateFlow(false)
     val isPlayerExpanded: StateFlow<Boolean> = _isPlayerExpanded.asStateFlow()
@@ -159,11 +204,10 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
     // Reproduce por STREAM (sin descargar nada): resuelve la URL directa
     // con yt-dlp y la pasa al ExoPlayer que ya existe. Canción = solo
     // sonido con la imagen; video = video en el reproductor completo.
-    // queueContext es la lista de donde salió la rola (una sección del
-    // inicio o los resultados de buscar): la rola tocada suena y las
-    // siguientes de esa lista quedan en cola, así el botón "siguiente"
-    // funciona sin esperar. La siguiente rola se resuelve PRIMERO
-    // (antes que el resto) para que esté lista cuanto antes.
+    // La cola es la rola + el radio de YouTube Music para esa rola
+    // (rolas similares aleatorias, v1.10); queueContext solo queda
+    // como respaldo si el radio falla. La siguiente rola se resuelve
+    // PRIMERO (antes que el resto) para que esté lista cuanto antes.
     private var streamJob: Job? = null
 
     fun playStream(item: MediaItem, isVideo: Boolean, queueContext: List<MediaItem> = emptyList()) {
@@ -188,7 +232,7 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
         // El reproductor se abre AL INSTANTE con la rola y "Cargando…";
         // la URL se resuelve en segundo plano y suena cuando llega.
         container.playerManager.showLoadingTrack(
-            item.title, item.channel, item.thumbnailUrl, isVideo
+            item.title, item.channel, item.thumbnailUrl, isVideo, item.id
         )
         expandPlayer()
         streamJob = viewModelScope.launch {
@@ -206,25 +250,23 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
                         item.title,
                         item.channel,
                         item.thumbnailUrl,
-                        isVideo
+                        isVideo,
+                        item.id
                     )
-                    // Prefetch: la siguiente rola de la cola ya se va
-                    // resolviendo mientras suena esta; cuando le da a
-                    // "siguiente", la URL ya está en la caché de streams
-                    // y suena al instante. Si el prefetch falla, la rola
-                    // se resuelve normal al picarle, como antes.
-                    val tail = queueItems.drop(1)
-                    if (tail.isEmpty()) {
-                        // Sin cola detrás (rola suelta): el "siguiente"
-                        // viene de las recomendaciones de YouTube Music,
-                        // no de una playlist. Se resuelven igual: la
-                        // inmediata primero y el resto en segundo plano.
-                        val recommendations =
-                            container.youtubeDlRepository.fetchRecommendations(item.id, 10)
-                        resolveAndAppendTail(recommendations, isVideo)
+                    // Cola (v1.10): NO solo el mix diario de la sección.
+                    // La cola es la rola + rolas SIMILARES aleatorias de
+                    // todo YouTube (el radio/next de YouTube Music para
+                    // esa rola, mezcladas), que es el aleatorio propio
+                    // de YouTube. Si el radio falla o viene vacío, se
+                    // usa el resto de la lista de donde salió la rola.
+                    val recommendations =
+                        container.youtubeDlRepository.fetchRecommendations(item.id, 15)
+                    val tail = if (recommendations.isNotEmpty()) {
+                        recommendations.shuffled()
                     } else {
-                        resolveAndAppendTail(tail, isVideo)
+                        queueItems.drop(1)
                     }
+                    resolveAndAppendTail(tail, isVideo)
                 },
                 onFailure = { error ->
                     _discoverState.update {
@@ -258,7 +300,8 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
                     next.title,
                     next.channel,
                     next.thumbnailUrl,
-                    isVideo
+                    isVideo,
+                    next.id
                 )
             }
         }
@@ -279,7 +322,8 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
                             track.title,
                             track.channel,
                             track.thumbnailUrl,
-                            isVideo
+                            isVideo,
+                            track.id
                         )
                     }
                 }
@@ -352,7 +396,7 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
         val first = tracks.first()
         streamJob?.cancel()
         container.playerManager.showLoadingTrack(
-            first.title, first.channel, first.thumbnailUrl, isVideo = false
+            first.title, first.channel, first.thumbnailUrl, isVideo = false, first.id
         )
         expandPlayer()
         streamJob = viewModelScope.launch {
@@ -372,7 +416,8 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
                 first.title,
                 first.channel,
                 first.thumbnailUrl,
-                isVideo = false
+                isVideo = false,
+                first.id
             )
             // Prefetch: la siguiente rola primero y el resto en segundo
             // plano (máx. 20), igual que en playStream.
@@ -388,7 +433,7 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
         val item = tracks[index]
         streamJob?.cancel()
         container.playerManager.showLoadingTrack(
-            item.title, item.channel, item.thumbnailUrl, isVideo = false
+            item.title, item.channel, item.thumbnailUrl, isVideo = false, item.id
         )
         expandPlayer()
         streamJob = viewModelScope.launch {
@@ -408,7 +453,8 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
                 item.title,
                 item.channel,
                 item.thumbnailUrl,
-                isVideo = false
+                isVideo = false,
+                item.id
             )
             resolveAndAppendTail(tracks.drop(index + 1).take(10), isVideo = false)
         }
@@ -600,18 +646,63 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
     private fun executeSearch(query: String) {
         viewModelScope.launch {
             _discoverState.update {
-                it.copy(isSearching = true, hasSearched = true, searchError = null)
+                it.copy(
+                    isSearching = true,
+                    hasSearched = true,
+                    searchError = null,
+                    searchSongs = emptyList(),
+                    searchVideos = emptyList(),
+                    searchLists = emptyList(),
+                    searchRecommendations = emptyList()
+                )
             }
             container.database.searchHistoryDao().upsert(SearchHistoryEntity(query = query))
+            // Búsqueda con tipos (v1.10): primero YouTube Music, que
+            // separa canciones, videos y listas. Si falla, yt-dlp.
+            val ytm = container.youtubeDlRepository.searchYtmusic(query)
+            if (ytm.isSuccess) {
+                val found = ytm.getOrThrow()
+                val total = found.songs.size + found.videos.size + found.lists.size
+                _discoverState.update {
+                    it.copy(
+                        isSearching = false,
+                        searchSongs = found.songs,
+                        searchVideos = found.videos,
+                        searchLists = found.lists,
+                        searchResults = found.songs + found.videos + found.lists,
+                        searchError = if (total == 0) "No se encontraron resultados." else null
+                    )
+                }
+                // Música recomendada/similar a la búsqueda (v1.10): el
+                // radio de la primera rola, en su propia sección.
+                val firstSong = found.songs.firstOrNull()
+                if (firstSong != null) {
+                    val recs = container.youtubeDlRepository
+                        .fetchRecommendations(firstSong.id, 10)
+                    if (recs.isNotEmpty()) {
+                        _discoverState.update { it.copy(searchRecommendations = recs) }
+                    }
+                }
+                return@launch
+            }
             val result = container.youtubeDlRepository.searchYouTube(query)
             result.fold(
                 onSuccess = { items ->
                     _discoverState.update {
                         it.copy(
                             isSearching = false,
+                            searchSongs = items,
                             searchResults = items,
                             searchError = if (items.isEmpty()) "No se encontraron resultados." else null
                         )
+                    }
+                    val first = items.firstOrNull()
+                    if (first != null) {
+                        val recs = container.youtubeDlRepository
+                            .fetchRecommendations(first.id, 10)
+                        if (recs.isNotEmpty()) {
+                            _discoverState.update { it.copy(searchRecommendations = recs) }
+                        }
                     }
                 },
                 onFailure = { error ->
@@ -629,21 +720,32 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
     // Secciones del inicio: home y charts se piden EN PARALELO y cada
     // una se muestra en cuanto llega (el home primero); la que falle o
     // venga vacía simplemente no se muestra, sin errores ni placeholders.
-    // Es HTTP puro, no espera al motor yt-dlp.
-    fun loadHomeSections() {
+    // Es HTTP puro, no espera al motor yt-dlp. Con keepExisting (el
+    // pull-to-refresh, v1.10) las secciones viejas se quedan visibles
+    // mientras llegan las nuevas, en vez de vaciar la pantalla.
+    fun loadHomeSections(keepExisting: Boolean = false) {
         homeSectionsJob?.cancel()
         homeSectionsJob = viewModelScope.launch {
-            _discoverState.update { it.copy(isLoadingHomeSections = true, homeSections = emptyList()) }
+            _discoverState.update {
+                it.copy(
+                    isLoadingHomeSections = true,
+                    homeSections = if (keepExisting) it.homeSections else emptyList()
+                )
+            }
             val jobs = listOf("FEmusic_home", "FEmusic_charts").map { browseId ->
                 launch {
                     container.youtubeDlRepository.fetchYtmusicPage(browseId)
                         .onSuccess { sections ->
                             _discoverState.update { state ->
-                                // El home siempre va primero, llegue cuando llegue.
+                                // Reemplaza solo las secciones de ESTA
+                                // página (por source): al refrescar no se
+                                // duplican, y el home siempre va primero.
+                                val rest = state.homeSections
+                                    .filter { it.source != browseId }
                                 val merged = if (browseId == "FEmusic_home") {
-                                    sections + state.homeSections
+                                    sections + rest
                                 } else {
-                                    state.homeSections + sections
+                                    rest + sections
                                 }
                                 state.copy(homeSections = merged)
                             }
@@ -654,6 +756,10 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
             _discoverState.update { it.copy(isLoadingHomeSections = false) }
         }
     }
+
+    // Pull-to-refresh de Recomendados (v1.10): vuelve a pedir las
+    // secciones a music.youtube.com sin vaciar las que ya se ven.
+    fun refreshHomeSections() = loadHomeSections(keepExisting = true)
 
     fun openFormatMenu(item: MediaItem) {
         menuMetadataJob?.cancel()

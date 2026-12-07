@@ -95,7 +95,10 @@ fun SearchScreen(
             .fillMaxSize()
             .statusBarsPadding()
     ) {
-        val columns = 1
+        // Resultados en CUADRÍCULA (v1.10): las canciones como tarjetas
+        // cuadradas estilo app de música (portada arriba, título y
+        // artista abajo), no en filas como YouTube.
+        val columns = 2
 
         // Mientras la lista se desplaza, el vidrio pasa a esmerilado
         // (sin lente) para no re-renderizar en cada frame del scroll.
@@ -199,28 +202,327 @@ fun SearchScreen(
             }
 
             if (state.hasSearched) {
-                item(span = { GridItemSpan(columns) }) {
-                    Text(
-                        text = stringResource(R.string.section_search_results),
-                        style = MaterialTheme.typography.titleLarge,
-                        color = MaterialTheme.colorScheme.onBackground
-                    )
-                }
-
                 if (state.isSearching) {
                     item(span = { GridItemSpan(columns) }) {
                         ExpressiveLoadingBlock(label = stringResource(R.string.searching_youtube))
                     }
                 } else {
-                    items(state.searchResults, key = { "search_${it.id}" }) { item ->
-                        MediaFlatCard(
-                            item = item,
-                            onClick = { onCardClick(item, state.searchResults) },
-                            onVideoClick = { onVideoClick(item, state.searchResults) },
-                            onDownloadClick = { onDownloadClick(item) }
+                    // Álbumes y artistas (abren su lista al picarles).
+                    if (state.searchLists.isNotEmpty()) {
+                        item(span = { GridItemSpan(columns) }) {
+                            Text(
+                                text = "Álbumes y artistas",
+                                style = MaterialTheme.typography.titleLarge,
+                                color = MaterialTheme.colorScheme.onBackground
+                            )
+                        }
+                        item(span = { GridItemSpan(columns) }) {
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                items(state.searchLists, key = { "list_${it.id}" }) { item ->
+                                    ListSearchCard(
+                                        item = item,
+                                        onClick = { onCardClick(item, state.searchLists) }
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Canciones en tarjetas cuadradas (v1.10).
+                    if (state.searchSongs.isNotEmpty()) {
+                        item(span = { GridItemSpan(columns) }) {
+                            Text(
+                                text = stringResource(R.string.section_search_results),
+                                style = MaterialTheme.typography.titleLarge,
+                                color = MaterialTheme.colorScheme.onBackground
+                            )
+                        }
+                        items(state.searchSongs, key = { "search_${it.id}" }) { item ->
+                            SquareSongCard(
+                                item = item,
+                                onClick = { onCardClick(item, state.searchSongs) },
+                                onVideoClick = { onVideoClick(item, state.searchSongs) },
+                                onDownloadClick = { onDownloadClick(item) }
+                            )
+                        }
+                    }
+
+                    // Videos en su propia sección (v1.10): se reproducen
+                    // como video, no como canción de streaming.
+                    if (state.searchVideos.isNotEmpty()) {
+                        item(span = { GridItemSpan(columns) }) {
+                            Text(
+                                text = "Videos",
+                                style = MaterialTheme.typography.titleLarge,
+                                color = MaterialTheme.colorScheme.onBackground
+                            )
+                        }
+                        items(state.searchVideos, key = { "video_${it.id}" }) { item ->
+                            VideoSearchCard(
+                                item = item,
+                                onClick = { onVideoClick(item, state.searchVideos) },
+                                onDownloadClick = { onDownloadClick(item) }
+                            )
+                        }
+                    }
+
+                    // Música recomendada/similar a la búsqueda (v1.10):
+                    // el radio de la primera rola encontrada.
+                    if (state.searchRecommendations.isNotEmpty()) {
+                        item(span = { GridItemSpan(columns) }) {
+                            Text(
+                                text = "Similares",
+                                style = MaterialTheme.typography.titleLarge,
+                                color = MaterialTheme.colorScheme.onBackground
+                            )
+                        }
+                        item(span = { GridItemSpan(columns) }) {
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                items(
+                                    state.searchRecommendations,
+                                    key = { "similar_${it.id}" }
+                                ) { item ->
+                                    ListSearchCard(
+                                        item = item,
+                                        onClick = {
+                                            onCardClick(
+                                                item,
+                                                state.searchRecommendations
+                                            )
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Respaldo (yt-dlp, sin tipos): todo como canciones.
+                    if (state.searchSongs.isEmpty() && state.searchVideos.isEmpty() &&
+                        state.searchLists.isEmpty() && state.searchResults.isNotEmpty()
+                    ) {
+                        item(span = { GridItemSpan(columns) }) {
+                            Text(
+                                text = stringResource(R.string.section_search_results),
+                                style = MaterialTheme.typography.titleLarge,
+                                color = MaterialTheme.colorScheme.onBackground
+                            )
+                        }
+                        items(state.searchResults, key = { "search_${it.id}" }) { item ->
+                            SquareSongCard(
+                                item = item,
+                                onClick = { onCardClick(item, state.searchResults) },
+                                onVideoClick = { onVideoClick(item, state.searchResults) },
+                                onDownloadClick = { onDownloadClick(item) }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Tarjeta cuadrada de canción (v1.10): portada cuadrada arriba,
+// título y artista abajo, estilo app de música.
+@Composable
+fun SquareSongCard(
+    item: MediaItem,
+    onClick: () -> Unit,
+    onVideoClick: () -> Unit = {},
+    onDownloadClick: () -> Unit = {},
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(12.dp),
+        color = Color.Transparent,
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp,
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("song_card_${item.id}")
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(1f)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(MaterialTheme.colorScheme.surfaceContainerLow)
+            ) {
+                AsyncImage(
+                    model = item.thumbnailUrl,
+                    contentDescription = item.title,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+            Column(
+                modifier = Modifier.padding(start = 2.dp, end = 2.dp, top = 8.dp, bottom = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    text = item.title,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = item.channel,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(top = 2.dp)
+                ) {
+                    IconButton(onClick = onVideoClick, modifier = Modifier.size(32.dp)) {
+                        Icon(
+                            imageVector = Icons.Rounded.Movie,
+                            contentDescription = "Ver video",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    IconButton(onClick = onDownloadClick, modifier = Modifier.size(32.dp)) {
+                        Icon(
+                            imageVector = Icons.Rounded.Download,
+                            contentDescription = stringResource(R.string.label_download_now),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
                         )
                     }
                 }
+            }
+        }
+    }
+}
+
+// Tarjeta de video en la cuadrícula (16:9, mitad de ancho).
+@Composable
+fun VideoSearchCard(
+    item: MediaItem,
+    onClick: () -> Unit,
+    onDownloadClick: () -> Unit = {},
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(12.dp),
+        color = Color.Transparent,
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp,
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("video_card_${item.id}")
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(16f / 9f)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(MaterialTheme.colorScheme.surfaceContainerLow)
+            ) {
+                AsyncImage(
+                    model = item.thumbnailUrl,
+                    contentDescription = item.title,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+            Column(
+                modifier = Modifier.padding(start = 2.dp, end = 2.dp, top = 8.dp, bottom = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    text = item.title,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = item.channel,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(top = 2.dp)
+                ) {
+                    IconButton(onClick = onDownloadClick, modifier = Modifier.size(32.dp)) {
+                        Icon(
+                            imageVector = Icons.Rounded.Download,
+                            contentDescription = stringResource(R.string.label_download_now),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Tarjeta horizontal para álbumes/artistas y similares (portada
+// cuadrada de 152dp, como en Inicio).
+@Composable
+fun ListSearchCard(
+    item: MediaItem,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(12.dp),
+        color = Color.Transparent,
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp,
+        modifier = modifier
+            .width(152.dp)
+            .testTag("list_card_${item.id}")
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(1f)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(MaterialTheme.colorScheme.surfaceContainerLow)
+            ) {
+                AsyncImage(
+                    model = item.thumbnailUrl,
+                    contentDescription = item.title,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+            Column(
+                modifier = Modifier.padding(start = 2.dp, end = 2.dp, top = 8.dp, bottom = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    text = item.title,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = item.channel,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
     }
@@ -334,87 +636,6 @@ fun ExpressiveSearchBar(
                     Icon(
                         imageVector = if (looksLikeLink) Icons.Rounded.Bolt else Icons.Rounded.Search,
                         contentDescription = stringResource(R.string.analyze_link_action)
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-fun MediaFlatCard(
-    item: MediaItem,
-    onClick: () -> Unit,
-    onVideoClick: () -> Unit = {},
-    onDownloadClick: () -> Unit = {},
-    modifier: Modifier = Modifier
-) {
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(12.dp),
-        color = Color.Transparent,
-        tonalElevation = 0.dp,
-        shadowElevation = 0.dp,
-        modifier = modifier
-            .fillMaxWidth()
-            .testTag("media_card_${item.id}")
-    ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(16f / 9f)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(MaterialTheme.colorScheme.surfaceContainerLow)
-            ) {
-                AsyncImage(
-                    model = item.thumbnailUrl,
-                    contentDescription = item.title,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
-            }
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 2.dp, end = 2.dp, bottom = 8.dp, top = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(3.dp)
-                ) {
-                    Text(
-                        text = item.title,
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = item.channel,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-
-                IconButton(onClick = onVideoClick, modifier = Modifier.size(40.dp)) {
-                    Icon(
-                        imageVector = Icons.Rounded.Movie,
-                        contentDescription = "Ver video",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-
-                IconButton(onClick = onDownloadClick, modifier = Modifier.size(40.dp)) {
-                    Icon(
-                        imageVector = Icons.Rounded.Download,
-                        contentDescription = stringResource(R.string.label_download_now),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }

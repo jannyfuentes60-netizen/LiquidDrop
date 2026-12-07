@@ -186,6 +186,15 @@ private fun LiquidDropMainApp(viewModel: MainViewModel) {
     val userPrefs by viewModel.userPreferences.collectAsStateWithLifecycle()
     val playerState by viewModel.playerState.collectAsStateWithLifecycle()
     val isPlayerExpanded by viewModel.isPlayerExpanded.collectAsStateWithLifecycle()
+    val lyricsState by viewModel.lyricsState.collectAsStateWithLifecycle()
+
+    // Letra de la rola que suena (v1.10): se pide cuando cambia el
+    // videoId de la rola actual; en locales (sin videoId) se limpia.
+    val currentVideoId = playerState.current?.videoId
+    LaunchedEffect(currentVideoId) {
+        if (currentVideoId.isNullOrBlank()) viewModel.clearLyrics()
+        else viewModel.loadLyrics(currentVideoId)
+    }
 
     // Modo de vidrio (v1.8): OFF si el usuario lo apagó en Ajustes,
     // FROST mientras una lista se desplaza (sin lente, solo esmerilado
@@ -348,6 +357,7 @@ private fun LiquidDropMainApp(viewModel: MainViewModel) {
                                     onCardClick = { item, list -> viewModel.playStream(item, isVideo = false, queueContext = list) },
                                     onVideoClick = { item, list -> viewModel.playStream(item, isVideo = true, queueContext = list) },
                                     onDownloadClick = viewModel::openFormatMenu,
+                                    onRefreshHome = viewModel::refreshHomeSections,
                                     onScrollingChanged = { isScrolling = it },
                                     bottomContentPadding = PaddingValues(
                                         bottom = if (isExpandedWidth) 24.dp else 104.dp
@@ -629,26 +639,6 @@ private fun LiquidDropMainApp(viewModel: MainViewModel) {
                 )
             }
 
-            val selectedMedia = discoverState.selectedMediaForMenu
-            AnimatedVisibility(
-                visible = selectedMedia != null,
-                enter = fadeIn() + slideInVertically { it / 4 },
-                exit = fadeOut() + slideOutVertically { it / 4 }
-            ) {
-                selectedMedia?.let { media ->
-                    BackHandler {
-                        viewModel.dismissFormatMenu()
-                    }
-                    ExpressiveFormatMenuOverlay(
-                        media = media,
-                        isLoadingMetadata = discoverState.isLoadingMenuMetadata,
-                        initialPreferences = userPrefs,
-                        onDismiss = viewModel::dismissFormatMenu,
-                        onDownloadConfirmed = { cfg -> triggerDownloadWithPermissionCheck(cfg) }
-                    )
-                }
-            }
-
             val selectedList = discoverState.selectedList
             AnimatedVisibility(
                 visible = selectedList != null,
@@ -695,8 +685,36 @@ private fun LiquidDropMainApp(viewModel: MainViewModel) {
                     onSeekRelative = viewModel::seekRelative,
                     onPlayTrack = viewModel::playQueueTrack,
                     onVolumeChange = viewModel::setVolume,
-                    onToggleLike = viewModel::toggleLike
+                    onToggleLike = viewModel::toggleLike,
+                    lyricsState = lyricsState
                 )
+            }
+
+            // El menú de descarga va AL FINAL (v1.10): en Compose los
+            // hijos de un Box se dibujan en orden, así que lo que va
+            // después queda ENCIMA. Antes el menú se declaraba ANTES de
+            // la pantalla de la playlist y la lista lo tapaba: al darle
+            // a Descargar dentro de una playlist el menú no salía y
+            // había que salirse de la lista. Ahora queda por encima de
+            // todo (playlist, inicio, búsqueda y reproductor).
+            val selectedMedia = discoverState.selectedMediaForMenu
+            AnimatedVisibility(
+                visible = selectedMedia != null,
+                enter = fadeIn() + slideInVertically { it / 4 },
+                exit = fadeOut() + slideOutVertically { it / 4 }
+            ) {
+                selectedMedia?.let { media ->
+                    BackHandler {
+                        viewModel.dismissFormatMenu()
+                    }
+                    ExpressiveFormatMenuOverlay(
+                        media = media,
+                        isLoadingMetadata = discoverState.isLoadingMenuMetadata,
+                        initialPreferences = userPrefs,
+                        onDismiss = viewModel::dismissFormatMenu,
+                        onDownloadConfirmed = { cfg -> triggerDownloadWithPermissionCheck(cfg) }
+                    )
+                }
             }
         }
         }

@@ -3,13 +3,29 @@ package com.example.player
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Context
+import android.content.Intent
 import android.os.Build
 import androidx.core.app.NotificationCompat
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import com.example.LiquidDropApp
+import com.example.MainActivity
+import com.example.R
 
+// Multimedia REAL (v1.10): la sesión de Media3 con su notificación
+// de medios. Antes el servicio solo tenía su notificación básica
+// ("PocoyiTUBE Music / Reproduciendo") y la sesión se creaba perezosa
+// al primer controlador, así que la rola NO aparecía en la pantalla de
+// bloqueo, la bandeja de notificaciones, el Bluetooth ni Android Auto.
+// Ahora la sesión se crea al arrancar el servicio y Media3 publica la
+// notificación MediaStyle con portada en alta resolución, título,
+// artista, duración, posición y controles (play/pausa, anterior,
+// siguiente), y el sistema la muestra en todos sus controles de medios.
+@OptIn(UnstableApi::class)
 class PlaybackService : MediaSessionService() {
 
     private var mediaSession: MediaSession? = null
@@ -23,18 +39,35 @@ class PlaybackService : MediaSessionService() {
         // ForegroundServiceDidNotStartInTimeException (eso pasó al dar
         // play a una local). Por eso el servicio se pone en primer plano
         // aquí mismo, con una notificación básica que Media3 reemplaza
-        // por la del medio en cuanto empieza a sonar.
+        // por la del medio en cuanto empieza a sonar (mismo id 1001).
         createChannel()
         startForeground(NOTIFICATION_ID, buildNotification())
+        // Notificación de medios de Media3 en el mismo canal y con el
+        // mismo id: al sonar la primera rola reemplaza a la básica.
+        setMediaNotificationProvider(
+            DefaultMediaNotificationProvider.Builder(this)
+                .setNotificationId(NOTIFICATION_ID)
+                .setChannelId(CHANNEL_ID)
+                .setChannelName(R.string.app_name)
+                .build()
+        )
+        // Sesión creada desde el arranque (no perezosa): los controles
+        // del sistema la ven en cuanto hay algo sonando. Tocar la
+        // notificación abre la app.
+        val player = (application as LiquidDropApp).container.playerManager.player
+        val sessionActivity = PendingIntent.getActivity(
+            this,
+            0,
+            Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_IMMUTABLE
+        )
+        mediaSession = MediaSession.Builder(this, player)
+            .setSessionActivity(sessionActivity)
+            .build()
     }
 
-    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? {
-        if (mediaSession == null) {
-            val player = (application as LiquidDropApp).container.playerManager.player
-            mediaSession = MediaSession.Builder(this, player).build()
-        }
-        return mediaSession
-    }
+    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? =
+        mediaSession
 
     override fun onDestroy() {
         mediaSession?.release()
