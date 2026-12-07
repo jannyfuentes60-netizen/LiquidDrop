@@ -20,12 +20,12 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Install Android 36 platform and build tools
+      - name: Install Android 36/37 platform and build tools
         run: |
           SDKMANAGER=$(ls "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager | head -n 1)
           echo "sdkmanager: $SDKMANAGER"
           yes | "$SDKMANAGER" --licenses
-          "$SDKMANAGER" "platforms;android-36" "build-tools;36.0.0"
+          "$SDKMANAGER" "platforms;android-36" "build-tools;36.0.0" "platforms;android-37" "build-tools;37.0.0"
 
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
