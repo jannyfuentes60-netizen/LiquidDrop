@@ -19,6 +19,14 @@ dependencyResolutionManagement {
   repositories {
     google()
     mavenCentral()
+    // JitPack (v1.9): InnerTubeX + QuackJS, la librería de streaming
+    // que usa BitChord. Solo esos dos grupos salen de JitPack.
+    maven("https://jitpack.io") {
+      content {
+        includeGroup("com.github.MetrolistGroup.innertubex")
+        includeGroup("com.github.MetrolistGroup.quackjs")
+      }
+    }
   }
 }
 

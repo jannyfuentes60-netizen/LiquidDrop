@@ -17,8 +17,8 @@ android {
     applicationId = "com.aistudio.liquiddrop.vrmxkp"
     minSdk = 24
     targetSdk = 36
-    versionCode = 13
-    versionName = "1.8.0"
+    versionCode = 14
+    versionName = "1.9.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     ndk {
@@ -139,6 +139,12 @@ dependencies {
   implementation(libs.coil.compose)
   implementation(libs.youtubedl.library)
   implementation(libs.youtubedl.ffmpeg)
+  // InnerTubeX v1.9 (GPL-3.0, repo ya público): resolver principal de
+  // streaming. ktor-client-okhttp es el motor del HttpClient que le
+  // pasamos; el resto (ktor-core, serialization, quackjs) viene
+  // transitivo desde la librería.
+  implementation(libs.innertubex)
+  implementation(libs.ktor.client.okhttp)
   implementation(libs.kotlinx.serialization.json)
   // implementation(libs.converter.moshi)
   // implementation(libs.firebase.ai)

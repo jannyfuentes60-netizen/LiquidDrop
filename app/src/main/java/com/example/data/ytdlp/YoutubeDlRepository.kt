@@ -17,15 +17,28 @@ import com.example.model.defaultAudioQualities
 import com.example.model.defaultVideoQualities
 import com.example.model.formatBytes
 import com.example.util.AppLog
+import com.metrolist.innertubex.InnerTube
+import com.metrolist.innertubex.cipher.PlayerConfigRepository
+import com.metrolist.innertubex.cipher.RemotePlayerConfigStore
+import com.metrolist.innertubex.cipher.YouTubeCipherService
+import com.metrolist.innertubex.extraction.AudioQuality
+import com.metrolist.innertubex.extraction.ContentHints
+import com.metrolist.innertubex.extraction.InnerTubeExtractor
+import com.metrolist.innertubex.extraction.StreamResolveException
+import com.metrolist.innertubex.extraction.YtConfigParserImpl
 import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLRequest
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.okhttp.OkHttp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -772,6 +785,126 @@ class YoutubeDlRepository(private val context: Context) {
         xClientVersion = "1.65.10"
     )
 
+    // InnerTubeX v0.13.2 (v1.9, GPL-3.0 — el repo ya es público): el
+    // extractor que usa BitChord. Hace en proceso lo que el resolve a
+    // mano no puede: elegir el cliente que sí da URL directa, descifrar
+    // el player (QuackJS, sin motor JS en la app) y sacar los PO tokens.
+    // Singleton perezoso: el extractor guarda la config del player
+    // (TTL 3 h) y los programas compilados, así que crearlo por resolve
+    // sería pagar la descarga del player en cada rola. Si la creación
+    // falla (sin red al primer uso), el stack queda en null y el
+    // resolve cae a la rotación de siempre sin romper nada.
+    private data class InnerTubeXStack(val extractor: InnerTubeExtractor)
+
+    private val innerTubeXStack: InnerTubeXStack? by lazy {
+        runCatching {
+            val httpClient = HttpClient(OkHttp)
+            val innerTube = InnerTube(httpClient = httpClient)
+            val configStore = RemotePlayerConfigStore(
+                httpClient = innerTube.httpClient,
+                repository = PlayerConfigRepository.disabled(),
+            )
+            val cipher = YouTubeCipherService(innerTube.httpClient, configStore)
+            val extractor = InnerTubeExtractor(
+                configParser = YtConfigParserImpl(
+                    innerTube.httpClient, innerTube, configStore, cipherService = cipher
+                ),
+                cipherService = cipher,
+                innerTube = innerTube,
+            )
+            InnerTubeXStack(extractor)
+        }.onFailure {
+            AppLog.logAction(context, "innertubeX: no se pudo crear (${it.message})")
+        }.getOrNull()
+    }
+
+    // Precalienta InnerTubeX al abrir la app (mientras él navega el
+    // inicio): la primera extracción descarga la config del player y
+    // compila el descifrador; si eso pasara al primer tap, la rola
+    // tardaría segundos de más. Best-effort con timeout de 20 s: si
+    // falla o no termina, el primer resolve lo hace igual en caliente.
+    suspend fun prewarmInnerTubeX() {
+        val stack = innerTubeXStack ?: return
+        val ok = runCatching {
+            withTimeout(20_000L) { stack.extractor.prewarm() }
+            true
+        }.getOrDefault(false)
+        AppLog.logAction(context, "innertubeX: prewarm ${if (ok) "listo" else "no listo"}")
+    }
+
+    // Intento 1 (v1.9): InnerTubeX. Solo audio: para video el extractor
+    // devuelve video y audio por separado y el reproductor toca una
+    // sola URL (el video quedaría sin sonido); el video sigue por la
+    // rotación VISIONOS → ANDROID_VR, que devuelve progresivo con
+    // audio. SABR (sabrBootstrap != null) tampoco es URL directa:
+    // ExoPlayer no lo reproduce con el DataSource normal, así que cae
+    // a la escalera. Los fallos permanentes (borrada, edad, explícito
+    // no soportado) son NotPlayable; red, timeout o sin stream son
+    // NoUrl y cae al siguiente intento.
+    private suspend fun resolveViaInnerTubeX(videoId: String): PlayerOutcome {
+        val stack = innerTubeXStack
+            ?: return PlayerOutcome.NoUrl.also {
+                AppLog.logAction(context, "innertubeX: sin stack, cae a la rotación")
+            }
+        val started = System.currentTimeMillis()
+        val stream = try {
+            withTimeout(20_000L) {
+                stack.extractor.extract(
+                    videoId = videoId,
+                    hints = ContentHints(wantVideo = false).withStreamCapabilities(
+                        allowHls = true,
+                        allowSabr = false,
+                        allowBoundedRange = true,
+                        allowProgressive = false,
+                        allowWebmVideo = true,
+                    ),
+                    audioQuality = AudioQuality.HIGH,
+                )
+            }
+        } catch (e: TimeoutCancellationException) {
+            AppLog.logAction(context, "innertubeX: timeout 20 s")
+            return PlayerOutcome.NoUrl
+        } catch (e: StreamResolveException) {
+            val reason = when (e.reason) {
+                StreamResolveException.Reason.UNAVAILABLE -> "video no disponible"
+                StreamResolveException.Reason.AGE_RESTRICTED ->
+                    "contenido con restricción de edad"
+                StreamResolveException.Reason.EXPLICIT_UNSUPPORTED ->
+                    "contenido explícito no soportado"
+                else -> null
+            }
+            if (reason != null) {
+                AppLog.logAction(context, "innertubeX: no reproducible ($reason)")
+                return PlayerOutcome.NotPlayable(reason)
+            }
+            AppLog.logAction(context, "innertubeX FALLO: ${e.reason}")
+            return PlayerOutcome.NoUrl
+        } catch (e: Exception) {
+            AppLog.logAction(context, "innertubeX FALLO: ${e.message}")
+            return PlayerOutcome.NoUrl
+        }
+        val elapsed = System.currentTimeMillis() - started
+        if (stream == null) {
+            AppLog.logAction(context, "innertubeX: sin stream (${elapsed}ms)")
+            return PlayerOutcome.NoUrl
+        }
+        if (stream.sabrBootstrap != null) {
+            AppLog.logAction(context, "innertubeX: solo SABR, sin URL directa (${elapsed}ms)")
+            return PlayerOutcome.NoUrl
+        }
+        val url = stream.audioUrl
+        if (url.isBlank()) {
+            AppLog.logAction(context, "innertubeX: sin URL de audio (${elapsed}ms)")
+            return PlayerOutcome.NoUrl
+        }
+        AppLog.logAction(
+            context,
+            "innertubeX stream: itag ${stream.itag} en ${elapsed}ms " +
+                "(cliente ${stream.clientName})"
+        )
+        return PlayerOutcome.Url(url)
+    }
+
     // Resolve RÁPIDO con la API interna de YouTube (youtubei player):
     // un solo POST HTTP en Kotlin por cliente, sin Python ni yt-dlp.
     // Verificado: VISIONOS ~0.7 s con 5 audios con URL directa (251,
@@ -1020,16 +1153,16 @@ class YoutubeDlRepository(private val context: Context) {
         return winner.await()
     }
 
-    // El resolve de verdad: escalera de 4 intentos (BitChord
-    // INNERTUBEX_ATTEMPTS = 3, aquí 2 InnerTube + 2 yt-dlp), cada URL con
-    // su probe antes de aceptarla. Verificado 2026-12-06 contra youtubei:
-    // de los perfiles crudos VISIONOS y ANDROID_VR devuelven URL directa
-    // de audio (TVHTML5 y WEB dan UNPLAYABLE sin PoToken; IOS y ANDROID
-    // dan OK pero solo SABR, sin URL), así que los intentos 3 y 4 son
-    // yt-dlp con sus clientes android y web. Solo si un cliente dice
-    // "no reproducible" PERMANENTE (age gate, borrada, región) se falla
-    // DE INMEDIATO sin quemar yt-dlp; un fallo de cliente (LOGIN_REQUIRED,
-    // UNPLAYABLE "recargar la página") cae al siguiente intento.
+    // El resolve de verdad: escalera de 5 intentos (1 InnerTubeX + 2
+    // InnerTube + 2 yt-dlp), cada URL con su probe antes de aceptarla.
+    // Verificado 2026-12-06 contra youtubei: de los perfiles crudos
+    // VISIONOS y ANDROID_VR devuelven URL directa de audio (TVHTML5 y
+    // WEB dan UNPLAYABLE sin PoToken; IOS y ANDROID dan OK pero solo
+    // SABR, sin URL), así que los intentos 4 y 5 son yt-dlp con sus
+    // clientes android y web. Solo si un intento dice "no reproducible"
+    // PERMANENTE (age gate, borrada, región) se falla DE INMEDIATO sin
+    // quemar yt-dlp; un fallo de cliente (LOGIN_REQUIRED, UNPLAYABLE
+    // "recargar la página") cae al siguiente intento.
     private suspend fun doResolveStreamUrl(media: MediaItem, isVideo: Boolean): Result<String> =
         withContext(Dispatchers.IO) {
             runCatching {
@@ -1043,7 +1176,43 @@ class YoutubeDlRepository(private val context: Context) {
                 val videoId = media.id.takeIf { it.matches(Regex("[\\w-]{11}")) }
                     ?: extractVideoId(media.webpageUrl)
 
-                // 1) y 2) InnerTube por HTTP plano (VISIONOS → ANDROID_VR):
+                // 1) InnerTubeX (v1.9, solo audio): el extractor de
+                // BitChord — cliente, cifrado y PO tokens en proceso,
+                // sin Python. Si da URL directa pasa por el probe igual
+                // que las demás; si falla o no da URL, cae a la
+                // rotación de siempre. El video no pasa por aquí (el
+                // extractor separa video y audio y el reproductor toca
+                // una sola URL: el video quedaría sin sonido).
+                if (!isVideo && videoId != null) {
+                    val xOutcome = runCatching {
+                        resolveViaInnerTubeX(videoId)
+                    }.getOrNull()
+                    when (xOutcome) {
+                        is PlayerOutcome.Url -> {
+                            if (probeStreamUrl(xOutcome.url, isVideo)) {
+                                synchronized(streamCache) {
+                                    streamCache[cacheKey] = CachedStream(xOutcome.url, now)
+                                }
+                                return@runCatching xOutcome.url
+                            }
+                            AppLog.logAction(
+                                context,
+                                "innertubeX URL no pasó el probe, cae a la rotación"
+                            )
+                        }
+                        is PlayerOutcome.NotPlayable -> {
+                            error("No reproducible: ${xOutcome.reason}")
+                        }
+                        else -> {
+                            AppLog.logAction(
+                                context,
+                                "innertubeX: sin URL, cae a la rotación"
+                            )
+                        }
+                    }
+                }
+
+                // 2) y 3) InnerTube por HTTP plano (VISIONOS → ANDROID_VR):
                 // rápido y sin motor. La URL pasa por el probe (headers
                 // del cliente que la creó): si googlevideo no sirve los
                 // bytes, se cae al siguiente intento en vez de dejar la
@@ -1081,7 +1250,7 @@ class YoutubeDlRepository(private val context: Context) {
                     }
                 }
 
-                // 3) y 4) Plan B: yt-dlp -g con dos perfiles de cliente
+                // 4) y 5) Plan B: yt-dlp -g con dos perfiles de cliente
                 // (android, luego web). Cada URL pasa por el probe con
                 // LOS headers de su cliente: si googlevideo no sirve los
                 // bytes con esos headers, el intento cuenta como fallido
@@ -1110,7 +1279,7 @@ class YoutubeDlRepository(private val context: Context) {
                     AppLog.logAction(
                         context,
                         "yt-dlp stream: ${media.title} (${if (isVideo) "video" else "audio"}) " +
-                            "perfil $playerClient (intento ${attempt + 3}/4)"
+                            "perfil $playerClient (intento ${attempt + 4}/5)"
                     )
                     val outcome = runCatching {
                         val response = YoutubeDL.getInstance().execute(request)

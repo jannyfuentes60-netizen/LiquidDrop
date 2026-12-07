@@ -1,3 +1,7 @@
+## Licencia
+
+Esta app es software libre bajo la **GNU General Public License v3.0** (ver `LICENSE`). El streaming usa [InnerTubeX](https://github.com/MetrolistGroup/innertubex) (GPL-3.0); las descargas usan yt-dlp.
+
 <div align="center">
 <img width="1200" height="475" alt="GHBanner" src="https://ai.google.dev/static/site-assets/images/share-ais-513315318.png" />
 </div>

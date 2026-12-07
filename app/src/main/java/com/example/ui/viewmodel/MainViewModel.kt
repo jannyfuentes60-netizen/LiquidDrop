@@ -535,6 +535,11 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
         viewModelScope.launch {
             AppLog.logAction(container.application, "motor yt-dlp: calentando en segundo plano (al abrir)")
             runCatching { LiquidDropApp.awaitEngineReady() }
+            // InnerTubeX también se precalienta al abrir: la primera
+            // extracción descarga la config del player y compila el
+            // descifrador; si eso pasara al primer tap, la rola
+            // tardaría segundos de más. Best-effort, no bloquea nada.
+            runCatching { container.youtubeDlRepository.prewarmInnerTubeX() }
         }
     }
 
