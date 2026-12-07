@@ -30,6 +30,8 @@ import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLRequest
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.okhttp.OkHttp
+import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
+import io.ktor.serialization.kotlinx.json.json
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
@@ -798,7 +800,15 @@ class YoutubeDlRepository(private val context: Context) {
 
     private val innerTubeXStack: InnerTubeXStack? by lazy {
         runCatching {
-            val httpClient = HttpClient(OkHttp)
+            // InnerTubeX manda el body del player como JSON (PlayerBody):
+            // sin ContentNegotiation Ktor no puede serializarlo y el
+            // extract falla con NETWORK antes de tocar YouTube. Es el
+            // mismo setup que usan los tests de la librería.
+            val httpClient = HttpClient(OkHttp) {
+                install(ContentNegotiation) {
+                    json(Json { ignoreUnknownKeys = true })
+                }
+            }
             val innerTube = InnerTube(httpClient = httpClient)
             val configStore = RemotePlayerConfigStore(
                 httpClient = innerTube.httpClient,

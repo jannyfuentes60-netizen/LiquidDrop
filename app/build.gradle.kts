@@ -20,8 +20,8 @@ android {
     applicationId = "com.aistudio.liquiddrop.vrmxkp"
     minSdk = 24
     targetSdk = 36
-    versionCode = 14
-    versionName = "1.9.0"
+    versionCode = 15
+    versionName = "1.9.4"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     ndk {
@@ -148,6 +148,8 @@ dependencies {
   // transitivo desde la librería.
   implementation(libs.innertubex)
   implementation(libs.ktor.client.okhttp)
+  implementation(libs.ktor.client.content.negotiation)
+  implementation(libs.ktor.serialization.kotlinx.json)
   implementation(libs.kotlinx.serialization.json)
   // implementation(libs.converter.moshi)
   // implementation(libs.firebase.ai)
