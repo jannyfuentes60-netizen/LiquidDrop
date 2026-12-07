@@ -2346,7 +2346,10 @@ private fun SweptLyricLine(
                         }
                         flushGroup(range.last + 1)
                     }
-                    clipPath(path) { drawContent() }
+                    // clipPath cambia el receptor a DrawScope (sin
+                    // drawContent): el receptor explícito es el del
+                    // drawWithContent de fuera (ContentDrawScope).
+                    clipPath(path) { this@drawWithContent.drawContent() }
                 },
             onTextLayout = { brightLayout = it }
         )
