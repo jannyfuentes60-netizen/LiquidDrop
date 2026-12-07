@@ -96,6 +96,7 @@ import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
@@ -131,6 +132,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 @Composable
 fun MiniPlayerBar(
@@ -139,6 +141,10 @@ fun MiniPlayerBar(
     onNext: () -> Unit,
     onPrevious: () -> Unit,
     onClick: () -> Unit,
+    // v1.10.2 (punto 6): cada toque en los controles reinicia el
+    // temporizador de 7 s de los paneles; en la pastilla no hace nada
+    // (valor por defecto) porque el timer vive en FullPlayerScreen.
+    onControlsInteracted: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val current = state.current ?: return
