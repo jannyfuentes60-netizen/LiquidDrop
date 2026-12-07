@@ -1051,16 +1051,52 @@ class YoutubeDlRepository(private val context: Context) {
                     results.getOrNull(3) === picked -> "YouTube Music"
                     else -> "InnerTubeX"
                 }
+                // (v1.10.4): normalizar intervalos antes de entregar.
+                val normalized = normalizeLyricLines(picked)
                 AppLog.logAction(
                     context,
-                    "letras $source: $videoId -> ${picked.size} líneas " +
-                        "(wordSync=${picked.any { it.words.isNotEmpty() }})"
+                    "letras $source: $videoId -> ${normalized.size} líneas " +
+                        "(wordSync=${normalized.any { it.words.isNotEmpty() }})"
                 )
-                LyricsResult(picked, source)
+                LyricsResult(normalized, source)
             }.onFailure {
                 AppLog.logAction(context, "letras FALLO ($videoId): ${it.message}")
             }
         }
+
+    // Normalización de intervalos (v1.10.4, como BitChord LyricLine.kt
+    // y LyricFocus.kt): ordena por startMs; si dos líneas comparten el
+    // mismo startMs se queda una sola (la que trae tiempos por palabra,
+    // si no la más larga); recorta cada endMs al startMs de la siguiente
+    // línea para que NUNCA se solapen; si falta endMs usa el startMs de
+    // la siguiente línea como fin (última línea: fin de su última palabra
+    // + 2 s). La activa es la única cuyo intervalo [startMs, endMs)
+    // contiene la posición; en los huecos, ninguna. La distancia a la
+    // siguiente línea NO es evidencia de fin (BitChord es explícito),
+    // así que un endMs del proveedor más corto que el siguiente inicio
+    // se respeta tal cual.
+    private fun normalizeLyricLines(lines: List<LyricLine>): List<LyricLine> {
+        val sorted = lines.filter { it.text.isNotBlank() }.sortedBy { it.startMs }
+        val deduped = sorted.groupBy { it.startMs }.values.map { group ->
+            group.maxWithOrNull(
+                compareBy<LyricLine> { it.words.isNotEmpty() }.thenBy { it.text.length }
+            ) ?: group.first()
+        }.sortedBy { it.startMs }
+        return deduped.mapIndexed { index, line ->
+            val nextStart = deduped.getOrNull(index + 1)?.startMs
+            val end = when {
+                line.endMs != null && line.endMs > line.startMs &&
+                    (nextStart == null || line.endMs <= nextStart) -> line.endMs
+                nextStart != null && nextStart > line.startMs -> nextStart
+                else -> {
+                    val lastWordEnd = line.words.maxOfOrNull { it.endMs }
+                    if (lastWordEnd != null && lastWordEnd > line.startMs) lastWordEnd + 2000L
+                    else null
+                }
+            }
+            line.copy(endMs = end)
+        }
+    }
 
     // Transcript de InnerTubeX (respaldo de la v1.10): líneas con tiempo.
     private suspend fun fetchLyricsTranscript(videoId: String): List<LyricLine>? {

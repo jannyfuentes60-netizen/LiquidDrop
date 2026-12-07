@@ -2,6 +2,8 @@ package com.example.ui.screens
 
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -21,11 +23,11 @@ import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Movie
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -106,12 +108,13 @@ fun DiscoverScreen(
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                // Encabezado: solo el icono y el nombre, sin nada más.
+                // Encabezado (v1.10.4, como BitChord): en Inicio solo
+                // queda el wordmark/logo, en displayLarge (34sp).
                 item(span = { GridItemSpan(columns) }) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 4.dp, vertical = 6.dp),
+                            .padding(vertical = 10.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -122,7 +125,7 @@ fun DiscoverScreen(
                         )
                         Text(
                             text = stringResource(R.string.app_name),
-                            style = MaterialTheme.typography.headlineLarge,
+                            style = MaterialTheme.typography.displayLarge,
                             color = MaterialTheme.colorScheme.onBackground
                         )
                     }
@@ -181,13 +184,23 @@ private fun VideoHomeSection(
     onVideoClick: (MediaItem, List<MediaItem>) -> Unit,
     onDownloadClick: (MediaItem) -> Unit
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+    // Estantería de BitChord (v1.10.4): encabezado titleMedium con
+    // padding vertical 10dp, LazyRow spacedBy 14dp con snap por celda,
+    // sección con padding bottom 26dp (14dp aquí + 12dp del grid).
+    // Sin divisor entre secciones.
+    val rowState = rememberLazyListState()
+    Column(modifier = Modifier.padding(bottom = 14.dp)) {
         Text(
             text = "Videos",
             style = MaterialTheme.typography.titleMedium,
-            color = MaterialTheme.colorScheme.onBackground
+            color = MaterialTheme.colorScheme.onBackground,
+            modifier = Modifier.padding(vertical = 10.dp)
         )
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+        LazyRow(
+            state = rowState,
+            flingBehavior = rememberSnapFlingBehavior(rowState),
+            horizontalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
             items(section.items, key = { "video_${section.title}_${it.id}" }) { item ->
                 VideoCard(
                     item = item,
@@ -196,11 +209,6 @@ private fun VideoHomeSection(
                 )
             }
         }
-        HorizontalDivider(
-            modifier = Modifier.padding(top = 4.dp),
-            thickness = 1.dp,
-            color = MaterialTheme.colorScheme.outlineVariant
-        )
     }
 }
 
@@ -213,6 +221,8 @@ private fun VideoCard(
 ) {
     // Tarjeta de video 16:9, como en la búsqueda: se reproduce como
     // video en el reproductor, no como canción de streaming.
+    // (v1.10.4, estantería de BitChord): ancho 248dp, aspecto 16:9,
+    // radio 12dp, título titleMedium 1 línea.
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(12.dp),
@@ -228,7 +238,7 @@ private fun VideoCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .aspectRatio(16f / 9f)
-                    .clip(RoundedCornerShape(8.dp))
+                    .clip(RoundedCornerShape(12.dp))
                     .background(MaterialTheme.colorScheme.surfaceContainerLow)
             ) {
                 AsyncImage(
@@ -239,14 +249,14 @@ private fun VideoCard(
                 )
             }
             Column(
-                modifier = Modifier.padding(start = 2.dp, end = 2.dp, top = 8.dp, bottom = 4.dp),
+                modifier = Modifier.padding(start = 2.dp, end = 2.dp, top = 10.dp, bottom = 4.dp),
                 verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 Text(
                     text = item.title,
                     style = MaterialTheme.typography.titleMedium,
                     color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 2,
+                    maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
@@ -285,13 +295,23 @@ private fun MusicHomeSection(
     onVideoClick: (MediaItem, List<MediaItem>) -> Unit,
     onDownloadClick: (MediaItem) -> Unit
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+    // Estantería de BitChord (v1.10.4): encabezado titleMedium con
+    // padding vertical 10dp, LazyRow spacedBy 14dp con snap por celda,
+    // sección con padding bottom 26dp (14dp aquí + 12dp del grid).
+    // Sin divisor entre secciones.
+    val rowState = rememberLazyListState()
+    Column(modifier = Modifier.padding(bottom = 14.dp)) {
         Text(
             text = section.title,
             style = MaterialTheme.typography.titleMedium,
-            color = MaterialTheme.colorScheme.onBackground
+            color = MaterialTheme.colorScheme.onBackground,
+            modifier = Modifier.padding(vertical = 10.dp)
         )
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+        LazyRow(
+            state = rowState,
+            flingBehavior = rememberSnapFlingBehavior(rowState),
+            horizontalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
             items(section.items, key = { "home_${section.title}_${it.id}" }) { item ->
                 MusicCard(
                     item = item,
@@ -301,12 +321,6 @@ private fun MusicHomeSection(
                 )
             }
         }
-        // Divisor sutil entre secciones: jerarquía clara sin cargar.
-        HorizontalDivider(
-            modifier = Modifier.padding(top = 4.dp),
-            thickness = 1.dp,
-            color = MaterialTheme.colorScheme.outlineVariant
-        )
     }
 }
 
@@ -318,7 +332,11 @@ private fun MusicCard(
     onDownloadClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    // Tarjeta limpia tipo Apple Music: sin fondo, la imagen manda.
+    // Tarjeta de estantería (v1.10.4, como BitChord): ancho 150dp,
+    // portada cuadrada radio 12dp + borde 1dp blanco 15%, gap
+    // portada→texto 10dp, título titleMedium 1 línea, subtítulo
+    // bodyMedium 1 línea. Los botones de video/descarga se conservan
+    // (funciones que el usuario ya usa).
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(12.dp),
@@ -326,7 +344,7 @@ private fun MusicCard(
         tonalElevation = 0.dp,
         shadowElevation = 0.dp,
         modifier = modifier
-            .width(152.dp)
+            .width(150.dp)
             .testTag("music_card_${item.id}")
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
@@ -334,7 +352,12 @@ private fun MusicCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .aspectRatio(1f)
-                    .clip(RoundedCornerShape(8.dp))
+                    .clip(RoundedCornerShape(12.dp))
+                    .border(
+                        1.dp,
+                        Color.White.copy(alpha = 0.15f),
+                        RoundedCornerShape(12.dp)
+                    )
                     .background(MaterialTheme.colorScheme.surfaceContainerLow)
             ) {
                 AsyncImage(
@@ -346,14 +369,14 @@ private fun MusicCard(
             }
 
             Column(
-                modifier = Modifier.padding(start = 2.dp, end = 2.dp, top = 8.dp, bottom = 4.dp),
+                modifier = Modifier.padding(start = 2.dp, end = 2.dp, top = 10.dp, bottom = 4.dp),
                 verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 Text(
                     text = item.title,
                     style = MaterialTheme.typography.titleMedium,
                     color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 2,
+                    maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(

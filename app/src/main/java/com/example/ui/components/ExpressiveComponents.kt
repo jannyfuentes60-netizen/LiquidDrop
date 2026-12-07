@@ -224,12 +224,17 @@ fun ExpressiveSelectableChip(
 // BitChord): mín 52dp de alto, icono de 22dp, gap de 14dp, título de
 // 16sp Regular. El padding horizontal de 16dp lo pone el grupo que
 // la contiene (no se duplica aquí).
+// (v1.10.4, punto 3): la sub-fila de toggle de BitChord NO lleva
+// icono ni divisor y es TODA clicable — el icono es opcional y la
+// fila entera alterna el switch (el switch sigue con su propio clic;
+// el clic interno consume antes que el de la fila, así que no hay
+// doble alternancia). En el menú de descarga se sigue pasando icono.
 @Composable
 fun ExpressiveSwitchRow(
     title: String,
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
-    icon: ImageVector,
+    icon: ImageVector? = null,
     testTag: String,
     modifier: Modifier = Modifier
 ) {
@@ -237,6 +242,12 @@ fun ExpressiveSwitchRow(
         modifier = modifier
             .fillMaxWidth()
             .heightIn(min = 52.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = { onCheckedChange(!checked) }
+            )
             .padding(vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
@@ -246,12 +257,14 @@ fun ExpressiveSwitchRow(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(22.dp)
-            )
+            if (icon != null) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
             Text(
                 text = title,
                 style = MaterialTheme.typography.bodyLarge,
