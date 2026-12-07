@@ -1,6 +1,9 @@
 package com.example.ui.components
 
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -18,9 +21,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
@@ -33,7 +36,6 @@ import androidx.compose.material.icons.rounded.Replay10
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
-import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -227,6 +229,21 @@ fun FullPlayerScreen(
     val current = state.current ?: return
     var sliderValue by remember(current) { mutableStateOf<Float?>(null) }
 
+    // La portada se encoge al pausar (0.88) y al arrastrar el scrubber
+    // (0.94), como BitChord: ease-out cúbico en 500ms, sin rebote.
+    val artScale by animateFloatAsState(
+        targetValue = when {
+            !state.isPlaying -> 0.88f
+            sliderValue != null -> 0.94f
+            else -> 1f
+        },
+        animationSpec = tween(
+            durationMillis = 500,
+            easing = CubicBezierEasing(0.215f, 0.61f, 0.355f, 1f)
+        ),
+        label = "artScale"
+    )
+
     // Cerrar deslizando para abajo (como Apple Music / YouTube Music):
     // el arrastre hacia abajo estando arriba del todo baja el reproductor
     // con el dedo; al soltar, si pasó el umbral (o va con velocidad) se
@@ -291,10 +308,12 @@ fun FullPlayerScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .widthIn(max = 560.dp)
+                .align(Alignment.TopCenter)
                 .nestedScroll(nestedScrollConnection)
                 .verticalScroll(scrollState)
                 .statusBarsPadding()
-                .padding(horizontal = 24.dp, vertical = 12.dp),
+                .padding(horizontal = 30.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             // Tirador de arrastre (la barrita de arriba, como Apple Music).
@@ -339,7 +358,11 @@ fun FullPlayerScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .aspectRatio(16f / 9f)
-                        .clip(RoundedCornerShape(12.dp))
+                        .graphicsLayer {
+                            scaleX = artScale
+                            scaleY = artScale
+                        }
+                        .clip(RoundedCornerShape(8.dp))
                         .background(MaterialTheme.colorScheme.surfaceContainerLow)
                 )
             } else {
@@ -347,7 +370,11 @@ fun FullPlayerScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .aspectRatio(1f)
-                        .clip(RoundedCornerShape(12.dp))
+                        .graphicsLayer {
+                            scaleX = artScale
+                            scaleY = artScale
+                        }
+                        .clip(RoundedCornerShape(8.dp))
                         .background(MaterialTheme.colorScheme.surfaceContainerLow),
                     contentAlignment = Alignment.Center
                 ) {
@@ -360,17 +387,26 @@ fun FullPlayerScreen(
                 }
             }
 
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            // Título y artista como BitChord: titleLarge a 20sp, el artista
+            // en W500 al 55% (aquí en color de tema, porque el fondo es
+            // esmerilado claro u oscuro según el tema, no artwork oscuro).
+            Column(
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+                modifier = Modifier.padding(top = 4.dp)
+            ) {
                 Text(
                     text = current.title,
-                    style = MaterialTheme.typography.titleLarge,
+                    style = MaterialTheme.typography.titleLarge.copy(fontSize = 20.sp),
                     color = MaterialTheme.colorScheme.onBackground,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
                     text = current.channel,
-                    style = MaterialTheme.typography.bodyMedium,
+                    style = MaterialTheme.typography.titleLarge.copy(
+                        fontWeight = FontWeight.W500,
+                        fontSize = 20.sp
+                    ),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
@@ -395,62 +431,104 @@ fun FullPlayerScreen(
                 ) {
                     Text(
                         text = formatDuration((sliderValue ?: state.positionMs.toFloat()).toLong() / 1000),
-                        style = MaterialTheme.typography.labelSmall,
+                        style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    // A la derecha va lo que FALTA ("-mm:ss"), como BitChord.
+                    val playedMs = (sliderValue ?: state.positionMs.toFloat()).toLong()
                     Text(
-                        text = formatDuration(state.durationMs / 1000),
-                        style = MaterialTheme.typography.labelSmall,
+                        text = "-" + formatDuration(
+                            ((state.durationMs - playedMs).coerceAtLeast(0L)) / 1000
+                        ),
+                        style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
 
+            // Transporte como BitChord: SpaceAround, play sin círculo de
+            // color (glifo blanco de 74dp en hueco de 92dp) y saltos de
+            // 53dp aplastados 0.85 en vertical. El acento aqua queda solo
+            // en el progreso y las descargas, no en el play.
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceEvenly,
+                horizontalArrangement = Arrangement.SpaceAround,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                IconButton(
-                    onClick = onPrevious,
-                    enabled = state.currentIndex > 0,
-                    modifier = Modifier.size(56.dp)
+                val prevEnabled = state.currentIndex > 0
+                Box(
+                    modifier = Modifier
+                        .size(53.dp)
+                        .clickable(
+                            enabled = prevEnabled,
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = onPrevious
+                        ),
+                    contentAlignment = Alignment.Center
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.SkipPrevious,
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.size(36.dp)
+                        tint = MaterialTheme.colorScheme.onSurface.copy(
+                            alpha = if (prevEnabled) 1f else 0.4f
+                        ),
+                        modifier = Modifier
+                            .size(53.dp)
+                            .graphicsLayer { scaleY = 0.85f }
                     )
                 }
                 if (state.isLoadingStream) {
-                    androidx.compose.material3.CircularProgressIndicator(
-                        modifier = Modifier.size(48.dp),
-                        strokeWidth = 3.dp
-                    )
+                    // Mismo hueco que el play para que nada se mueva al cargar.
+                    Box(
+                        modifier = Modifier.size(92.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        androidx.compose.material3.CircularProgressIndicator(
+                            modifier = Modifier.size(38.dp),
+                            strokeWidth = 3.dp
+                        )
+                    }
                 } else {
-                    FilledIconButton(
-                        onClick = onTogglePlay,
-                        modifier = Modifier.size(72.dp),
-                        shape = CircleShape
+                    Box(
+                        modifier = Modifier
+                            .size(92.dp)
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                onClick = onTogglePlay
+                            ),
+                        contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             imageVector = if (state.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                             contentDescription = stringResource(R.string.label_play),
-                            modifier = Modifier.size(36.dp)
+                            tint = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.size(74.dp)
                         )
                     }
                 }
-                IconButton(
-                    onClick = onNext,
-                    enabled = state.currentIndex >= 0 && state.currentIndex < state.queue.size - 1,
-                    modifier = Modifier.size(56.dp)
+                val nextEnabled = state.currentIndex >= 0 && state.currentIndex < state.queue.size - 1
+                Box(
+                    modifier = Modifier
+                        .size(53.dp)
+                        .clickable(
+                            enabled = nextEnabled,
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = onNext
+                        ),
+                    contentAlignment = Alignment.Center
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.SkipNext,
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.size(36.dp)
+                        tint = MaterialTheme.colorScheme.onSurface.copy(
+                            alpha = if (nextEnabled) 1f else 0.4f
+                        ),
+                        modifier = Modifier
+                            .size(53.dp)
+                            .graphicsLayer { scaleY = 0.85f }
                     )
                 }
             }

@@ -27,7 +27,9 @@ import com.example.ui.backdrop.effects.colorControls
 import com.example.ui.backdrop.effects.lens
 import com.example.ui.backdrop.highlight.Highlight
 import com.example.ui.backdrop.highlight.HighlightElement
+import com.example.ui.backdrop.highlight.HighlightStyle
 import com.example.ui.backdrop.internal.ShapeProvider
+import com.example.ui.backdrop.shadow.InnerShadow
 import com.example.ui.backdrop.shadow.Shadow
 
 // Vidrio líquido estilo BitChord / Apple Music, implementación propia
@@ -252,8 +254,13 @@ fun Modifier.liquidGlassRim(shape: CornerBasedShape): Modifier {
  * que viaja: mientras [material] sube de 0 a 1 la pastilla se vuelve
  * vidrio (lente + highlight + sombra) y su relleno plano se apaga; al
  * aterrizar vuelve a ser el relleno plano. [glassPresence] es cuánto
- * del vidrio queda visible. Valores de BitChord: lente 12dp/14dp,
- * sombra radio 12dp, desplazamiento (0, 2dp), negro 30%.
+ * del vidrio queda visible. v1.7: lente al nivel del vidrio general de
+ * BitChord (24dp de alto / 28dp de desplazamiento — el LENS_MAX_DP es
+ * 48dp, el doble de los 12dp/14dp de la v1.6), blur propio de 6dp solo
+ * en la pastilla (la barra completa NO sube su blur: el A07 no lo
+ * aguantaría), highlight superior más ancho y brillante + sombra
+ * interior para el efecto 3D, y sombra de contacto más profunda.
+ * La pastilla es pequeña, así que todo esto cuesta poco GPU.
  *
  * La pastilla refracta, de abajo a arriba: la página, el vidrio de la
  * barra ([barGlass]), el relleno y la fila de pestañas ([tabRow]).
@@ -279,27 +286,38 @@ fun Modifier.glassSelectionPill(
             else fillColor.copy(alpha = fillColor.alpha * (1f - material))
         }
     }
-    val lensHeightPx = with(density) { 12.dp.toPx() * glassPresence }
-    val lensAmountPx = with(density) { 14.dp.toPx() * material }
+    val lensHeightPx = with(density) { PILL_LENS_HEIGHT_DP.dp.toPx() * glassPresence }
+    val lensAmountPx = with(density) { PILL_LENS_AMOUNT_DP.dp.toPx() * material }
+    val pillBlurPx = with(density) { PILL_BLUR_RADIUS_DP.dp.toPx() }
     return drawBackdrop(
         backdrop = backdrop,
         shape = { shape },
         effects = {
+            if (!frost) {
+                // Blur solo en la pastilla: ablanda lo que la lente dobla
+                // (la barra y las pestañas grabadas) sin tocar la barra.
+                blur(pillBlurPx)
+            }
             if (!frost && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 lens(
                     refractionHeight = lensHeightPx,
                     refractionAmount = lensAmountPx,
+                    depthEffect = true,
                     chromaticAberration = true,
                 )
             }
         },
         highlight = {
             val alpha = material * rimOf(glassPresence)
-            if (alpha > 0f) Highlight.Default.copy(alpha = alpha) else null
+            if (alpha > 0f) PillHighlight.copy(alpha = alpha) else null
         },
         shadow = {
             val alpha = material * rimOf(glassPresence)
             if (alpha > 0f) PillShadow.copy(alpha = alpha) else null
+        },
+        innerShadow = {
+            val alpha = material * rimOf(glassPresence)
+            if (alpha > 0f) PillInnerShadow.copy(alpha = alpha) else null
         },
     )
 }
@@ -307,10 +325,35 @@ fun Modifier.glassSelectionPill(
 /** El borde y la sombra se van cuando el traspaso lleva 55%. */
 private fun rimOf(presence: Float): Float = ((presence - 0.45f) / 0.55f).coerceIn(0f, 1f)
 
-private val PillShadow = Shadow(
-    radius = 12.dp,
+/**
+ * Valores de la lente de la pastilla (v1.7, antes 12dp/14dp): la altura
+ * es el nivel del vidrio general de BitChord (0.5 × LENS_MAX_DP 48dp) y
+ * el desplazamiento un poco mayor, para que el lente doble el contenido
+ * justo en el borde de la pastilla. El blur es solo de la pastilla.
+ */
+private const val PILL_LENS_HEIGHT_DP = 24f
+private const val PILL_LENS_AMOUNT_DP = 28f
+private const val PILL_BLUR_RADIUS_DP = 6f
+
+/** Highlight superior más marcado: trazo de 1dp (el doble del Default)
+ * y luz blanca al 65% (Default: 50%) en el mismo ángulo de 45°. */
+private val PillHighlight = Highlight(
+    width = 1.dp,
+    blurRadius = 0.5.dp,
+    style = HighlightStyle.Default(color = Color.White.copy(alpha = 0.65f)),
+)
+
+/** Sombra interior: oscurece el borde de dentro y da el relieve 3D. */
+private val PillInnerShadow = InnerShadow(
+    radius = 8.dp,
     offset = DpOffset(0.dp, 2.dp),
-    color = Color.Black.copy(alpha = 0.3f),
+    color = Color.Black.copy(alpha = 0.25f),
+)
+
+private val PillShadow = Shadow(
+    radius = 16.dp,
+    offset = DpOffset(0.dp, 3.dp),
+    color = Color.Black.copy(alpha = 0.35f),
 )
 
 /** Lo que refracta la pastilla, de abajo a arriba: página, barra, relleno, pestañas. */

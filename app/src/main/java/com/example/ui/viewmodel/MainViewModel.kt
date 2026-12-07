@@ -205,7 +205,18 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
                     // "siguiente", la URL ya está en la caché de streams
                     // y suena al instante. Si el prefetch falla, la rola
                     // se resuelve normal al picarle, como antes.
-                    resolveAndAppendTail(queueItems.drop(1), isVideo)
+                    val tail = queueItems.drop(1)
+                    if (tail.isEmpty()) {
+                        // Sin cola detrás (rola suelta): el "siguiente"
+                        // viene de las recomendaciones de YouTube Music,
+                        // no de una playlist. Se resuelven igual: la
+                        // inmediata primero y el resto en segundo plano.
+                        val recommendations =
+                            container.youtubeDlRepository.fetchRecommendations(item.id, 10)
+                        resolveAndAppendTail(recommendations, isVideo)
+                    } else {
+                        resolveAndAppendTail(tail, isVideo)
+                    }
                 },
                 onFailure = { error ->
                     _discoverState.update {

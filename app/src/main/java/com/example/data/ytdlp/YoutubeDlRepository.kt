@@ -19,7 +19,12 @@ import com.example.model.formatBytes
 import com.example.util.AppLog
 import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLRequest
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -30,6 +35,7 @@ import java.io.File
 import java.io.FileInputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.concurrent.ConcurrentHashMap
 
 // Headers del cliente VISIONOS (el que crea las URLs de stream): el
 // User-Agent y el Origin/Referer con los que googlevideo espera que se
@@ -44,6 +50,58 @@ const val VISIONOS_USER_AGENT =
         "(KHTML, like Gecko) Version/26.0 Safari/605.1.15"
 const val VISIONOS_ORIGIN = "https://www.youtube.com"
 const val VISIONOS_REFERER = "https://www.youtube.com/"
+
+// User-Agents de los otros clientes que pueden crear una URL de stream
+// (BitChord PlayerClient): se usan solo para vestir la petición de bytes
+// de una URL creada por ESE cliente, nunca para crear URLs nuevas.
+private const val ANDROID_USER_AGENT =
+    "com.google.android.youtube/21.26.364 (Linux; U; Android 15; en_US; " +
+        "Pixel 9 Pro; Build/AP4A.250205.002; Cronet/132.0.6834.79) gzip"
+private const val IOS_USER_AGENT =
+    "com.google.ios.youtube/21.26.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)"
+private const val TV_USER_AGENT =
+    "Mozilla/5.0(SMART-TV; Linux; Tizen 4.0.0.2) AppleWebkit/605.1.15 " +
+        "(KHTML, like Gecko) SamsungBrowser/9.2 TV Safari/605.1.15"
+private const val WEB_USER_AGENT =
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
+        "(KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36"
+
+/**
+ * Los headers con los que hay que pedir los bytes de una URL de stream:
+ * los del cliente que LA CREÓ, no siempre los de VISIONOS. googlevideo
+ * mete el cliente en la URL como `c=` (BitChord PlayerClient.forStreamUrl)
+ * y compara los headers de quien descarga con los de quien creó la URL:
+ * si no coinciden, estrangula la descarga o la rechaza con 403. Si la
+ * URL no dice quién la creó, VISIONOS (el del resolve rápido). Lo usan
+ * el probe (antes de darle la URL al reproductor) y el DataSource del
+ * reproductor (PlayerManager), para cada URL de YouTube.
+ */
+fun streamClientHeaders(url: String): Map<String, String> {
+    val client = Regex("[?&]c=([^&]+)").find(url)?.groupValues?.getOrNull(1)
+        ?.uppercase() ?: return visionOsHeaders()
+    return when {
+        client.startsWith("VISIONOS") -> visionOsHeaders()
+        client.startsWith("ANDROID") -> mapOf("User-Agent" to ANDROID_USER_AGENT)
+        client.startsWith("IOS") -> mapOf("User-Agent" to IOS_USER_AGENT)
+        client.startsWith("TVHTML5") -> mapOf(
+            "User-Agent" to TV_USER_AGENT,
+            "Origin" to VISIONOS_ORIGIN,
+            "Referer" to VISIONOS_REFERER
+        )
+        client.startsWith("WEB") || client == "MWEB" -> mapOf(
+            "User-Agent" to WEB_USER_AGENT,
+            "Origin" to VISIONOS_ORIGIN,
+            "Referer" to VISIONOS_REFERER
+        )
+        else -> visionOsHeaders()
+    }
+}
+
+private fun visionOsHeaders(): Map<String, String> = mapOf(
+    "User-Agent" to VISIONOS_USER_AGENT,
+    "Origin" to VISIONOS_ORIGIN,
+    "Referer" to VISIONOS_REFERER
+)
 
 @Serializable
 private data class YtDlpDumpDto(
@@ -137,6 +195,39 @@ class YoutubeDlRepository(private val context: Context) {
 
     private val streamCacheTtlMs = 10L * 60L * 1000L
 
+    // Resolve COALESCIDO (BitChord StreamResolver.coalescedResolve): una
+    // sola resolución en vuelo por videoId, aunque varios lo pidan a la
+    // vez (el prefetch y el tap del usuario, o dos taps seguidos). El
+    // segundo que llega espera al primero en vez de arrancar otro walk.
+    // El Deferred cuelga de resolveScope (no del llamador): si quien
+    // llamó cancela su espera, el walk sigue para el otro que espera.
+    private val resolveScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val inFlightResolves = ConcurrentHashMap<String, Deferred<Result<String>>>()
+
+    // Memoria de "no reproducible" (BitChord StreamResolver.unplayable):
+    // un video que ya falló no se vuelve a pedir en 10 min — ni por el
+    // tap, ni por el prefetch, ni por el reintento del reproductor. Sin
+    // esto, una rola con age gate o borrada se queda en "Cargando…"
+    // pidiendo youtubei una y otra vez. 10 min es el mismo presupuesto
+    // que el TTL de la caché de streams: si el usuario arregla la causa,
+    // no tiene que reiniciar la app.
+    private data class UnplayableVerdict(val reason: String, val atMs: Long)
+
+    private val unplayable = ConcurrentHashMap<String, UnplayableVerdict>()
+    private val unplayableTtlMs = 10L * 60L * 1000L
+
+    private fun unplayableReason(cacheKey: String): String? {
+        val verdict = unplayable[cacheKey] ?: return null
+        if (System.currentTimeMillis() - verdict.atMs < unplayableTtlMs) return verdict.reason
+        unplayable.remove(cacheKey)
+        return null
+    }
+
+    private fun rememberUnplayable(cacheKey: String, reason: String) {
+        if (unplayable.size > 32) unplayable.clear()
+        unplayable[cacheKey] = UnplayableVerdict(reason, System.currentTimeMillis())
+    }
+
     fun extractYoutubeUrl(rawText: String?): String? {
         if (rawText.isNullOrBlank()) return null
         val match = youtubeUrlRegex.find(rawText.trim())
@@ -229,6 +320,115 @@ class YoutubeDlRepository(private val context: Context) {
                 throw it
             }
         }
+
+    // Recomendaciones ("A continuación") de YouTube Music para un video:
+    // el endpoint youtubei "next" con la radio automática RDAMVM<videoId>
+    // devuelve la cola que YouTube pondría después. Verificado 2026-12-06:
+    // music.youtube.com + WEB_REMIX + playlistId RDAMVM<id> da ~50 rolas
+    // (sin playlistId da 0). Es lo que hace que "siguiente" funcione
+    // cuando la rola se tocó sola, sin lista ni playlist detrás: sin
+    // esto la cola tiene una sola rola y el botón no hace nada. Las rolas
+    // vienen con título, artista, miniatura y duración; la URL de stream
+    // se resuelve después, con el mismo prefetch de siempre.
+    suspend fun fetchRecommendations(videoId: String, limit: Int = 10): List<MediaItem> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val url = URL(
+                    "https://music.youtube.com/youtubei/v1/next" +
+                        "?key=AIzaSyAO_FJ2SlqU8Q4STEHLGCilw_Y9_11qcW8"
+                )
+                val body = "{\"context\":{\"client\":{\"clientName\":\"WEB_REMIX\"," +
+                    "\"clientVersion\":\"1.20240122.01.00\",\"hl\":\"es\",\"gl\":\"MX\"}}," +
+                    "\"videoId\":\"$videoId\",\"playlistId\":\"RDAMVM$videoId\"}"
+                val connection = (url.openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    connectTimeout = 15000
+                    readTimeout = 15000
+                    doOutput = true
+                    setRequestProperty("Content-Type", "application/json")
+                    setRequestProperty(
+                        "User-Agent",
+                        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
+                            "(KHTML, like Gecko) Chrome/120.0 Safari/537.36"
+                    )
+                    setRequestProperty("Origin", "https://music.youtube.com")
+                    setRequestProperty("Referer", "https://music.youtube.com/")
+                }
+                try {
+                    if (connection.responseCode != HttpURLConnection.HTTP_OK) {
+                        AppLog.logAction(
+                            context,
+                            "ytmusic recomendaciones FALLO: HTTP ${connection.responseCode}"
+                        )
+                        return@runCatching emptyList<MediaItem>()
+                    }
+                    val text = connection.inputStream.bufferedReader(Charsets.UTF_8)
+                        .use { it.readText() }
+                    val root = JSONObject(text)
+                    val panel = root.optJSONObject("contents")
+                        ?.optJSONObject("singleColumnMusicWatchNextResultsRenderer")
+                        ?.optJSONObject("tabbedRenderer")
+                        ?.optJSONObject("watchNextTabbedResultsRenderer")
+                        ?.optJSONArray("tabs")?.optJSONObject(0)
+                        ?.optJSONObject("tabRenderer")
+                        ?.optJSONObject("content")
+                        ?.optJSONObject("musicQueueRenderer")
+                        ?.optJSONObject("content")
+                        ?.optJSONObject("playlistPanelRenderer")
+                        ?.optJSONArray("contents") ?: return@runCatching emptyList<MediaItem>()
+                    val out = mutableListOf<MediaItem>()
+                    val seen = HashSet<String>()
+                    for (i in 0 until panel.length()) {
+                        if (out.size >= limit) break
+                        val r = panel.optJSONObject(i)
+                            ?.optJSONObject("playlistPanelVideoRenderer") ?: continue
+                        val id = r.optString("videoId").takeIf { it.isNotBlank() }
+                            ?: r.optJSONObject("navigationEndpoint")
+                                ?.optJSONObject("watchEndpoint")
+                                ?.optString("videoId")
+                        if (id.isNullOrBlank() || id == videoId || !seen.add(id)) continue
+                        val title = runsText(r.optJSONObject("title"))
+                        if (title.isBlank()) continue
+                        // El artista es el primer run de longBylineText
+                        // ("Rick Astley • 1 M de visualizaciones • ...").
+                        val artist = r.optJSONObject("longBylineText")
+                            ?.optJSONArray("runs")?.optJSONObject(0)
+                            ?.optString("text", "").orEmpty()
+                            .ifBlank { r.optJSONObject("shortBylineText")?.let { runsText(it) }.orEmpty() }
+                        val thumbs = r.optJSONObject("thumbnail")?.optJSONArray("thumbnails")
+                        out += MediaItem(
+                            id = id,
+                            title = title,
+                            channel = artist.ifBlank { "YouTube" },
+                            durationSeconds = parseLengthText(
+                                runsText(r.optJSONObject("lengthText"))
+                            ),
+                            thumbnailUrl = largestThumbnail(thumbs)
+                                .ifBlank { "https://i.ytimg.com/vi/$id/hqdefault.jpg" },
+                            webpageUrl = "https://music.youtube.com/watch?v=$id"
+                        )
+                    }
+                    AppLog.logAction(
+                        context,
+                        "ytmusic recomendaciones: $videoId -> ${out.size} rolas"
+                    )
+                    out
+                } finally {
+                    connection.disconnect()
+                }
+            }.onFailure {
+                AppLog.logAction(context, "ytmusic recomendaciones FALLO: ${it.message}")
+            }.getOrDefault(emptyList())
+        }
+
+    // "3:15" o "1:02:30" a segundos; lo que no se entienda es 0.
+    private fun parseLengthText(text: String): Long {
+        val parts = text.trim().split(":").mapNotNull { it.toLongOrNull() }
+        if (parts.isEmpty()) return 0L
+        var total = 0L
+        for (part in parts) total = total * 60 + part
+        return total
+    }
 
     // Canciones de una playlist/álbum/artista de YouTube Music: segundo
     // POST browse con su browseId (+ params). Se recorre todo el JSON en
@@ -476,6 +676,15 @@ class YoutubeDlRepository(private val context: Context) {
         return largestThumbnail(thumbnails)
     }
 
+    /** Lo que devolvió el resolve VISIONOS: URL directa, "no reproducible"
+     * (playabilityStatus != OK: age gate, borrada, región — reintentar no
+     * lo arregla) o sin URL (error de red, sin formatos con URL). */
+    private sealed interface VisionOsOutcome {
+        data class Url(val url: String) : VisionOsOutcome
+        data object NotPlayable : VisionOsOutcome
+        data object NoUrl : VisionOsOutcome
+    }
+
     // Resolve RÁPIDO con la API interna de YouTube (youtubei player,
     // cliente VISIONOS): un solo POST HTTP en Kotlin, sin Python ni
     // yt-dlp. Verificado: ~0.7 s y 5 audios con URL directa (251, 140,
@@ -484,7 +693,7 @@ class YoutubeDlRepository(private val context: Context) {
     // el resolve con Python tarda ~25 s. Si no hay URL, se usa el
     // resolve con yt-dlp (plan B). La key es la pública embebida de
     // YouTube (la usan todos los clientes).
-    private fun resolveViaVisionOs(videoId: String, isVideo: Boolean): String? {
+    private fun resolveViaVisionOs(videoId: String, isVideo: Boolean): VisionOsOutcome {
         val url = URL(
             "https://www.youtube.com/youtubei/v1/player" +
                 "?key=AIzaSyAO_FJ2SlqU8Q4STEHLGCilw_Y9_11qcW8"
@@ -507,15 +716,15 @@ class YoutubeDlRepository(private val context: Context) {
             connection.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
             if (connection.responseCode != HttpURLConnection.HTTP_OK) {
                 AppLog.logAction(context, "visionOS player FALLO: HTTP ${connection.responseCode}")
-                return null
+                return VisionOsOutcome.NoUrl
             }
             val text = connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
             val root = JSONObject(text)
             if (root.optJSONObject("playabilityStatus")?.optString("status") != "OK") {
                 AppLog.logAction(context, "visionOS player: no reproducible")
-                return null
+                return VisionOsOutcome.NotPlayable
             }
-            val sd = root.optJSONObject("streamingData") ?: return null
+            val sd = root.optJSONObject("streamingData") ?: return VisionOsOutcome.NoUrl
             val formats = mutableListOf<JSONObject>()
             sd.optJSONArray("adaptiveFormats")?.let { arr ->
                 for (i in 0 until arr.length()) arr.optJSONObject(i)?.let { formats += it }
@@ -540,10 +749,10 @@ class YoutubeDlRepository(private val context: Context) {
                         context,
                         "visionOS stream: itag ${chosen.optInt("itag")} en ${elapsed}ms"
                     )
-                    return chosenUrl
+                    return VisionOsOutcome.Url(chosenUrl)
                 }
                 AppLog.logAction(context, "visionOS stream: sin audio con URL (${elapsed}ms)")
-                return null
+                return VisionOsOutcome.NoUrl
             } else {
                 // Video: progresivo ≤720p con audio (mimeType con mp4a) y URL.
                 val video = formats.filter {
@@ -557,45 +766,64 @@ class YoutubeDlRepository(private val context: Context) {
                         context,
                         "visionOS video: ${video.optInt("width")}p en ${elapsed}ms"
                     )
-                    return videoUrl
+                    return VisionOsOutcome.Url(videoUrl)
                 }
                 // Sin progresivo: manifest DASH o HLS (ExoPlayer los reproduce).
                 val manifest = sd.optString("dashManifestUrl").takeIf { it.isNotBlank() }
                     ?: sd.optString("hlsManifestUrl").takeIf { it.isNotBlank() }
                 if (manifest != null) {
                     AppLog.logAction(context, "visionOS video: manifest en ${elapsed}ms")
-                    return manifest
+                    return VisionOsOutcome.Url(manifest)
                 }
                 AppLog.logAction(context, "visionOS video: sin formato con URL (${elapsed}ms)")
-                return null
+                return VisionOsOutcome.NoUrl
             }
         } catch (e: Exception) {
             AppLog.logAction(context, "visionOS player FALLO: ${e.message}")
-            return null
+            return VisionOsOutcome.NoUrl
         } finally {
             connection.disconnect()
         }
     }
 
-    // Probe: antes de pasarle la URL a ExoPlayer, pedir los primeros
-    // bytes con los mismos headers del cliente que creó la URL (VISIONOS).
-    // googlevideo compara los headers de quien descarga con los de quien
-    // creó la URL: si no coinciden, estrangula la descarga hasta hacerla
-    // lentísima o la rechaza con 403 (eso es lo que hacía lenta la rola
-    // aunque el resolve fuera de 0.5 s). El probe pide Range bytes=0-1023
-    // y exige 2xx + Content-Type de audio/video/manifest + al menos un
-    // byte real. Si falla, el resolve cae al plan B (yt-dlp) en vez de
-    // dejar la rola en "Cargando…" para siempre.
+    // Probe: antes de pasarle la URL a ExoPlayer, pedir bytes con LOS
+    // headers del cliente que creó la URL (BitChord StreamResolver.probe
+    // + PlayerClient.forStreamUrl): googlevideo compara los headers de
+    // quien descarga con los de quien creó la URL; si no coinciden,
+    // estrangula la descarga hasta hacerla lentísima o la rechaza con
+    // 403 (eso es lo que hacía lenta la rola aunque el resolve fuera
+    // de 0.5 s). El rango es de hasta 1 MB (no un token de 1 KB): una
+    // URL con reservas sirve rangos chicos y niega los grandes, así que
+    // un probe chico pasa y la reproducción muere a los ~50 s. Si el
+    // archivo es largo, el rango empieza pasado el primer MB, que es
+    // donde algunas URLs cortan. Se exigen 2xx + Content-Type de
+    // audio/video/manifest + 16 KB reales leídos (una respuesta que se
+    // queda en headers es un fallo). Si falla, el resolve cae al
+    // siguiente perfil en vez de dejar la rola en "Cargando…" para siempre.
     private fun probeStreamUrl(url: String, isVideo: Boolean): Boolean {
         val started = System.currentTimeMillis()
+        // Longitud del archivo, si la URL la trae (parámetro clen).
+        val contentLength = Regex("[?&]clen=(\\d+)").find(url)
+            ?.groupValues?.getOrNull(1)?.toLongOrNull()
+        val rangeStart = if (contentLength != null &&
+            contentLength > PROBE_AUTH_BOUNDARY_BYTES + PROBE_READ_BYTES
+        ) {
+            PROBE_AUTH_BOUNDARY_BYTES
+        } else {
+            0L
+        }
+        val rangeEnd = if (contentLength != null) {
+            minOf(rangeStart + PROBE_RANGE_BYTES - 1, contentLength - 1)
+        } else {
+            rangeStart + PROBE_RANGE_BYTES - 1
+        }
+        val headers = streamClientHeaders(url)
         val connection = (URL(url).openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
             connectTimeout = 5000
             readTimeout = 5000
-            setRequestProperty("Range", "bytes=0-1023")
-            setRequestProperty("User-Agent", VISIONOS_USER_AGENT)
-            setRequestProperty("Origin", VISIONOS_ORIGIN)
-            setRequestProperty("Referer", VISIONOS_REFERER)
+            setRequestProperty("Range", "bytes=$rangeStart-$rangeEnd")
+            headers.forEach { (name, value) -> setRequestProperty(name, value) }
         }
         try {
             val code = connection.responseCode
@@ -609,13 +837,29 @@ class YoutubeDlRepository(private val context: Context) {
             } else {
                 contentType.startsWith("audio/")
             }
-            val firstByte = runCatching { connection.inputStream.read() }.getOrDefault(-1)
-            val ok = code in 200..299 && okType && firstByte >= 0
+            // Cuántos bytes hay que leer de verdad: 16 KB, o el archivo
+            // entero si es más chico (un manifest, por ejemplo).
+            val needBytes = minOf(
+                PROBE_READ_BYTES,
+                connection.contentLength.takeIf { it > 0 } ?: PROBE_READ_BYTES
+            )
+            var readTotal = 0
+            val buffer = ByteArray(8192)
+            runCatching {
+                connection.inputStream.use { input ->
+                    while (readTotal < needBytes) {
+                        val n = input.read(buffer, 0, minOf(buffer.size, needBytes - readTotal))
+                        if (n <= 0) break
+                        readTotal += n
+                    }
+                }
+            }
+            val ok = code in 200..299 && okType && readTotal >= needBytes
             val elapsed = System.currentTimeMillis() - started
             AppLog.logAction(
                 context,
                 "probe stream: ${if (ok) "OK" else "RECHAZADO"} " +
-                    "($code, $contentType, ${elapsed}ms)"
+                    "($code, $contentType, ${readTotal}B, ${elapsed}ms)"
             )
             return ok
         } catch (e: Exception) {
@@ -626,12 +870,50 @@ class YoutubeDlRepository(private val context: Context) {
         }
     }
 
+    companion object {
+        /** La frontera tras la que algunas URLs niegan los rangos. */
+        private const val PROBE_AUTH_BOUNDARY_BYTES = 1024L * 1024
+        /** Ventana máxima del probe (y bytes que hay que leer de verdad). */
+        private const val PROBE_RANGE_BYTES = 1024L * 1024
+        private const val PROBE_READ_BYTES = 16 * 1024
+    }
+
     // Resuelve la URL directa de stream de una rola o video, SIN descargar
-    // nada. Primero visionOS (POST directo, <1 s, sin arrancar Python);
-    // si no da URL, plan B con yt-dlp (-g). Audio: mejor audio-only;
-    // video: mejor mp4 progresivo ≤720p con audio (un solo archivo,
-    // para que ExoPlayer lo reproduzca directo).
-    suspend fun resolveStreamUrl(media: MediaItem, isVideo: Boolean): Result<String> =
+    // nada. Primero la caché (TTL 10 min); luego la memoria de "no
+    // reproducible" (10 min); y si hay que resolver de verdad, COALESCIDO:
+    // una sola resolución por videoId aunque varios lo pidan a la vez.
+    suspend fun resolveStreamUrl(media: MediaItem, isVideo: Boolean): Result<String> {
+        val cacheKey = "${media.id}:${if (isVideo) "v" else "a"}"
+        unplayableReason(cacheKey)?.let { reason ->
+            AppLog.logAction(context, "stream no reproducible (memoria 10 min): $reason")
+            return Result.failure(IllegalStateException("No reproducible: $reason"))
+        }
+        // putIfAbsent: el que pierde la carrera espera al walk del ganador
+        // en vez de arrancar el suyo. Lazy para que el Deferred descartado
+        // no haya corrido ni una línea.
+        val existing = inFlightResolves[cacheKey]
+        if (existing != null) return existing.await()
+        val created = resolveScope.async(start = CoroutineStart.LAZY) {
+            doResolveStreamUrl(media, isVideo)
+        }
+        val winner = inFlightResolves.putIfAbsent(cacheKey, created) ?: created
+        if (winner !== created) {
+            created.cancel()
+        } else {
+            created.invokeOnCompletion { inFlightResolves.remove(cacheKey, created) }
+        }
+        return winner.await()
+    }
+
+    // El resolve de verdad: escalera de 3 intentos con 3 perfiles de
+    // cliente (BitChord INNERTUBEX_ATTEMPTS = 3), cada URL con su probe
+    // antes de aceptarla. Verificado 2026-12-06 contra youtubei: de los
+    // perfiles crudos solo VISIONOS devuelve URL directa de audio (TVHTML5
+    // y WEB dan UNPLAYABLE sin PoToken; IOS y ANDROID dan OK pero solo
+    // SABR, sin URL), así que los intentos 2 y 3 son yt-dlp con sus
+    // clientes android y web. Si VISIONOS dice "no reproducible" (age
+    // gate, borrada, región) se falla DE INMEDIATO sin quemar yt-dlp.
+    private suspend fun doResolveStreamUrl(media: MediaItem, isVideo: Boolean): Result<String> =
         withContext(Dispatchers.IO) {
             runCatching {
                 val cacheKey = "${media.id}:${if (isVideo) "v" else "a"}"
@@ -641,35 +923,44 @@ class YoutubeDlRepository(private val context: Context) {
                 }
                 if (cached != null) return@runCatching cached
 
-                // 1) visionOS: rápido y sin motor. La URL pasa por el
-                // probe (headers VISIONOS): si googlevideo no sirve los
-                // bytes con esos headers, se cae al plan B en vez de
-                // dejar la rola cargando para siempre.
                 val videoId = media.id.takeIf { it.matches(Regex("[\\w-]{11}")) }
                     ?: extractVideoId(media.webpageUrl)
-                val fastUrl = videoId?.let {
+
+                // 1) visionOS: rápido y sin motor. La URL pasa por el
+                // probe (headers del cliente que la creó): si googlevideo
+                // no sirve los bytes, se cae al plan B en vez de dejar la
+                // rola cargando para siempre. Si dice "no reproducible",
+                // no se intenta nada más: reintentar no lo arregla.
+                val fastOutcome = videoId?.let {
                     runCatching { resolveViaVisionOs(it, isVideo) }.getOrNull()
                 }
-                if (!fastUrl.isNullOrBlank()) {
-                    if (probeStreamUrl(fastUrl, isVideo)) {
-                        synchronized(streamCache) {
-                            streamCache[cacheKey] = CachedStream(fastUrl, now)
+                when (fastOutcome) {
+                    is VisionOsOutcome.Url -> {
+                        if (probeStreamUrl(fastOutcome.url, isVideo)) {
+                            synchronized(streamCache) {
+                                streamCache[cacheKey] = CachedStream(fastOutcome.url, now)
+                            }
+                            return@runCatching fastOutcome.url
                         }
-                        return@runCatching fastUrl
+                        AppLog.logAction(
+                            context,
+                            "visionOS URL no pasó el probe, cae a yt-dlp"
+                        )
                     }
-                    AppLog.logAction(
-                        context,
-                        "visionOS URL no pasó el probe, cae a yt-dlp"
-                    )
+                    VisionOsOutcome.NotPlayable -> {
+                        error("No reproducible")
+                    }
+                    else -> {
+                        // NoUrl (o sin videoId): cae al plan B.
+                    }
                 }
 
-                // 2) Plan B: yt-dlp -g (necesita el motor). Directo con
-                // los clientes por defecto de yt-dlp: el cliente android
-                // ya NO sirve para streams, hoy YouTube le devuelve 0
-                // URLs (formatos SABR sin URL directa) y solo hace perder
-                // ~10 s por intento. Se reintenta una vez si el primer
-                // intento falla. Requiere el yt-dlp actualizado (el
-                // incluido, 2025.11.12, tampoco saca URLs).
+                // 2) y 3) Plan B: yt-dlp -g con dos perfiles de cliente
+                // (android, luego web). Cada URL pasa por el probe con
+                // LOS headers de su cliente: si googlevideo no sirve los
+                // bytes con esos headers, el intento cuenta como fallido
+                // y se pasa al siguiente perfil (o se devuelve error
+                // visible en vez de dejar la rola cargando).
                 LiquidDropApp.awaitEngineReady()
                 val targetUrl = media.webpageUrl
                 val formatSelector = if (isVideo) {
@@ -678,18 +969,22 @@ class YoutubeDlRepository(private val context: Context) {
                     "bestaudio/best"
                 }
                 var lastError: Throwable? = null
-                repeat(2) { attempt ->
+                for ((attempt, playerClient) in listOf("android", "web").withIndex()) {
                     val request = YoutubeDLRequest(targetUrl).apply {
                         addOption("-f", formatSelector)
                         addOption("-g")
                         addOption("--no-playlist")
                         addOption("--no-warnings")
                         addOption("--skip-download")
+                        addOption(
+                            "--extractor-args",
+                            "youtube:player_client=$playerClient"
+                        )
                     }
                     AppLog.logAction(
                         context,
                         "yt-dlp stream: ${media.title} (${if (isVideo) "video" else "audio"}) " +
-                            "intento ${attempt + 1}/2"
+                            "perfil $playerClient (intento ${attempt + 2}/3)"
                     )
                     val outcome = runCatching {
                         val response = YoutubeDL.getInstance().execute(request)
@@ -699,10 +994,6 @@ class YoutubeDlRepository(private val context: Context) {
                     }
                     if (outcome.isSuccess) {
                         val url = outcome.getOrThrow()
-                        // La URL de yt-dlp también pasa por el probe: si
-                        // googlevideo no sirve los bytes, el intento cuenta
-                        // como fallido y se reintenta (o se devuelve error
-                        // visible en vez de dejar la rola cargando).
                         if (probeStreamUrl(url, isVideo)) {
                             synchronized(streamCache) {
                                 streamCache[cacheKey] = CachedStream(url, now)
@@ -717,6 +1008,16 @@ class YoutubeDlRepository(private val context: Context) {
                     }
                 }
                 throw lastError ?: error("No se pudo resolver el stream")
+            }.onFailure {
+                // Memoria de "no reproducible" SOLO para el fallo
+                // permanente (VISIONOS dijo NotPlayable: age gate, borrada,
+                // región): un fallo de red o de probe es transitorio y NO
+                // se memoriza — si no, un parpadeo de red dejaría la rola
+                // bloqueada 10 min aunque ya haya vuelto la conexión.
+                if (it.message?.startsWith("No reproducible") == true) {
+                    val cacheKey = "${media.id}:${if (isVideo) "v" else "a"}"
+                    rememberUnplayable(cacheKey, it.message ?: "sin stream")
+                }
             }
         }
 

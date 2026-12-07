@@ -8,13 +8,15 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.TransferListener
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
-import com.example.data.ytdlp.VISIONOS_ORIGIN
-import com.example.data.ytdlp.VISIONOS_REFERER
 import com.example.data.ytdlp.VISIONOS_USER_AGENT
+import com.example.data.ytdlp.streamClientHeaders
 import com.example.util.AppLog
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -54,21 +56,17 @@ data class PlayerState(
 class PlayerManager(private val context: Context) {
 
     // Las descargas de stream (googlevideo) se piden vestidas como el
-    // cliente VISIONOS que creó la URL: mismo User-Agent, Origin y
-    // Referer. googlevideo compara esos headers con los de la petición
-    // que creó la URL y si no coinciden estrangula la descarga (la rola
-    // tardaba en cargar aunque el resolve fuera de 0.5 s). Los archivos
-    // locales (content:// y file://) no pasan por HTTP: DefaultDataSource
-    // los resuelve con sus fuentes locales, así que estos headers solo
+    // cliente que CREÓ la URL: mismo User-Agent, Origin y Referer de ese
+    // cliente (BitChord PlayerClient.forStreamUrl — la URL lleva el
+    // cliente en `c=`). googlevideo compara esos headers con los de la
+    // petición que creó la URL y si no coinciden estrangula la descarga
+    // (la rola tardaba en cargar aunque el resolve fuera de 0.5 s). La
+    // URL de VISIONOS se pide con headers VISIONOS; la de yt-dlp (plan
+    // B, cliente android) con headers android. Los archivos locales
+    // (content:// y file://) no pasan por HTTP: DefaultDataSource los
+    // resuelve con sus fuentes locales, así que estos headers solo
     // afectan a los streams de YouTube.
-    private val streamHttpDataSourceFactory = DefaultHttpDataSource.Factory()
-        .setUserAgent(VISIONOS_USER_AGENT)
-        .setDefaultRequestProperties(
-            mapOf(
-                "Origin" to VISIONOS_ORIGIN,
-                "Referer" to VISIONOS_REFERER
-            )
-        )
+    private val streamHttpDataSourceFactory = ClientAwareHttpDataSourceFactory()
 
     // Wake lock parcial: la CPU no se duerme a mitad de una rola local en
     // segundo plano; sin esto la reproducción se corta al apagar la pantalla.
@@ -340,5 +338,54 @@ class PlayerManager(private val context: Context) {
             .setMediaId(id)
             .setMediaMetadata(metadata)
             .build()
+    }
+}
+
+/**
+ * Factoría HTTP que viste cada petición con los headers del cliente que
+ * creó la URL que se va a descargar (ver `streamClientHeaders`): el
+ * delegado se crea en [ClientAwareHttpDataSource.open], cuando ya se
+ * conoce la URI. Solo se usa para http(s); los archivos locales los
+ * resuelve DefaultDataSource por otro camino y nunca llegan aquí.
+ */
+private class ClientAwareHttpDataSourceFactory : DataSource.Factory {
+    override fun createDataSource(): DataSource = ClientAwareHttpDataSource()
+}
+
+private class ClientAwareHttpDataSource : DataSource {
+
+    private var delegate: DataSource? = null
+    private var openedUri: Uri? = null
+    private val pendingListeners = mutableListOf<TransferListener>()
+
+    override fun open(dataSpec: DataSpec): Long {
+        val headers = streamClientHeaders(dataSpec.uri.toString())
+        val factory = DefaultHttpDataSource.Factory()
+            .setUserAgent(headers["User-Agent"] ?: VISIONOS_USER_AGENT)
+            .setDefaultRequestProperties(headers.filterKeys { it != "User-Agent" })
+        val created = factory.createDataSource()
+        pendingListeners.forEach { created.addTransferListener(it) }
+        delegate = created
+        openedUri = dataSpec.uri
+        return created.open(dataSpec)
+    }
+
+    override fun read(buffer: ByteArray, offset: Int, length: Int): Int =
+        delegate?.read(buffer, offset, length) ?: -1
+
+    override fun getUri(): Uri? = openedUri
+
+    override fun getResponseHeaders(): Map<String, List<String>> =
+        delegate?.responseHeaders ?: emptyMap()
+
+    override fun close() {
+        delegate?.close()
+        delegate = null
+        openedUri = null
+    }
+
+    override fun addTransferListener(transferListener: TransferListener) {
+        pendingListeners += transferListener
+        delegate?.addTransferListener(transferListener)
     }
 }
