@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -57,6 +58,10 @@ fun ListDetailScreen(
     onTrackClick: (Int) -> Unit,
     onDownloadClick: (MediaItem) -> Unit,
     onScrollingChanged: (Boolean) -> Unit = {},
+    // v1.10.2 (punto 1): antes el fondo era 32dp fijo y la
+    // mini-pastilla tapaba las últimas rolas; ahora viene del mismo
+    // padding central que las otras 4 pantallas (MainActivity).
+    bottomContentPadding: PaddingValues = PaddingValues(bottom = 176.dp),
     modifier: Modifier = Modifier
 ) {
     Surface(
@@ -76,11 +81,11 @@ fun ListDetailScreen(
                 .fillMaxSize()
                 .statusBarsPadding(),
             verticalArrangement = Arrangement.spacedBy(4.dp),
-            contentPadding = androidx.compose.foundation.layout.PaddingValues(
+            contentPadding = PaddingValues(
                 start = 20.dp,
                 end = 20.dp,
                 top = 8.dp,
-                bottom = 32.dp
+                bottom = bottomContentPadding.calculateBottomPadding() + 16.dp
             )
         ) {
             item {

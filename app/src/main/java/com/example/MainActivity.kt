@@ -122,6 +122,7 @@ import com.example.ui.screens.SearchScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.theme.LiquidDropTheme
 import com.example.ui.viewmodel.MainViewModel
+import com.example.ui.viewmodel.QueueOrigin
 import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 import kotlin.math.abs
@@ -191,10 +192,18 @@ private fun LiquidDropMainApp(viewModel: MainViewModel) {
 
     // Letra de la rola que suena (v1.10): se pide cuando cambia el
     // videoId de la rola actual; en locales (sin videoId) se limpia.
+    // v1.10.2: también se re-pide cuando llega la duración real (al
+    // resolver el stream), porque LRCLIB/lrc.red la usan para
+    // emparejar la grabación exacta.
     val currentVideoId = playerState.current?.videoId
-    LaunchedEffect(currentVideoId) {
+    LaunchedEffect(currentVideoId, playerState.durationMs) {
         if (currentVideoId.isNullOrBlank()) viewModel.clearLyrics()
-        else viewModel.loadLyrics(currentVideoId)
+        else viewModel.loadLyrics(
+            currentVideoId,
+            playerState.current?.title.orEmpty(),
+            playerState.current?.channel.orEmpty(),
+            playerState.durationMs
+        )
     }
 
     // Modo de vidrio (v1.8): OFF si el usuario lo apagó en Ajustes,
@@ -329,6 +338,17 @@ private fun LiquidDropMainApp(viewModel: MainViewModel) {
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
             val isExpandedWidth = maxWidth >= 840.dp
 
+            // Pastilla (v1.10.2, punto 1): la mini ocupa 92dp de margen
+            // + 56dp de alto (+ barras de navegación) desde abajo, así
+            // que el contenido tiene que terminar ARRIBA de ella:
+            // 176dp cubre pastilla + barra flotante + respiro. Sin
+            // rola sonando (o con el reproductor abierto) basta 104dp
+            // para la barra flotante. En ancho expandido no hay
+            // pastilla ni barra: 24dp como antes.
+            val bottomContentPad = if (isExpandedWidth) 24.dp
+                else if (playerState.current != null && !isPlayerExpanded) 176.dp
+                else 104.dp
+
             Scaffold(
                 modifier = Modifier.layerBackdrop(appBackdrop),
                 containerColor = MaterialTheme.colorScheme.background,
@@ -400,7 +420,7 @@ private fun LiquidDropMainApp(viewModel: MainViewModel) {
                                     onRefreshHome = viewModel::refreshHomeSections,
                                     onScrollingChanged = { isScrolling = it },
                                     bottomContentPadding = PaddingValues(
-                                        bottom = if (isExpandedWidth) 24.dp else 104.dp
+                                        bottom = bottomContentPad
                                     )
                                 )
                             }
@@ -412,12 +432,12 @@ private fun LiquidDropMainApp(viewModel: MainViewModel) {
                                     onQueryChange = viewModel::onQueryChange,
                                     onSubmitQuery = viewModel::submitQuery,
                                     onClearSearch = viewModel::clearSearch,
-                                    onCardClick = { item, list -> viewModel.playStream(item, isVideo = false, queueContext = list) },
-                                    onVideoClick = { item, list -> viewModel.playStream(item, isVideo = true, queueContext = list) },
+                                    onCardClick = { item, list -> viewModel.playStream(item, isVideo = false, queueContext = list, queueOrigin = QueueOrigin.SEARCH) },
+                                    onVideoClick = { item, list -> viewModel.playStream(item, isVideo = true, queueContext = list, queueOrigin = QueueOrigin.SEARCH) },
                                     onDownloadClick = viewModel::openFormatMenu,
                                     onScrollingChanged = { isScrolling = it },
                                     bottomContentPadding = PaddingValues(
-                                        bottom = if (isExpandedWidth) 24.dp else 104.dp
+                                        bottom = bottomContentPad
                                     )
                                 )
                             }
@@ -432,7 +452,7 @@ private fun LiquidDropMainApp(viewModel: MainViewModel) {
                                     onPlay = viewModel::playDownload,
                                     onScrollingChanged = { isScrolling = it },
                                     bottomContentPadding = PaddingValues(
-                                        bottom = if (isExpandedWidth) 24.dp else 104.dp
+                                        bottom = bottomContentPad
                                     )
                                 )
                             }
@@ -451,7 +471,7 @@ private fun LiquidDropMainApp(viewModel: MainViewModel) {
                                     onGlassEnabledChange = viewModel::updateGlassEnabled,
                                     onScrollingChanged = { isScrolling = it },
                                     bottomContentPadding = PaddingValues(
-                                        bottom = if (isExpandedWidth) 24.dp else 104.dp
+                                        bottom = bottomContentPad
                                     )
                                 )
                             }
@@ -697,7 +717,10 @@ private fun LiquidDropMainApp(viewModel: MainViewModel) {
                         onPlayAll = viewModel::playListFromDetail,
                         onTrackClick = viewModel::playListTrack,
                         onDownloadClick = viewModel::openFormatMenu,
-                        onScrollingChanged = { isScrolling = it }
+                        onScrollingChanged = { isScrolling = it },
+                        bottomContentPadding = PaddingValues(
+                            bottom = bottomContentPad
+                        )
                     )
                 }
             }

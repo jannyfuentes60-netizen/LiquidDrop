@@ -2,9 +2,14 @@ package com.example.ui.components
 
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -13,21 +18,27 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -239,17 +250,85 @@ fun ExpressiveSwitchRow(
                 color = MaterialTheme.colorScheme.onSurface
             )
         }
-        Switch(
+        IosSwitch(
             checked = checked,
             onCheckedChange = onCheckedChange,
-            thumbContent = {
-                Icon(
-                    imageVector = if (checked) Icons.Rounded.Check else Icons.Rounded.Close,
-                    contentDescription = null,
-                    modifier = Modifier.size(SwitchDefaults.IconSize)
-                )
-            },
             modifier = Modifier.testTag(testTag)
+        )
+    }
+}
+
+// Switch estilo iOS 27 (v1.10.2, punto 10b, como el IosSwitch de
+// BitChord): componente PROPIO, no el Switch de Material 3. Pista
+// de 64x28dp, thumb de 40x24dp (píldora ancha), verde ON 0xFF34C759
+// (claro) / 0xFF30D158 (oscuro), OFF gris 0xFF8E8E93 con alpha,
+// thumb siempre blanco con sombra, SIN check. Muelle del thumb
+// (dampingRatio 0.78, stiffness 700) y estiramiento al presionar
+// (scaleX 1.18) desde el borde de salida. Deshabilitado: alpha 0.45.
+@Composable
+fun IosSwitch(
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true
+) {
+    val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val density = LocalDensity.current
+    val haptics = LocalHapticFeedback.current
+    val thumbOffset by animateFloatAsState(
+        targetValue = if (checked) 1f else 0f,
+        animationSpec = spring(dampingRatio = 0.78f, stiffness = 700f),
+        label = "iosSwitchThumb"
+    )
+    val trackColor by animateColorAsState(
+        targetValue = when {
+            checked && isDark -> Color(0xFF30D158)
+            checked -> Color(0xFF34C759)
+            isDark -> Color(0xFF8E8E93).copy(alpha = 0.36f)
+            else -> Color(0xFF8E8E93).copy(alpha = 0.22f)
+        },
+        label = "iosSwitchTrack"
+    )
+    val pressScale by animateFloatAsState(
+        targetValue = if (pressed) 1.18f else 1f,
+        animationSpec = spring(dampingRatio = 0.7f, stiffness = 900f),
+        label = "iosSwitchPress"
+    )
+    Box(
+        modifier = modifier
+            .size(width = 64.dp, height = 28.dp)
+            .graphicsLayer { alpha = if (enabled) 1f else 0.45f }
+            .clip(RoundedCornerShape(percent = 50))
+            .background(trackColor)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                enabled = enabled,
+                role = Role.Switch,
+                onClick = {
+                    haptics.performHapticFeedback(
+                        if (!checked) HapticFeedbackType.ToggleOn
+                        else HapticFeedbackType.ToggleOff
+                    )
+                    onCheckedChange(!checked)
+                }
+            ),
+        contentAlignment = Alignment.CenterStart
+    ) {
+        Box(
+            modifier = Modifier
+                .padding(start = 2.dp)
+                .size(width = 40.dp, height = 24.dp)
+                .graphicsLayer {
+                    translationX = thumbOffset * with(density) { 20.dp.toPx() }
+                    scaleX = pressScale
+                    transformOrigin = TransformOrigin(if (checked) 1f else 0f, 0.5f)
+                }
+                .shadow(2.dp, RoundedCornerShape(percent = 50))
+                .clip(RoundedCornerShape(percent = 50))
+                .background(Color.White)
         )
     }
 }

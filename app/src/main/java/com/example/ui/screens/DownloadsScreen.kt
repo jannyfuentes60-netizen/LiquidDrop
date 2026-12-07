@@ -64,6 +64,7 @@ import com.example.model.DownloadMode
 import com.example.model.DownloadStatus
 import com.example.model.formatBytes
 import com.example.ui.components.ExpressiveSelectableChip
+import com.example.ui.components.glassCard
 import com.example.ui.theme.StatusSuccess
 import com.example.ui.theme.StatusSuccessDark
 import java.io.File
@@ -145,11 +146,13 @@ fun DownloadsScreen(
 
         if (downloads.isEmpty()) {
             item {
-                Surface(
-                    shape = RoundedCornerShape(24.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    tonalElevation = 0.dp,
-                    modifier = Modifier.fillMaxWidth()
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .glassCard(
+                            shape = RoundedCornerShape(24.dp),
+                            fallbackColor = MaterialTheme.colorScheme.surfaceContainerLow
+                        )
                 ) {
                     Column(
                         modifier = Modifier
@@ -249,12 +252,12 @@ private fun DownloadFlatCard(
         else -> MaterialTheme.colorScheme.surfaceContainerLow
     }
 
-    Surface(
-        shape = RoundedCornerShape(22.dp),
-        color = containerColor,
-        tonalElevation = 0.dp,
-        modifier = Modifier.fillMaxWidth()
-    ) {
+    // Vidrio líquido en las tarjetas (v1.10.2, punto 10a): mismo
+    // sistema de vidrio de la app, en su variante ligera (sin captura
+    // de backdrop: la tarjeta vive dentro del contenido que el
+    // backdrop graba). La fallida se queda en Surface roja para que
+    // el error no se pierda entre el vidrio.
+    val body: @Composable () -> Unit = {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -504,6 +507,27 @@ private fun DownloadFlatCard(
                     }
                 }
             }
+        }
+    }
+    if (status == DownloadStatus.FAILED) {
+        Surface(
+            shape = RoundedCornerShape(22.dp),
+            color = containerColor,
+            tonalElevation = 0.dp,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            body()
+        }
+    } else {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .glassCard(
+                    shape = RoundedCornerShape(22.dp),
+                    fallbackColor = MaterialTheme.colorScheme.surfaceContainerLow
+                )
+        ) {
+            body()
         }
     }
 }

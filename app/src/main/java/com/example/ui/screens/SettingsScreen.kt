@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -25,7 +26,6 @@ import androidx.compose.material.icons.rounded.Tag
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -43,6 +43,7 @@ import com.example.model.VideoFormatOption
 import com.example.ui.components.ExpressiveModeToggleGroup
 import com.example.ui.components.ExpressiveSelectableChip
 import com.example.ui.components.ExpressiveSwitchRow
+import com.example.ui.components.glassCard
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -97,11 +98,13 @@ fun SettingsScreen(
         }
 
         item {
-            Surface(
-                shape = RoundedCornerShape(22.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                tonalElevation = 0.dp,
-                modifier = Modifier.fillMaxWidth()
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .glassCard(
+                        shape = RoundedCornerShape(22.dp),
+                        fallbackColor = MaterialTheme.colorScheme.surfaceContainerLow
+                    )
             ) {
                 Column(
                     modifier = Modifier
@@ -181,11 +184,13 @@ fun SettingsScreen(
         }
 
         item {
-            Surface(
-                shape = RoundedCornerShape(22.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                tonalElevation = 0.dp,
-                modifier = Modifier.fillMaxWidth()
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .glassCard(
+                        shape = RoundedCornerShape(22.dp),
+                        fallbackColor = MaterialTheme.colorScheme.surfaceContainerLow
+                    )
             ) {
                 Column(
                     modifier = Modifier
@@ -269,11 +274,13 @@ fun SettingsScreen(
         }
 
         item {
-            Surface(
-                shape = RoundedCornerShape(22.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                tonalElevation = 0.dp,
-                modifier = Modifier.fillMaxWidth()
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .glassCard(
+                        shape = RoundedCornerShape(22.dp),
+                        fallbackColor = MaterialTheme.colorScheme.surfaceContainerLow
+                    )
             ) {
                 Row(
                     modifier = Modifier

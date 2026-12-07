@@ -83,6 +83,14 @@ sealed interface LyricsUiState {
     data object Unavailable : LyricsUiState
 }
 
+// De dónde salió la rola que se puso (v1.10.2, punto 7): el
+// respaldo de la cola solo vale si el contexto ES una lista real
+// (sección de Explorar, playlist). En BÚSQUEDA los resultados NO
+// son la cola: ahí el respaldo es solo el radio (o nada hasta que
+// llegue). La página de artista no pasa por aquí: va por openList
+// y su cola ya es la lista del artista (playListTrack).
+enum class QueueOrigin { SECTION, SEARCH }
+
 class MainViewModel(private val container: AppContainer) : ViewModel() {
 
     private val _discoverState = MutableStateFlow(DiscoverUiState())
@@ -114,14 +122,15 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
     val player: ExoPlayer
         get() = container.playerManager.player
 
-    // Letra de la rola actual (v1.10). Se pide cuando cambia la rola
+    // Letra de la rola actual (v1.10.2). Se pide cuando cambia la rola
     // que suena; el videoId viene del PlayerTrack (vacío en locales,
-    // que no tienen letra).
+    // que no tienen letra). El título/artista/duración alimentan los
+    // proveedores externos (LRCLIB, lrc.red, Unison).
     private val _lyricsState = MutableStateFlow<LyricsUiState>(LyricsUiState.Idle)
     val lyricsState: StateFlow<LyricsUiState> = _lyricsState.asStateFlow()
     private var lyricsJob: Job? = null
 
-    fun loadLyrics(videoId: String) {
+    fun loadLyrics(videoId: String, title: String = "", artist: String = "", durationMs: Long = 0L) {
         lyricsJob?.cancel()
         if (videoId.isBlank()) {
             _lyricsState.value = LyricsUiState.Unavailable
@@ -129,7 +138,9 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
         }
         lyricsJob = viewModelScope.launch {
             _lyricsState.value = LyricsUiState.Loading
-            val result = container.youtubeDlRepository.fetchLyrics(videoId)
+            val result = container.youtubeDlRepository.fetchLyrics(
+                videoId, title, artist, durationMs
+            )
             _lyricsState.value = result.fold(
                 onSuccess = { LyricsUiState.Ready(it) },
                 onFailure = { LyricsUiState.Unavailable }
@@ -206,11 +217,19 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
     // sonido con la imagen; video = video en el reproductor completo.
     // La cola es la rola + el radio de YouTube Music para esa rola
     // (rolas similares aleatorias, v1.10); queueContext solo queda
-    // como respaldo si el radio falla. La siguiente rola se resuelve
-    // PRIMERO (antes que el resto) para que esté lista cuanto antes.
+    // como respaldo si el radio falla — y solo cuando el contexto es
+    // una lista real (SECTION). En SEARCH el respaldo es vacío: la
+    // cola NO es los resultados de la búsqueda. La siguiente rola se
+    // resuelve PRIMERO (antes que el resto) para que esté lista cuanto
+    // antes.
     private var streamJob: Job? = null
 
-    fun playStream(item: MediaItem, isVideo: Boolean, queueContext: List<MediaItem> = emptyList()) {
+    fun playStream(
+        item: MediaItem,
+        isVideo: Boolean,
+        queueContext: List<MediaItem> = emptyList(),
+        queueOrigin: QueueOrigin = QueueOrigin.SECTION
+    ) {
         // Una playlist/álbum/artista de YT Music no es una rola: se abre
         // su pantalla de lista para elegir qué escuchar, no suena sola.
         if (item.browseId != null) {
@@ -218,11 +237,12 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
             return
         }
         streamJob?.cancel()
-        // Cola: la rola tocada + las siguientes canciones de su lista
-        // (máx. 10). Las playlists dentro de la lista se saltan: no son
-        // una rola suelta y se abren por su propio camino (openList).
+        // Cola de respaldo: la rola tocada + las siguientes canciones
+        // de su lista (máx. 10). Las playlists dentro de la lista se
+        // saltan: no son una rola suelta y se abren por su propio
+        // camino (openList). En SEARCH no hay respaldo de contexto.
         val startIndex = queueContext.indexOfFirst { it.id == item.id }.takeIf { it >= 0 } ?: 0
-        val queueItems = if (queueContext.isEmpty()) {
+        val queueItems = if (queueContext.isEmpty() || queueOrigin == QueueOrigin.SEARCH) {
             listOf(item)
         } else {
             listOf(item) + queueContext.drop(startIndex + 1)

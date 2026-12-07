@@ -257,6 +257,27 @@ fun Modifier.lightweightLiquidGlass(
 }
 
 /**
+ * Tarjeta con vidrio ligero (v1.10.2, punto 10a): el mismo sistema
+ * de vidrio de la app (tinte translúcido + highlight + filete) pero
+ * SIN captura de backdrop. Las tarjetas de Ajustes y Descargas viven
+ * DENTRO del contenido que el backdrop graba, así que el liquidGlass
+ * real se difuminaría a sí mismo (el vidrio nunca va dentro de lo
+ * que difumina). Con el vidrio apagado en Ajustes (OFF) cae a la
+ * Surface plana de antes.
+ */
+@Composable
+fun Modifier.glassCard(
+    shape: CornerBasedShape,
+    fallbackColor: Color,
+): Modifier {
+    return if (LocalGlassMode.current == GlassMode.OFF) {
+        background(fallbackColor, shape)
+    } else {
+        lightweightLiquidGlass(shape, fallbackColor)
+    }
+}
+
+/**
  * Solo el borde del vidrio — el highlight direccional — para un
  * control que conserva su propio relleno.
  */

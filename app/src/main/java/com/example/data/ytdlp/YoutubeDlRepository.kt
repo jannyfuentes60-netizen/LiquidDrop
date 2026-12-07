@@ -50,9 +50,18 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.FileInputStream
+import java.io.StringReader
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLEncoder
+import java.text.Normalizer
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import javax.xml.XMLConstants
+import javax.xml.parsers.DocumentBuilderFactory
+import org.w3c.dom.Element
+import org.w3c.dom.Node
+import org.xml.sax.InputSource
 
 // Headers del cliente VISIONOS (el que crea las URLs de stream): el
 // User-Agent y el Origin/Referer con los que googlevideo espera que se
@@ -988,39 +997,535 @@ class YoutubeDlRepository(private val context: Context) {
         }.getOrNull()
     }
 
-    // LETRAS (v1.10, cadena de BitChord, verificada en vivo
-    // 2026-12-07 con Rick Astley): YouTube Music no tiene endpoint
-    // de "lyrics" en InnerTubeX, pero su pestaña de letra sí existe:
-    // POST next (WEB_REMIX, videoId + RDAMVM + isAudioOnly) -> la
-    // pestaña "Letra"/"Lyrics" trae un browseEndpoint (browseId
-    // MPLYt_...) -> POST browse como ANDROID_MUSIC 7.21.50 (sin key,
-    // headers X-YouTube-Client-Name 21 / Version 7.21.50) ->
-    // timedLyricsData: lyricLine + cueRange con start/end en ms (59
-    // líneas en la prueba). Respaldo: el transcript de InnerTubeX
-    // (get_transcript), que también da líneas con tiempo. Si nada
-    // trae letra, el reproductor muestra "Sin letra disponible".
-    data class LyricLine(val text: String, val startMs: Long)
+    // LETRAS (v1.10.2, cadena de BitChord, verificada en vivo
+    // 2026-12-07: LRCLIB /api/get + /api/search, lrc.red
+    // search.json + /s/{ISRC}.ttml y Unison responden; YTM y el
+    // transcript de InnerTubeX se conservan como fuentes). pick()
+    // de BitChord: gana el primer resultado con tiempos por palabra,
+    // si no el primer line-synced, si no el primer plano. Las 5
+    // fuentes se piden EN PARALELO (cada una con su timeout de 6 s)
+    // para no sumar latencias.
+    data class LyricWord(val text: String, val startMs: Long, val endMs: Long)
+    data class LyricLine(
+        val text: String,
+        val startMs: Long,
+        val endMs: Long? = null,
+        val words: List<LyricWord> = emptyList()
+    )
 
-    suspend fun fetchLyrics(videoId: String): Result<List<LyricLine>> =
+    suspend fun fetchLyrics(
+        videoId: String,
+        title: String,
+        artist: String,
+        durationMs: Long
+    ): Result<List<LyricLine>> =
         withContext(Dispatchers.IO) {
             runCatching {
-                val ytm = runCatching { fetchLyricsYtm(videoId) }.getOrNull()
-                if (!ytm.isNullOrEmpty()) {
-                    AppLog.logAction(context, "letras YTM: $videoId -> ${ytm.size} líneas")
-                    return@runCatching ytm
+                val results = coroutineScope {
+                    listOf(
+                        async { runCatching { fetchLyricsLrcRed(title, artist, durationMs) }.getOrNull() },
+                        async { runCatching { fetchLyricsLrclib(title, artist, durationMs) }.getOrNull() },
+                        async { runCatching { fetchLyricsUnison(title, artist, durationMs) }.getOrNull() },
+                        async { runCatching { fetchLyricsYtm(videoId) }.getOrNull() },
+                        async { runCatching { fetchLyricsTranscript(videoId) }.getOrNull() }
+                    ).awaitAll()
                 }
-                val stack = innerTubeXStack ?: error("sin letra para esta rola")
-                val cues = stack.innerTube.transcriptCues(YouTubeClient.WEB_REMIX, videoId)
-                val lines = cues
-                    .filter { it.text.isNotBlank() }
-                    .map { LyricLine(text = it.text.trim(), startMs = it.startMs) }
-                if (lines.isEmpty()) error("sin letra para esta rola")
-                AppLog.logAction(context, "letras transcript: $videoId -> ${lines.size} líneas")
-                lines
+                // pick(): word-synced primero, luego line-synced, luego plano.
+                val picked = results.firstOrNull { lines ->
+                    !lines.isNullOrEmpty() && lines.any { it.words.isNotEmpty() }
+                } ?: results.firstOrNull { lines ->
+                    !lines.isNullOrEmpty() && lines.any { it.startMs > 0 }
+                } ?: results.firstOrNull { !it.isNullOrEmpty() }
+                if (picked.isNullOrEmpty()) error("sin letra para esta rola")
+                val source = when {
+                    results.getOrNull(0) === picked -> "lrc.red"
+                    results.getOrNull(1) === picked -> "lrclib"
+                    results.getOrNull(2) === picked -> "unison"
+                    results.getOrNull(3) === picked -> "ytm"
+                    else -> "transcript"
+                }
+                AppLog.logAction(
+                    context,
+                    "letras $source: $videoId -> ${picked.size} líneas " +
+                        "(wordSync=${picked.any { it.words.isNotEmpty() }})"
+                )
+                picked
             }.onFailure {
                 AppLog.logAction(context, "letras FALLO ($videoId): ${it.message}")
             }
         }
+
+    // Transcript de InnerTubeX (respaldo de la v1.10): líneas con tiempo.
+    private suspend fun fetchLyricsTranscript(videoId: String): List<LyricLine>? {
+        val stack = innerTubeXStack ?: return null
+        val cues = stack.innerTube.transcriptCues(YouTubeClient.WEB_REMIX, videoId)
+        val lines = cues
+            .filter { it.text.isNotBlank() }
+            .map { LyricLine(text = it.text.trim(), startMs = it.startMs) }
+        return lines.takeIf { it.isNotEmpty() }
+    }
+
+    // ---- HTTP común de los proveedores de letras (BitChord
+    // LyricsHttp.kt: timeout corto, 6 s; una letra que llega tarde no
+    // sirve y los respaldos son mejor respuesta). ----
+    private fun lyricsGetText(url: String): String? {
+        val connection = (URL(url).openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = 6000
+            readTimeout = 6000
+            setRequestProperty("User-Agent", LYRICS_USER_AGENT)
+            setRequestProperty("Accept", "application/json")
+        }
+        try {
+            if (connection.responseCode != HttpURLConnection.HTTP_OK) return null
+            return connection.inputStream.bufferedReader(Charsets.UTF_8)
+                .use { it.readText() }
+        } catch (_: Exception) {
+            return null
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    // ---- LRCLIB (https://lrclib.net/docs, verificado en vivo):
+    // GET /api/get?track_name&artist_name&duration (segundos, ±2 s)
+    // y si falla GET /api/search?track_name&artist_name (gana la de
+    // duración más cercana). Respuesta: syncedLyrics en LRC
+    // [mm:ss.xx] (a veces enhanced con <mm:ss.xx> por palabra) o
+    // plainLyrics. Sin key. ----
+    private fun fetchLyricsLrclib(
+        title: String,
+        artist: String,
+        durationMs: Long
+    ): List<LyricLine>? {
+        val cleanTitle = cleanTrackTitle(title)
+        val cleanArtist = artist.trim()
+        if (cleanTitle.isBlank() || cleanArtist.isBlank()) return null
+        val seconds = (durationMs / 1000).toInt()
+        val exactUrl = "https://lrclib.net/api/get" +
+            "?track_name=${URLEncoder.encode(cleanTitle, "UTF-8")}" +
+            "&artist_name=${URLEncoder.encode(cleanArtist, "UTF-8")}" +
+            "&duration=$seconds"
+        var synced = lyricsGetText(exactUrl)
+            ?.let { runCatching { parseLrclibRecord(JSONObject(it)) }.getOrNull() }
+        if (synced.isNullOrEmpty()) {
+            val searchUrl = "https://lrclib.net/api/search" +
+                "?track_name=${URLEncoder.encode(cleanTitle, "UTF-8")}" +
+                "&artist_name=${URLEncoder.encode(cleanArtist, "UTF-8")}"
+            val body = lyricsGetText(searchUrl) ?: return null
+            val hits = runCatching { JSONArray(body) }.getOrNull() ?: return null
+            var best: List<LyricLine>? = null
+            var bestDiff = Double.MAX_VALUE
+            for (i in 0 until hits.length()) {
+                val rec = hits.optJSONObject(i) ?: continue
+                val lines = parseLrclibRecord(rec) ?: continue
+                // Sin duración conocida no hay con qué desempatar: gana
+                // el primer hit (el orden del buscador), no el más corto.
+                val diff = if (seconds > 0) {
+                    kotlin.math.abs(rec.optDouble("duration", 0.0) - seconds)
+                } else 0.0
+                if (diff < bestDiff) {
+                    bestDiff = diff
+                    best = lines
+                }
+            }
+            synced = best
+        }
+        return synced?.takeIf { it.isNotEmpty() }
+    }
+
+    private fun parseLrclibRecord(rec: JSONObject): List<LyricLine>? {
+        val synced = rec.optString("syncedLyrics").takeIf { it.isNotBlank() }
+        if (synced != null) return parseLrc(synced).takeIf { it.isNotEmpty() }
+        val plain = rec.optString("plainLyrics").takeIf { it.isNotBlank() } ?: return null
+        return plain.lineSequence()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .map { LyricLine(it, 0L) }
+            .toList()
+            .takeIf { it.isNotEmpty() }
+    }
+
+    // ---- lrc.red (BitChord LrcRed.kt, verificado en vivo):
+    // GET /search.json?q={título artista} -> hits con isrc, title,
+    // artist, duration (seg). best() estricto: mismo título base,
+    // mismas palabras de versión, ≥1 artista compartido, duración
+    // ±3 s. Luego GET /s/{ISRC}.ttml (TTML de Apple, por sílaba). ----
+    private fun fetchLyricsLrcRed(
+        title: String,
+        artist: String,
+        durationMs: Long
+    ): List<LyricLine>? {
+        val query = "${cleanTrackTitle(title)} ${artist.trim()}".trim()
+        if (query.isBlank()) return null
+        val body = lyricsGetText(
+            "https://lrc.red/search.json?q=${URLEncoder.encode(query, "UTF-8")}"
+        ) ?: return null
+        val hits = runCatching { JSONObject(body).optJSONArray("hits") }.getOrNull()
+            ?: return null
+        val seconds = durationMs / 1000.0
+        var best: JSONObject? = null
+        var bestDiff = Double.MAX_VALUE
+        for (i in 0 until hits.length()) {
+            val hit = hits.optJSONObject(i) ?: continue
+            val isrc = hit.optString("isrc")
+                .takeIf { ISRC_REGEX.matches(it) } ?: continue
+            if (!sameRecording(
+                    hit.optString("title"), title,
+                    hit.optString("artist"), artist
+                )
+            ) continue
+            val hitDuration = hit.optDouble("duration", -1.0)
+            val diff = if (durationMs > 0 && hitDuration > 0) {
+                kotlin.math.abs(hitDuration - seconds)
+            } else 0.0
+            if (diff > 3.0) continue
+            if (diff < bestDiff) {
+                bestDiff = diff
+                best = hit
+            }
+        }
+        val isrc = best?.optString("isrc") ?: return null
+        val ttml = lyricsGetText("https://lrc.red/s/$isrc.ttml") ?: return null
+        return parseTtml(ttml).takeIf { it.isNotEmpty() }
+    }
+
+    // ---- Unison (BitChord Unison.kt, verificado en vivo: el endpoint
+    // responde; para esta rola devolvió NOT_FOUND, que es un miss
+    // válido): GET /lyrics?song&artist&duration (seg) -> JSON
+    // {success, data{lyrics, format ttml|lrc, syncType
+    // wordsync|linesync|plain}}. ----
+    private fun fetchLyricsUnison(
+        title: String,
+        artist: String,
+        durationMs: Long
+    ): List<LyricLine>? {
+        val seconds = durationMs / 1000
+        val url = StringBuilder("https://unison.boidu.dev/lyrics")
+            .append("?song=${URLEncoder.encode(cleanTrackTitle(title), "UTF-8")}")
+            .append("&artist=${URLEncoder.encode(artist.trim(), "UTF-8")}")
+        if (seconds > 0) url.append("&duration=$seconds")
+        val body = lyricsGetText(url.toString()) ?: return null
+        val root = runCatching { JSONObject(body) }.getOrNull() ?: return null
+        if (!root.optBoolean("success", false)) return null
+        val data = root.optJSONObject("data") ?: return null
+        val lyrics = data.optString("lyrics").takeIf { it.isNotBlank() } ?: return null
+        val lines = when {
+            data.optString("format").equals("ttml", ignoreCase = true) ->
+                parseTtml(lyrics)
+            data.optString("syncType").equals("plain", ignoreCase = true) ->
+                lyrics.lineSequence()
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() }
+                    .map { LyricLine(it, 0L) }
+                    .toList()
+            else -> parseLrc(lyrics)
+        }
+        return lines.takeIf { it.isNotEmpty() }
+    }
+
+    // ---- LRC (BitChord LrcLib.parseLrc, simplificado): [mm:ss.xx]
+    // por línea, varios stamps por línea (coro repetido) y stamps de
+    // palabra <mm:ss.xx> (enhanced A2) que se agrupan en palabras.
+    // El end de cada palabra es el inicio de la siguiente; la última
+    // palabra de la línea termina donde empieza la siguiente línea. ----
+    private fun parseLrc(lrc: String): List<LyricLine> {
+        val raw = mutableListOf<Triple<Long, String, List<LyricWord>>>()
+        for (line in lrc.lineSequence()) {
+            val stamps = LRC_STAMP.findAll(line).toList()
+            if (stamps.isEmpty()) continue
+            val body = line.substring(stamps.last().range.last + 1)
+            val text = body.replace(LRC_WORD_STAMP, "").trim()
+            if (text.isEmpty()) continue
+            val words = parseLrcWords(body)
+            for (match in stamps) {
+                val (minutes, seconds, fraction) = match.destructured
+                raw += Triple(lrcMs(minutes, seconds, fraction), text, words)
+            }
+        }
+        val sorted = raw.sortedBy { it.first }
+        return sorted.mapIndexed { index, (start, text, words) ->
+            val nextStart = sorted.getOrNull(index + 1)?.first
+            val fixedWords = words.mapIndexed { wi, word ->
+                val end = when {
+                    wi + 1 < words.size -> words[wi + 1].startMs
+                    nextStart != null -> minOf(nextStart, word.startMs + 4000L)
+                    else -> word.startMs + 2000L
+                }
+                word.copy(endMs = maxOf(end, word.startMs + 100L))
+            }
+            LyricLine(text, start, endMs = nextStart, words = fixedWords)
+        }
+    }
+
+    private fun parseLrcWords(body: String): List<LyricWord> {
+        val marks = LRC_WORD_STAMP.findAll(body).toList()
+        if (marks.isEmpty()) return emptyList()
+        val runs = marks.mapIndexed { index, mark ->
+            val until = marks.getOrNull(index + 1)?.range?.first ?: body.length
+            val (minutes, seconds, fraction) = mark.destructured
+            lrcMs(minutes, seconds, fraction) to
+                body.substring(mark.range.last + 1, until)
+        }
+        val words = mutableListOf<LyricWord>()
+        val current = StringBuilder()
+        var currentStart = 0L
+        var started = false
+        fun flush(endMs: Long) {
+            val text = current.toString().trim()
+            current.setLength(0)
+            if (text.isNotEmpty() && started) {
+                words += LyricWord(text, currentStart, endMs)
+            }
+            started = false
+        }
+        for ((index, run) in runs.withIndex()) {
+            val (startMs, text) = run
+            if (text.isBlank()) continue
+            if (text.first().isWhitespace() && started) flush(startMs)
+            if (!started) {
+                currentStart = startMs
+                started = true
+            }
+            current.append(text.trim())
+            if (text.last().isWhitespace()) {
+                flush(runs.getOrNull(index + 1)?.first ?: startMs)
+            }
+        }
+        flush(runs.last().first + 1000L)
+        return words
+    }
+
+    private fun lrcMs(minutes: String, seconds: String, fraction: String): Long {
+        val fractionMs = when (fraction.length) {
+            2 -> fraction.toLong() * 10
+            3 -> fraction.toLong()
+            else -> 0L
+        }
+        return minutes.toLong() * 60_000 + seconds.toLong() * 1_000 + fractionMs
+    }
+
+    // ---- TTML de Apple (BitChord TtmlLyrics.kt, simplificado): <p>
+    // por línea, <span begin/end> por sílaba; las sílabas pegadas sin
+    // espacio son una sola palabra. Se ignoran traducción,
+    // romanización y coros (x-bg): el barrido sigue solo la voz
+    // principal. Parser DOM con endurecimiento XXE (como BitChord). ----
+    private fun parseTtml(ttml: String): List<LyricLine> {
+        return runCatching {
+            val factory = DocumentBuilderFactory.newInstance().apply {
+                isNamespaceAware = false
+                runCatching {
+                    setFeature(
+                        "http://apache.org/xml/features/disallow-doctype-decl",
+                        true
+                    )
+                }
+                runCatching {
+                    setFeature(
+                        "http://xml.org/sax/features/external-general-entities",
+                        false
+                    )
+                }
+                runCatching {
+                    setFeature(
+                        "http://xml.org/sax/features/external-parameter-entities",
+                        false
+                    )
+                }
+                runCatching { setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true) }
+                runCatching { isExpandEntityReferences = false }
+            }
+            val document = factory.newDocumentBuilder()
+                .parse(InputSource(StringReader(ttml)))
+            val paragraphs = document.getElementsByTagName("p")
+            val lines = mutableListOf<LyricLine>()
+            for (i in 0 until paragraphs.length) {
+                val paragraph = paragraphs.item(i) as? Element ?: continue
+                ttmlLineFrom(paragraph)?.let { lines += it }
+            }
+            val sorted = lines.sortedBy { it.startMs }
+            sorted.mapIndexed { index, line ->
+                line.copy(endMs = sorted.getOrNull(index + 1)?.startMs ?: line.endMs)
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun ttmlLineFrom(paragraph: Element): LyricLine? {
+        val pieces = mutableListOf<TtmlPiece>()
+        collectTtml(paragraph, pieces)
+        val words = mergeTtmlWords(pieces)
+        if (words.isEmpty()) {
+            // TTML por línea: <p> con stamp y texto sin spans.
+            val text = paragraph.textContent?.trim().orEmpty()
+            val begin = ttmlTime(paragraph.getAttribute("begin")) ?: return null
+            if (text.isEmpty()) return null
+            val end = ttmlTime(paragraph.getAttribute("end"))?.takeIf { it > begin }
+            return LyricLine(text, begin, endMs = end)
+        }
+        val begin = ttmlTime(paragraph.getAttribute("begin")) ?: words.first().startMs
+        return LyricLine(
+            text = words.joinToString(" ") { it.text },
+            startMs = minOf(begin, words.first().startMs),
+            endMs = ttmlTime(paragraph.getAttribute("end")),
+            words = words
+        )
+    }
+
+    private fun collectTtml(node: Node, out: MutableList<TtmlPiece>) {
+        val children = node.childNodes
+        for (i in 0 until children.length) {
+            when (val child = children.item(i)) {
+                is Element -> {
+                    val role = ttmlRole(child)
+                    if (role in setOf("x-translation", "x-roman", "x-bg")) continue
+                    val begin = ttmlTime(child.getAttribute("begin"))
+                    val end = ttmlTime(child.getAttribute("end"))
+                    if (begin != null && end != null && !hasTtmlTimedChild(child)) {
+                        out += TtmlPiece.Timed(child.textContent.orEmpty(), begin, end)
+                    } else {
+                        collectTtml(child, out)
+                    }
+                }
+                else -> if (child.nodeType == Node.TEXT_NODE) {
+                    val text = child.textContent.orEmpty()
+                    if (text.isNotEmpty()) out += TtmlPiece.Text(text)
+                }
+            }
+        }
+    }
+
+    private fun hasTtmlTimedChild(element: Element): Boolean {
+        val children = element.childNodes
+        for (i in 0 until children.length) {
+            val child = children.item(i) as? Element ?: continue
+            if (child.getAttribute("begin").isNotEmpty() || hasTtmlTimedChild(child)) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun ttmlRole(element: Element): String {
+        element.getAttribute("ttm:role").takeIf { it.isNotEmpty() }?.let { return it }
+        val attributes = element.attributes ?: return ""
+        for (i in 0 until attributes.length) {
+            val attribute = attributes.item(i) ?: continue
+            if (attribute.nodeName == "ttm:role" || attribute.localName == "role") {
+                return attribute.nodeValue.orEmpty()
+            }
+        }
+        return ""
+    }
+
+    private fun mergeTtmlWords(pieces: List<TtmlPiece>): List<LyricWord> {
+        val words = mutableListOf<LyricWord>()
+        val current = StringBuilder()
+        var start = 0L
+        var end = 0L
+        var timed = false
+        fun flush() {
+            val text = current.toString().trim()
+            current.setLength(0)
+            if (text.isNotEmpty() && timed) words += LyricWord(text, start, end)
+            timed = false
+        }
+        for (piece in pieces) {
+            when (piece) {
+                is TtmlPiece.Text -> when {
+                    piece.text.isBlank() -> flush()
+                    timed -> current.append(piece.text)
+                    else -> Unit
+                }
+                is TtmlPiece.Timed -> {
+                    if (piece.text.isBlank()) continue
+                    if (piece.text.first().isWhitespace()) flush()
+                    if (current.isEmpty()) start = piece.start
+                    current.append(piece.text.trim())
+                    end = piece.end
+                    timed = true
+                    if (piece.text.last().isWhitespace()) flush()
+                }
+            }
+        }
+        flush()
+        return words
+    }
+
+    // Reloj TTML: 27.395, 1:05.20, 1:02:03.4, o número con s/ms.
+    private fun ttmlTime(value: String?): Long? {
+        val raw = value?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        if (raw.endsWith("ms")) return raw.dropLast(2).toDoubleOrNull()?.toLong()
+        val stripped = raw.removeSuffix("s")
+        val parts = stripped.split(':')
+        val seconds = when (parts.size) {
+            1 -> parts[0].toDoubleOrNull()
+            2 -> parts[0].toDoubleOrNull()?.let { m ->
+                parts[1].toDoubleOrNull()?.let { m * 60 + it }
+            }
+            3 -> parts[0].toDoubleOrNull()?.let { h ->
+                parts[1].toDoubleOrNull()?.let { m ->
+                    parts[2].toDoubleOrNull()?.let { h * 3600 + m * 60 + it }
+                }
+            }
+            else -> null
+        } ?: return null
+        return (seconds * 1000).toLong()
+    }
+
+    private sealed interface TtmlPiece {
+        data class Text(val text: String) : TtmlPiece
+        data class Timed(val text: String, val start: Long, val end: Long) : TtmlPiece
+    }
+
+    // ---- matching de grabación (BitChord LrcRed.best): título base
+    // igual, mismas palabras de versión, ≥1 artista compartido. ----
+    private fun sameRecording(
+        hitTitle: String,
+        title: String,
+        hitArtist: String,
+        artist: String
+    ): Boolean {
+        if (coreTitle(hitTitle) != coreTitle(title)) return false
+        if (versionWordsOf(hitTitle) != versionWordsOf(title)) return false
+        val wanted = splitArtists(artist)
+        if (wanted.isEmpty()) return true
+        return splitArtists(hitArtist).any { it in wanted }
+    }
+
+    private fun coreTitle(title: String): String {
+        val noBracket = title
+            .replace(Regex("""[(\[][^)\]]*[)\]]"""), " ")
+            .substringBefore(" - ")
+        return normalizeText(noBracket).ifEmpty { normalizeText(title) }
+    }
+
+    private fun versionWordsOf(title: String): Set<String> {
+        val extras = Regex("""[(\[][^)\]]*[)\]]""")
+            .findAll(title).joinToString(" ") { it.value } +
+            " " + title.substringAfter(" - ", "")
+        return normalizeText(extras).split(' ').filter { it in VERSION_WORDS }.toSet()
+    }
+
+    private fun splitArtists(artist: String): Set<String> =
+        artist.split(ARTIST_SEPARATORS).map(::normalizeText)
+            .filter { it.isNotEmpty() }.toSet()
+
+    private fun normalizeText(value: String): String =
+        Normalizer.normalize(value, Normalizer.Form.NFD)
+            .replace(Regex("""\p{Mn}+"""), "")
+            .lowercase(Locale.ROOT)
+            .map { if (it.isLetterOrDigit()) it else ' ' }
+            .joinToString("")
+            .replace(Regex("""\s+"""), " ")
+            .trim()
+
+    // Limpieza de título ruidoso de YouTube (BitChord LrcLib.clean).
+    private fun cleanTrackTitle(title: String): String = title
+        .replace(TITLE_NOISE, " ")
+        .substringBefore(" | ")
+        .replace(Regex("""\s+"""), " ")
+        .trim()
+        .ifBlank { title }
 
     // Letra por la pestaña de YouTube Music (BitChord
     // YouTubeMusicLyrics.timedLyrics). Null si la rola no tiene
@@ -1064,9 +1569,11 @@ class YoutubeDlRepository(private val context: Context) {
             val line = timed.optJSONObject(i) ?: continue
             val text = line.optString("lyricLine", "").trim()
             if (text.isEmpty()) continue
-            val start = line.optJSONObject("cueRange")
-                ?.optString("startTimeMilliseconds")?.toLongOrNull() ?: continue
-            lines += LyricLine(text, start)
+            val cue = line.optJSONObject("cueRange")
+            val start = cue?.optString("startTimeMilliseconds")?.toLongOrNull() ?: continue
+            val end = cue.optString("endTimeMilliseconds").toLongOrNull()
+                ?.takeIf { it > start }
+            lines += LyricLine(text, start, endMs = end)
         }
         return lines.sortedBy { it.startMs }.takeIf { it.isNotEmpty() }
     }
@@ -1488,6 +1995,28 @@ class YoutubeDlRepository(private val context: Context) {
         /** Ventana máxima del probe (y bytes que hay que leer de verdad). */
         private const val PROBE_RANGE_BYTES = 1024L * 1024
         private const val PROBE_READ_BYTES = 16 * 1024
+
+        // Constantes de los proveedores de letras (v1.10.2).
+        const val LYRICS_USER_AGENT =
+            "PocoyiTUBE (https://github.com/jannyfuentes60-netizen/LiquidDrop)"
+        val ISRC_REGEX = Regex("""[A-Z]{2}[A-Z0-9]{3}\d{7}""")
+        val LRC_STAMP = Regex("""\[(\d{1,2}):(\d{2})[.:](\d{2,3})]""")
+        val LRC_WORD_STAMP = Regex("""<(\d{1,3}):(\d{2})[.:](\d{2,3})>""")
+        val ARTIST_SEPARATORS = Regex(
+            """\s*(?:,|&|;|/|\s+and\s+|\s+x\s+|\s+with\s+|\s+feat\.?\s+|\s+ft\.?\s+)\s*""",
+            RegexOption.IGNORE_CASE
+        )
+        val VERSION_WORDS = setOf(
+            "live", "remix", "remixed", "mix", "acoustic", "unplugged",
+            "instrumental", "karaoke", "cappella", "acapella", "demo", "edit",
+            "version", "cover", "sped", "slowed", "reverb", "nightcore",
+            "lofi", "orchestral", "extended"
+        )
+        val TITLE_NOISE = Regex(
+            """\((?:from|feat\.?|official|lyrical|video|audio|remix)[^)]*\)|\[[^]]*]|""" +
+                """\b(?:official (?:video|audio|music video)|lyrical|full song|4k video)\b""",
+            RegexOption.IGNORE_CASE
+        )
     }
 
     // Resuelve la URL directa de stream de una rola o video, SIN descargar

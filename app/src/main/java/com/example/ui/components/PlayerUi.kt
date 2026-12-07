@@ -1,11 +1,20 @@
 package com.example.ui.components
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
@@ -30,6 +39,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -40,6 +50,8 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
+import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.FormatQuote
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.Pause
@@ -49,18 +61,18 @@ import androidx.compose.material.icons.rounded.RepeatOne
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
+import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarBorder
 import androidx.compose.material.icons.rounded.VolumeDown
 import androidx.compose.material.icons.rounded.VolumeUp
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
@@ -72,12 +84,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
@@ -94,6 +109,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -111,6 +127,7 @@ import com.example.model.formatDuration
 import com.example.player.PlayerState
 import com.example.player.RepeatMode
 import com.example.ui.viewmodel.LyricsUiState
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlin.math.abs
@@ -227,7 +244,7 @@ fun MiniPlayerBar(
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
-                        onClick = onNext
+                        onClick = { onControlsInteracted(); onNext() }
                     ),
                 contentAlignment = Alignment.Center
             ) {
@@ -276,6 +293,21 @@ fun FullPlayerScreen(
     var showLyrics by remember { mutableStateOf(false) }
     var showUpNext by remember { mutableStateOf(false) }
     var showTrackMenu by remember { mutableStateOf(false) }
+    // Posición del botón ⋯ en ventana (v1.10.2, punto 9): el menú de
+    // vidrio se dibuja en la misma ventana, anclado a este punto.
+    var menuAnchor by remember { mutableStateOf(Offset.Zero) }
+    // Controles que se ocultan (v1.10.2, punto 6): en letra y en
+    // "A continuación", a los 7 s sin tocar nada el medio
+    // reproductor se esconde con animación; al tocar vuelve y el
+    // temporizador arranca de nuevo. No se oculta mientras se
+    // arrastra el scrubber (isScrubbing).
+    var controlsVisible by remember(showLyrics, showUpNext) { mutableStateOf(true) }
+    LaunchedEffect(showLyrics, showUpNext, controlsVisible, isScrubbing) {
+        if ((showLyrics || showUpNext) && controlsVisible && !isScrubbing) {
+            delay(7000L)
+            controlsVisible = false
+        }
+    }
     BackHandler(enabled = showLyrics || showUpNext) {
         showLyrics = false
         showUpNext = false
@@ -378,13 +410,29 @@ fun FullPlayerScreen(
             // abajo. Sin scroll exterior: la lista se desplaza sola.
             // Atrás cierra el panel (BackHandler de arriba); picarle al
             // encabezado también vuelve a la portada.
+            // Entrada animada (v1.10.2, punto 11): slide + fade 420ms
+            // como el colapso de BitChord, en vez de aparecer de golpe.
+            AnimatedVisibility(
+                visible = true,
+                enter = slideInVertically(
+                    animationSpec = tween(420, easing = FastOutSlowInEasing)
+                ) { it / 4 } + fadeIn(animationSpec = tween(420)),
+                modifier = Modifier.align(Alignment.TopCenter)
+            ) {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
                     .widthIn(max = 560.dp)
-                    .align(Alignment.TopCenter)
                     .statusBarsPadding()
-                    .padding(horizontal = 30.dp, vertical = 12.dp),
+                    .padding(horizontal = 30.dp, vertical = 12.dp)
+                    // Tocar el fondo del panel vuelve a mostrar los
+                    // controles (punto 6); lo que ya tiene su propio
+                    // clic (líneas, filas de la cola) lo consume antes.
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = { controlsVisible = true }
+                    ),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
                 DragHandle()
@@ -395,25 +443,56 @@ fun FullPlayerScreen(
                         showUpNext = false
                     }
                 )
-                if (showLyrics) {
-                    LyricsFullPanel(
-                        lyricsState = lyricsState,
-                        positionMs = positionMs,
-                        onSeek = onSeek,
-                        onClose = { showLyrics = false },
-                        modifier = Modifier.weight(1f)
-                    )
-                } else {
-                    UpNextPanel(
-                        state = state,
-                        playingShown = playingShown,
-                        onPlayTrack = {
-                            onPlayTrack(it)
-                            showUpNext = false
+                // Cambio letra <-> cola también con entrada suave.
+                Box(modifier = Modifier.weight(1f)) {
+                    AnimatedContent(
+                        targetState = showLyrics,
+                        transitionSpec = {
+                            (slideInVertically(
+                                animationSpec = tween(420, easing = FastOutSlowInEasing)
+                            ) { it / 4 } + fadeIn(animationSpec = tween(420))) togetherWith
+                                (slideOutVertically(
+                                    animationSpec = tween(420, easing = FastOutSlowInEasing)
+                                ) { -it / 4 } + fadeOut(animationSpec = tween(420)))
                         },
-                        modifier = Modifier.weight(1f)
-                    )
+                        label = "panelLyricsUpNext"
+                    ) { lyricsOpen ->
+                        if (lyricsOpen) {
+                            LyricsFullPanel(
+                                lyricsState = lyricsState,
+                                positionMs = positionMs,
+                                onSeek = {
+                                    controlsVisible = true
+                                    onSeek(it)
+                                },
+                                onClose = { showLyrics = false },
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        } else {
+                            UpNextPanel(
+                                state = state,
+                                playingShown = playingShown,
+                                onPlayTrack = {
+                                    onPlayTrack(it)
+                                    showUpNext = false
+                                },
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+                    }
                 }
+                // Controles que se ocultan a los 7 s (punto 6): al
+                // esconderse, el panel de letra/cola crece y ocupa su
+                // lugar; al volver, baja con slide + fade 420ms.
+                AnimatedVisibility(
+                    visible = controlsVisible,
+                    enter = slideInVertically(
+                        animationSpec = tween(420, easing = FastOutSlowInEasing)
+                    ) { it } + fadeIn(animationSpec = tween(420)),
+                    exit = slideOutVertically(
+                        animationSpec = tween(420, easing = FastOutSlowInEasing)
+                    ) { it } + fadeOut(animationSpec = tween(420))
+                ) {
                 PlayerBottomCluster(
                     state = state,
                     positionMs = positionMs,
@@ -423,7 +502,10 @@ fun FullPlayerScreen(
                     onTogglePlay = onTogglePlay,
                     onNext = onNext,
                     onPrevious = onPrevious,
-                    onSeek = onSeek,
+                    onSeek = {
+                        controlsVisible = true
+                        onSeek(it)
+                    },
                     onCycleRepeat = onCycleRepeat,
                     onToggleShuffle = onToggleShuffle,
                     onVolumeChange = onVolumeChange,
@@ -436,15 +518,26 @@ fun FullPlayerScreen(
                     onToggleUpNext = {
                         showUpNext = !showUpNext
                         if (showUpNext) showLyrics = false
-                    }
+                    },
+                    onControlsInteracted = { controlsVisible = true }
                 )
+                }
+            }
             }
         } else {
+        // Entrada animada (v1.10.2, punto 11): al volver de la letra
+        // o la cola a la portada, también con slide + fade 420ms.
+        AnimatedVisibility(
+            visible = true,
+            enter = slideInVertically(
+                animationSpec = tween(420, easing = FastOutSlowInEasing)
+            ) { it / 4 } + fadeIn(animationSpec = tween(420)),
+            modifier = Modifier.align(Alignment.TopCenter)
+        ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .widthIn(max = 560.dp)
-                .align(Alignment.TopCenter)
                 .nestedScroll(nestedScrollConnection)
                 .verticalScroll(scrollState)
                 .statusBarsPadding()
@@ -560,7 +653,15 @@ fun FullPlayerScreen(
                         modifier = Modifier.size(19.dp)
                     )
                 }
-                Box {
+                // El menú de vidrio se ancla a este botón (punto 9):
+                // su posición en ventana se guarda para dibujar el
+                // panel encima de él, en la misma ventana (así el
+                // liquidGlass muestrea el fondo de verdad).
+                Box(
+                    modifier = Modifier.onGloballyPositioned {
+                        menuAnchor = it.positionInWindow()
+                    }
+                ) {
                     GlassDiscButton(
                         active = false,
                         onClick = { showTrackMenu = true }
@@ -570,27 +671,6 @@ fun FullPlayerScreen(
                             contentDescription = "Opciones",
                             tint = Color.White,
                             modifier = Modifier.size(19.dp)
-                        )
-                    }
-                    DropdownMenu(
-                        expanded = showTrackMenu,
-                        onDismissRequest = { showTrackMenu = false }
-                    ) {
-                        if (canDownload) {
-                            DropdownMenuItem(
-                                text = { Text("Descargar") },
-                                onClick = {
-                                    showTrackMenu = false
-                                    onDownloadCurrent()
-                                }
-                            )
-                        }
-                        DropdownMenuItem(
-                            text = { Text("Velocidad: ${speedLabel(state.playbackSpeed)}") },
-                            onClick = {
-                                showTrackMenu = false
-                                onSpeedChange(nextSpeed(state.playbackSpeed))
-                            }
                         )
                     }
                 }
@@ -622,6 +702,111 @@ fun FullPlayerScreen(
             )
         }
         }
+        }
+
+        // Menú ⋯ con liquid glass (v1.10.2, punto 9, como el
+        // IosMenuPopover de BitChord): panel de 256dp anclado a la
+        // esquina del botón, esquinas de 30dp, filas de 44dp, icono
+        // de 21dp, apertura con escala desde el ancla + fade. El
+        // scrim se cierra al tocar fuera; si se abre un panel
+        // (letra/cola) el menú se esconde solo. Sin DropdownMenu.
+        if (showTrackMenu && !showLyrics && !showUpNext) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.30f))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = { showTrackMenu = false }
+                    )
+            )
+            val menuWidth = 256.dp
+            val menuHeight = if (canDownload) 100.dp else 56.dp
+            val menuOffset = with(density) {
+                IntOffset(
+                    x = (menuAnchor.x + 34.dp.toPx() - menuWidth.toPx())
+                        .roundToInt()
+                        .coerceAtLeast(8.dp.toPx().roundToInt()),
+                    y = (menuAnchor.y - 8.dp.toPx() - menuHeight.toPx())
+                        .roundToInt()
+                        .coerceAtLeast(8.dp.toPx().roundToInt())
+                )
+            }
+            AnimatedVisibility(
+                visible = true,
+                enter = scaleIn(
+                    animationSpec = tween(220),
+                    initialScale = 0.3f,
+                    transformOrigin = TransformOrigin(1f, 1f)
+                ) + fadeIn(animationSpec = tween(170)),
+                modifier = Modifier.offset { menuOffset }
+            ) {
+                Column(
+                    modifier = Modifier
+                        .width(menuWidth)
+                        .liquidGlass(shape = RoundedCornerShape(30.dp))
+                        .padding(vertical = 6.dp)
+                ) {
+                    if (canDownload) {
+                        GlassMenuRow(
+                            icon = Icons.Rounded.Download,
+                            label = "Descargar",
+                            onClick = {
+                                showTrackMenu = false
+                                onDownloadCurrent()
+                            }
+                        )
+                    }
+                    GlassMenuRow(
+                        icon = Icons.Rounded.Speed,
+                        label = "Velocidad: ${speedLabel(state.playbackSpeed)}",
+                        onClick = {
+                            showTrackMenu = false
+                            onSpeedChange(nextSpeed(state.playbackSpeed))
+                        }
+                    )
+                }
+            }
+        }
+    }
+}
+
+// Fila del menú ⋯ de vidrio (v1.10.2, punto 9): 44dp de alto, icono
+// de 21dp, etiqueta de 17sp, sin ripple (fondo redondeado al
+// presionar, como el IosMenuRow de BitChord).
+@Composable
+private fun GlassMenuRow(
+    icon: ImageVector,
+    label: String,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(44.dp)
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onClick
+            )
+            .padding(horizontal = 18.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = glassContentColor(),
+            modifier = Modifier.size(21.dp)
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.titleMedium.copy(fontSize = 17.sp),
+            color = glassContentColor().copy(alpha = 0.75f),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 
@@ -823,10 +1008,14 @@ private fun UpNextPanel(
     }
 }
 
-// Tira de la línea que suena (v1.10.1, como BitChord): una línea
-// encima del scrubber, en un hueco fijo de ~32dp para que el layout no
-// salte. Picarla abre el panel de letra. Lee la posición de su propio
-// flujo: solo esta tira se recompone con el ticker.
+// Tira de la línea que suena (v1.10.2, punto 8, como BitChord):
+// una línea encima del scrubber, en un hueco de 40dp con el texto
+// ABAJO (más cerca del scrubber que antes, que quedaba muy arriba).
+// Al cambiar de línea, AnimatedContent 340ms con slide + fade.
+// La flechita (14dp, blanco 50%) dice que tocando ahí se abre la
+// letra, sin texto que lo explique. Picarla abre el panel de letra.
+// Lee la posición de su propio flujo: solo esta tira se recompone
+// con el ticker.
 @Composable
 private fun LyricsStrip(
     lyricsState: LyricsUiState,
@@ -845,21 +1034,45 @@ private fun LyricsStrip(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(32.dp)
+            .height(40.dp)
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
                 onClick = onOpenLyrics
             ),
-        contentAlignment = Alignment.CenterStart
+        contentAlignment = Alignment.BottomStart
     ) {
-        if (currentLine != null) {
-            Text(
-                text = currentLine,
-                style = MaterialTheme.typography.titleMedium.copy(lineHeight = 20.sp),
-                color = Color.White,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            AnimatedContent(
+                targetState = currentLine,
+                transitionSpec = {
+                    (slideInVertically(
+                        animationSpec = tween(340, easing = FastOutSlowInEasing)
+                    ) { it / 3 } + fadeIn(animationSpec = tween(340))) togetherWith
+                        (fadeOut(animationSpec = tween(340)) + slideOutVertically(
+                            animationSpec = tween(340, easing = FastOutSlowInEasing)
+                        ) { -it / 3 })
+                },
+                label = "lyricStripLine",
+                modifier = Modifier.weight(1f)
+            ) { line ->
+                Text(
+                    text = line.orEmpty(),
+                    style = MaterialTheme.typography.titleMedium.copy(lineHeight = 20.sp),
+                    color = Color.White,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Spacer(modifier = Modifier.width(6.dp))
+            Icon(
+                imageVector = Icons.Rounded.ChevronRight,
+                contentDescription = null,
+                tint = Color.White.copy(alpha = 0.5f),
+                modifier = Modifier.size(14.dp)
             )
         }
     }
@@ -975,6 +1188,10 @@ private fun PlayerBottomCluster(
     onToggleLyrics: () -> Unit,
     showUpNext: Boolean,
     onToggleUpNext: () -> Unit,
+    // v1.10.2 (punto 6): cada toque en los controles reinicia el
+    // temporizador de 7 s de los paneles; en el reproductor normal
+    // no hace nada (valor por defecto).
+    onControlsInteracted: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val current = state.current ?: return
@@ -995,7 +1212,8 @@ private fun PlayerBottomCluster(
                 durationMs = state.durationMs,
                 isSeeking = state.isSeeking,
                 onSeek = onSeek,
-                onScrubbingChange = onScrubbingChange
+                onScrubbingChange = onScrubbingChange,
+                onControlsInteracted = onControlsInteracted
             )
         }
         // Transporte como BitChord: SpaceAround, play sin círculo de
@@ -1015,7 +1233,7 @@ private fun PlayerBottomCluster(
                         enabled = prevEnabled,
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
-                        onClick = onPrevious
+                        onClick = { onControlsInteracted(); onPrevious() }
                     ),
                 contentAlignment = Alignment.Center
             ) {
@@ -1051,6 +1269,7 @@ private fun PlayerBottomCluster(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null,
                             onClick = {
+                                onControlsInteracted()
                                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                 onTogglePlay()
                             }
@@ -1074,7 +1293,7 @@ private fun PlayerBottomCluster(
                         enabled = nextEnabled,
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
-                        onClick = onNext
+                        onClick = { onControlsInteracted(); onNext() }
                     ),
                 contentAlignment = Alignment.Center
             ) {
@@ -1107,7 +1326,7 @@ private fun PlayerBottomCluster(
             ThinSlider(
                 value = state.volume,
                 valueRange = 0f..1f,
-                onValueChange = onVolumeChange,
+                onValueChange = { onControlsInteracted(); onVolumeChange(it) },
                 restHeight = 6.dp,
                 pressedHeight = 10.dp,
                 modifier = Modifier.weight(1f)
@@ -1137,7 +1356,7 @@ private fun PlayerBottomCluster(
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
-                        onClick = onToggleLyrics
+                        onClick = { onControlsInteracted(); onToggleLyrics() }
                     ),
                 contentAlignment = Alignment.Center
             ) {
@@ -1155,7 +1374,7 @@ private fun PlayerBottomCluster(
                     .background(Color.White.copy(alpha = 0.12f)),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                CapsuleSegment(onClick = onToggleShuffle) {
+                CapsuleSegment(onClick = { onControlsInteracted(); onToggleShuffle() }) {
                     Icon(
                         imageVector = Icons.Rounded.Shuffle,
                         contentDescription = stringResource(R.string.label_shuffle),
@@ -1168,7 +1387,7 @@ private fun PlayerBottomCluster(
                         .size(width = 1.dp, height = 24.dp)
                         .background(Color.White.copy(alpha = 0.20f))
                 )
-                CapsuleSegment(onClick = onCycleRepeat) {
+                CapsuleSegment(onClick = { onControlsInteracted(); onCycleRepeat() }) {
                     if (state.repeatMode == RepeatMode.ONE) {
                         Text(
                             text = "1",
@@ -1198,7 +1417,7 @@ private fun PlayerBottomCluster(
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
-                        onClick = onToggleUpNext
+                        onClick = { onControlsInteracted(); onToggleUpNext() }
                     ),
                 contentAlignment = Alignment.Center
             ) {
@@ -1233,6 +1452,7 @@ private fun SeekRow(
     isSeeking: Boolean,
     onSeek: (Long) -> Unit,
     onScrubbingChange: (Boolean) -> Unit,
+    onControlsInteracted: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val position by positionMs.collectAsStateWithLifecycle()
@@ -1242,10 +1462,12 @@ private fun SeekRow(
         ThinSlider(
             value = shownPosition,
             onValueChange = {
+                onControlsInteracted()
                 sliderValue = it
                 onScrubbingChange(true)
             },
             onValueChangeFinished = {
+                onControlsInteracted()
                 sliderValue?.let { onSeek(it.toLong()) }
                 sliderValue = null
                 onScrubbingChange(false)
@@ -1374,6 +1596,7 @@ private fun LyricsLines(
     }
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
+    val density = LocalDensity.current
     var lastManualScrollMs by remember { mutableStateOf(0L) }
     // Auto-scroll a la línea actual (2 líneas arriba para que se vea
     // el contexto), salvo que el usuario esté desplazando a mano.
@@ -1397,12 +1620,21 @@ private fun LyricsLines(
     LazyColumn(
         state = listState,
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 16.dp),
+        // v1.10.2 (punto 2): el área de scroll terminaba justo donde
+        // empiezan los controles y la última línea quedaba cortada a
+        // media altura. 160dp de fondo dejan que cualquier línea se
+        // pueda subir del todo por encima del medio reproductor.
+        contentPadding = PaddingValues(
+            start = 8.dp,
+            end = 8.dp,
+            top = 16.dp,
+            bottom = 160.dp
+        ),
         verticalArrangement = Arrangement.spacedBy(18.dp)
     ) {
         itemsIndexed(lines, key = { index, line -> "$index-${line.startMs}" }) { index, line ->
             val distance = abs(index - currentIndex)
-            val alpha = when {
+            val targetAlpha = when {
                 distance == 0 -> 1f
                 manualRecently -> 0.8f
                 distance == 1 -> 0.74f
@@ -1411,30 +1643,145 @@ private fun LyricsLines(
                 distance == 4 -> 0.4f
                 else -> 0.34f
             }
+            // v1.10.2 (punto 3): transiciones suaves al cambiar de
+            // línea — alfa, escala y elevación animadas, no un cambio
+            // brusco de tamaño/alfa. Falloff de BitChord como base.
+            val alpha by animateFloatAsState(
+                targetValue = targetAlpha,
+                animationSpec = tween(340),
+                label = "lyricAlpha"
+            )
+            val scale by animateFloatAsState(
+                targetValue = if (distance == 0) 1f else 0.96f,
+                animationSpec = spring(dampingRatio = 0.8f, stiffness = 400f),
+                label = "lyricScale"
+            )
+            val liftPx by animateFloatAsState(
+                targetValue = if (distance == 0 && line.words.isNotEmpty()) {
+                    with(density) { (-2).dp.toPx() }
+                } else 0f,
+                animationSpec = spring(dampingRatio = 0.8f, stiffness = 400f),
+                label = "lyricLift"
+            )
             val blurDp = when {
                 distance <= 1 -> 0.dp
                 distance == 2 -> 1.dp
                 distance == 3 -> 1.7.dp
                 else -> 2.4.dp
             }
-            Text(
-                text = line.text,
-                style = MaterialTheme.typography.titleLarge.copy(
-                    fontSize = if (distance == 0) 34.sp else 30.sp,
-                    lineHeight = if (distance == 0) 41.sp else 38.sp,
-                    fontWeight = FontWeight.ExtraBold
-                ),
-                color = Color.White.copy(alpha = alpha),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .then(if (blurDp > 0.dp) Modifier.blur(blurDp) else Modifier)
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = { onSeek(line.startMs) }
-                    )
-            )
+            val lineModifier = Modifier
+                .fillMaxWidth()
+                .graphicsLayer {
+                    scaleX = scale
+                    scaleY = scale
+                    this.alpha = alpha
+                    translationY = liftPx
+                }
+                .then(if (blurDp > 0.dp) Modifier.blur(blurDp) else Modifier)
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = { onSeek(line.startMs) }
+                )
+            if (line.words.isNotEmpty()) {
+                // Karaoke palabra por palabra (punto 5): barrido con
+                // feather sobre los tiempos por palabra.
+                SweptLyricLine(
+                    line = line,
+                    positionMs = positionMs,
+                    distance = distance,
+                    modifier = lineModifier
+                )
+            } else {
+                Text(
+                    text = line.text,
+                    style = MaterialTheme.typography.titleLarge.copy(
+                        fontSize = if (distance == 0) 34.sp else 30.sp,
+                        lineHeight = if (distance == 0) 41.sp else 38.sp,
+                        fontWeight = FontWeight.ExtraBold
+                    ),
+                    color = Color.White,
+                    modifier = lineModifier
+                )
+            }
         }
+    }
+}
+
+// Línea con barrido karaoke (v1.10.2, punto 5, como el
+// SweptLyricLine de BitChord): TRES capas del mismo texto — (1) la
+// tenue de base (lo que falta por cantar), (2) la iluminada
+// recortada por el barrido según los caracteres cantados, con
+// feather de 30dp por delante (WIPE_FEATHER). La copia iluminada se
+// dibuja en capa offscreen para que la máscara DstIn no borre la
+// tenue de debajo. Solo se usa cuando la letra trae tiempos por
+// palabra; si solo hay tiempos por línea, el resaltado por línea
+// sigue como antes.
+@Composable
+private fun SweptLyricLine(
+    line: LyricLine,
+    positionMs: Long,
+    distance: Int,
+    modifier: Modifier = Modifier
+) {
+    val totalChars = line.text.length.coerceAtLeast(1)
+    var revealed = 0f
+    for (word in line.words) {
+        when {
+            positionMs >= word.endMs -> revealed += word.text.length
+            positionMs > word.startMs -> {
+                val span = (word.endMs - word.startMs).coerceAtLeast(1L)
+                revealed += word.text.length *
+                    (positionMs - word.startMs).toFloat() / span
+            }
+        }
+    }
+    val fraction = (revealed / totalChars).coerceIn(0f, 1f)
+    val density = LocalDensity.current
+    val textStyle = MaterialTheme.typography.titleLarge.copy(
+        fontSize = if (distance == 0) 34.sp else 30.sp,
+        lineHeight = if (distance == 0) 41.sp else 38.sp,
+        fontWeight = FontWeight.ExtraBold
+    )
+    Box(modifier = modifier) {
+        Text(
+            text = line.text,
+            style = textStyle,
+            color = Color.White.copy(alpha = 0.45f),
+            modifier = Modifier.fillMaxWidth()
+        )
+        Text(
+            text = line.text,
+            style = textStyle,
+            color = Color.White,
+            modifier = Modifier
+                .fillMaxWidth()
+                .graphicsLayer {
+                    compositingStrategy = CompositingStrategy.Offscreen
+                }
+                .drawWithContent {
+                    drawContent()
+                    val width = size.width
+                    if (width > 0f && fraction < 1f) {
+                        val revealX = width * fraction
+                        val featherPx = with(density) { 30.dp.toPx() }
+                        val featherStart = ((revealX - featherPx) / width)
+                            .coerceIn(0f, 1f)
+                        val featherEnd = (revealX / width).coerceIn(0f, 1f)
+                        drawRect(
+                            brush = Brush.horizontalGradient(
+                                colorStops = arrayOf(
+                                    0f to Color.Black,
+                                    featherStart to Color.Black,
+                                    featherEnd to Color.Transparent,
+                                    1f to Color.Transparent
+                                )
+                            ),
+                            blendMode = BlendMode.DstIn
+                        )
+                    }
+                }
+        )
     }
 }
 
