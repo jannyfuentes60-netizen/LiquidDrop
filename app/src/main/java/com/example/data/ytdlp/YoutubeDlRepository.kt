@@ -856,7 +856,6 @@ class YoutubeDlRepository(private val context: Context) {
                         allowSabr = false,
                         allowBoundedRange = true,
                         allowProgressive = false,
-                        allowWebmVideo = true,
                     ),
                     audioQuality = AudioQuality.HIGH,
                 )
