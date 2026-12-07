@@ -876,10 +876,10 @@ class YoutubeDlRepository(private val context: Context) {
                 AppLog.logAction(context, "innertubeX: no reproducible ($reason)")
                 return PlayerOutcome.NotPlayable(reason)
             }
-            AppLog.logAction(context, "innertubeX FALLO: ${e.reason}")
+            AppLog.logAction(context, "innertubeX FALLO: ${e.reason} (${e.message}; causa: ${e.cause?.message})")
             return PlayerOutcome.NoUrl
         } catch (e: Exception) {
-            AppLog.logAction(context, "innertubeX FALLO: ${e.message}")
+            AppLog.logAction(context, "innertubeX FALLO: ${e.message} (causa: ${e.cause?.message})")
             return PlayerOutcome.NoUrl
         }
         val elapsed = System.currentTimeMillis() - started
@@ -1080,7 +1080,14 @@ class YoutubeDlRepository(private val context: Context) {
                     contentType.contains("mpd") ||
                     contentType.contains("m3u8")
             } else {
-                contentType.startsWith("audio/")
+                // Audio: se acepta audio/* y también video/* (mp4/webm
+                // progresivo). Cuando no hay URL directa de audio, yt-dlp
+                // devuelve el mp4 progresivo (video+audio) y ExoPlayer
+                // toca su pista de audio; antes el probe lo rechazaba y
+                // la rola no sonaba aunque había URL válida. El probe
+                // solo descarta respuestas que no son media (HTML/error).
+                contentType.startsWith("audio/") ||
+                    contentType.startsWith("video/")
             }
             // Cuántos bytes hay que leer de verdad: 16 KB, o el archivo
             // entero si es más chico (un manifest, por ejemplo).
