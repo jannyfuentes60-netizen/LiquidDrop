@@ -64,6 +64,15 @@ class PlaybackService : MediaSessionService() {
         mediaSession = MediaSession.Builder(this, player)
             .setSessionActivity(sessionActivity)
             .build()
+        // REGISTRAR la sesión en el servicio (v1.10.1): construirla NO
+        // basta. Sin addSession(), el MediaNotificationManager de Media3
+        // jamás se crea (es lazy y solo nace en addSession/onGetSession)
+        // y la notificación MediaStyle nunca se publica: One UI no ve
+        // tarjeta viva y cae al slot de reanudación ("última canción",
+        // sin título ni portada). El startForeground manual de arriba
+        // se queda: el manager reemplaza esa notificación plana por la
+        // de medios con el mismo id 1001 en cuanto suena la rola.
+        addSession(mediaSession!!)
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? =

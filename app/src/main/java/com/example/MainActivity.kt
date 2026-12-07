@@ -101,6 +101,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.example.model.DownloadConfig
+import com.example.model.MediaItem
 import com.example.ui.backdrop.backdrops.layerBackdrop
 import com.example.ui.backdrop.backdrops.rememberLayerBackdrop
 import com.example.ui.components.ExpressiveFormatMenuOverlay
@@ -237,6 +238,45 @@ private fun LiquidDropMainApp(viewModel: MainViewModel) {
                 snackbarHostState.showSnackbar("Descarga iniciada: ${config.media.title}")
             }
         }
+    }
+
+    // Pedir POST_NOTIFICATIONS al sonar la primera rola (v1.10.1):
+    // el permiso solo se pedía al descargar, así que casi seguro está
+    // denegado; con la rola sonando la notificación de medios es
+    // exenta, pero AL PAUSAR Media3 la publica con notify() y con el
+    // permiso denegado se descarta en silencio (la notificación
+    // desaparece al pausar). Se pide una sola vez por sesión.
+    var notificationAskedOnce by remember { mutableStateOf(false) }
+    LaunchedEffect(playerState.isPlaying) {
+        if (playerState.isPlaying && !notificationAskedOnce &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
+            notificationAskedOnce = true
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+
+    // Descargar la rola que suena (menú ⋯ del reproductor, v1.10.1):
+    // se arma el MediaItem con el videoId de la rola; openFormatMenu
+    // pide los detalles si faltan. En locales (sin videoId) no hay
+    // nada que descargar y el ítem del menú no se muestra.
+    fun downloadCurrentTrack() {
+        val track = playerState.current ?: return
+        val videoId = track.videoId.takeIf { it.isNotBlank() } ?: return
+        viewModel.openFormatMenu(
+            MediaItem(
+                id = videoId,
+                title = track.title,
+                channel = track.channel,
+                durationSeconds = (playerState.durationMs / 1000L).coerceAtLeast(0L),
+                thumbnailUrl = track.thumbnailUrl,
+                webpageUrl = "https://music.youtube.com/watch?v=$videoId"
+            )
+        )
     }
 
     val destinations = remember {
@@ -682,10 +722,11 @@ private fun LiquidDropMainApp(viewModel: MainViewModel) {
                     onCycleRepeat = viewModel::cycleRepeatMode,
                     onToggleShuffle = viewModel::toggleShuffle,
                     onSpeedChange = viewModel::setPlaybackSpeed,
-                    onSeekRelative = viewModel::seekRelative,
                     onPlayTrack = viewModel::playQueueTrack,
                     onVolumeChange = viewModel::setVolume,
                     onToggleLike = viewModel::toggleLike,
+                    onDownloadCurrent = ::downloadCurrentTrack,
+                    canDownload = playerState.current?.videoId?.isNotBlank() == true,
                     lyricsState = lyricsState
                 )
             }
