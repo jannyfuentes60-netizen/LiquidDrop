@@ -44,13 +44,14 @@ data class PlayerState(
     val queue: List<PlayerTrack> = emptyList(),
     val currentIndex: Int = -1,
     val durationMs: Long = 0L,
-    val positionMs: Long = 0L,
     val isPlaying: Boolean = false,
     val isBuffering: Boolean = false,
     val isLoadingStream: Boolean = false,
     val repeatMode: RepeatMode = RepeatMode.OFF,
     val shuffle: Boolean = false,
-    val playbackSpeed: Float = 1f
+    val playbackSpeed: Float = 1f,
+    val volume: Float = 1f,
+    val isLiked: Boolean = false
 )
 
 class PlayerManager(private val context: Context) {
@@ -83,6 +84,20 @@ class PlayerManager(private val context: Context) {
     private val _state = MutableStateFlow(PlayerState())
     val state: StateFlow<PlayerState> = _state.asStateFlow()
 
+    // La posición va en su propio flujo (v1.8): el ticker la actualiza
+    // cada 500 ms y SOLO el slider/la hora del reproductor la leen. Si
+    // fuera parte de PlayerState, cada tick recompondría el reproductor
+    // completo — incluido el fondo a pantalla completa — y el A07 se
+    // lagueaba.
+    private val _positionMs = MutableStateFlow(0L)
+    val positionMs: StateFlow<Long> = _positionMs.asStateFlow()
+
+    // Likes solo en memoria (sin persistir): la clave es título+canal,
+    // porque la URL del stream cambia en cada resolve.
+    private val likedKeys = mutableSetOf<String>()
+    private fun likeKey(track: PlayerTrack) = "${track.title}|${track.channel}"
+    private fun isLiked(track: PlayerTrack) = likeKey(track) in likedKeys
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var tickerJob: Job? = null
     private var originalQueue: List<PlayerTrack> = emptyList()
@@ -104,7 +119,13 @@ class PlayerManager(private val context: Context) {
                 val index = mediaItem?.mediaId?.toIntOrNull() ?: return
                 val queue = _state.value.queue
                 if (index in queue.indices) {
-                    _state.update { it.copy(current = queue[index], currentIndex = index) }
+                    _state.update {
+                        it.copy(
+                            current = queue[index],
+                            currentIndex = index,
+                            isLiked = isLiked(queue[index])
+                        )
+                    }
                 }
                 updatePosition()
             }
@@ -137,7 +158,14 @@ class PlayerManager(private val context: Context) {
         )
         originalQueue = tracks
         _state.update {
-            it.copy(queue = tracks, current = tracks[index], currentIndex = index, shuffle = false, isLoadingStream = false)
+            it.copy(
+                queue = tracks,
+                current = tracks[index],
+                currentIndex = index,
+                shuffle = false,
+                isLoadingStream = false,
+                isLiked = isLiked(tracks[index])
+            )
         }
         applyToPlayer(tracks, index, 0L)
         player.prepare()
@@ -187,7 +215,8 @@ class PlayerManager(private val context: Context) {
                 currentIndex = 0,
                 shuffle = false,
                 isLoadingStream = true,
-                isBuffering = true
+                isBuffering = true,
+                isLiked = isLiked(track)
             )
         }
     }
@@ -265,6 +294,19 @@ class PlayerManager(private val context: Context) {
         player.setPlaybackSpeed(speed)
     }
 
+    fun setVolume(volume: Float) {
+        val clamped = volume.coerceIn(0f, 1f)
+        _state.update { it.copy(volume = clamped) }
+        player.volume = clamped
+    }
+
+    fun toggleLike() {
+        val current = _state.value.current ?: return
+        val key = likeKey(current)
+        if (key in likedKeys) likedKeys.remove(key) else likedKeys.add(key)
+        _state.update { it.copy(isLiked = key in likedKeys) }
+    }
+
     fun seekRelative(seconds: Long) {
         seekTo(player.currentPosition + seconds * 1000L)
     }
@@ -282,7 +324,10 @@ class PlayerManager(private val context: Context) {
         stopTicker()
         player.stop()
         originalQueue = emptyList()
-        _state.update { PlayerState() }
+        _positionMs.value = 0L
+        // El volumen es propiedad del player (persiste entre rolas): no
+        // resetearlo al parar.
+        _state.update { PlayerState(volume = it.volume) }
         runCatching { context.stopService(Intent(context, PlaybackService::class.java)) }
     }
 
@@ -310,13 +355,15 @@ class PlayerManager(private val context: Context) {
 
     private fun updatePosition() {
         // Tras release() el player ya no admite consultas: no dejar que un
-        // ticker tardío tumbe la app con IllegalStateException.
+        // ticker tardío tumbe la app con IllegalStateException. La
+        // posición va a su propio flujo (el slider la lee solo); la
+        // duración solo toca el estado si cambió, para no recomponer el
+        // reproductor entero en cada tick.
         runCatching {
-            _state.update {
-                it.copy(
-                    positionMs = player.currentPosition.coerceAtLeast(0L),
-                    durationMs = player.duration.coerceAtLeast(0L)
-                )
+            _positionMs.value = player.currentPosition.coerceAtLeast(0L)
+            val duration = player.duration.coerceAtLeast(0L)
+            if (duration != _state.value.durationMs) {
+                _state.update { it.copy(durationMs = duration) }
             }
         }
     }

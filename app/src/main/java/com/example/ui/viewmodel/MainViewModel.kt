@@ -90,6 +90,10 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
 
     val playerState: StateFlow<PlayerState> = container.playerManager.state
 
+    // Posición en su propio flujo: solo el slider/la hora del
+    // reproductor la leen, para que el ticker no recomponga todo.
+    val playerPositionMs: StateFlow<Long> = container.playerManager.positionMs
+
     val player: ExoPlayer
         get() = container.playerManager.player
 
@@ -109,6 +113,10 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
     fun toggleShuffle() = container.playerManager.toggleShuffle()
 
     fun setPlaybackSpeed(speed: Float) = container.playerManager.setPlaybackSpeed(speed)
+
+    fun setVolume(volume: Float) = container.playerManager.setVolume(volume)
+
+    fun toggleLike() = container.playerManager.toggleLike()
 
     fun seekRelative(seconds: Long) = container.playerManager.seekRelative(seconds)
 
@@ -731,6 +739,10 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
 
     fun updateIncludeSubtitles(enabled: Boolean) = viewModelScope.launch {
         container.preferencesRepository.setIncludeSubtitles(enabled)
+    }
+
+    fun updateGlassEnabled(enabled: Boolean) = viewModelScope.launch {
+        container.preferencesRepository.setGlassEnabled(enabled)
     }
 
     class Factory(private val container: AppContainer) : ViewModelProvider.Factory {

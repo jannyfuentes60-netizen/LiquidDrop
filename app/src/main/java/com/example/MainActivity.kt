@@ -37,7 +37,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -69,6 +68,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -79,6 +79,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -88,7 +89,6 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -105,8 +105,10 @@ import com.example.ui.backdrop.backdrops.layerBackdrop
 import com.example.ui.backdrop.backdrops.rememberLayerBackdrop
 import com.example.ui.components.ExpressiveFormatMenuOverlay
 import com.example.ui.components.FullPlayerScreen
+import com.example.ui.components.GlassMode
 import com.example.ui.components.LocalAppBackdrop
 import com.example.ui.components.LocalGlassExport
+import com.example.ui.components.LocalGlassMode
 import com.example.ui.components.MiniPlayerBar
 import com.example.ui.components.glassContentColor
 import com.example.ui.components.glassSelectionPill
@@ -185,6 +187,18 @@ private fun LiquidDropMainApp(viewModel: MainViewModel) {
     val playerState by viewModel.playerState.collectAsStateWithLifecycle()
     val isPlayerExpanded by viewModel.isPlayerExpanded.collectAsStateWithLifecycle()
 
+    // Modo de vidrio (v1.8): OFF si el usuario lo apagó en Ajustes,
+    // FROST mientras una lista se desplaza (sin lente, solo esmerilado
+    // 16dp @ 0.25, para no re-renderizar el vidrio en cada frame del
+    // scroll), FULL en reposo. Las pantallas reportan el desplazamiento
+    // con onScrollingChanged.
+    var isScrolling by remember { mutableStateOf(false) }
+    val glassMode = when {
+        !userPrefs.glassEnabled -> GlassMode.OFF
+        isScrolling -> GlassMode.FROST
+        else -> GlassMode.FULL
+    }
+
     val pendingDownloadConfig = remember { mutableStateOf<DownloadConfig?>(null) }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
@@ -252,11 +266,17 @@ private fun LiquidDropMainApp(viewModel: MainViewModel) {
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentDestination = backStackEntry?.destination
 
+    // Al cambiar de pestaña, ninguna lista está desplazándose.
+    LaunchedEffect(currentDestination) { isScrolling = false }
+
     Surface(
         modifier = Modifier.fillMaxSize(),
         color = MaterialTheme.colorScheme.background
     ) {
-        CompositionLocalProvider(LocalAppBackdrop provides appBackdrop) {
+        CompositionLocalProvider(
+            LocalAppBackdrop provides appBackdrop,
+            LocalGlassMode provides glassMode
+        ) {
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
             val isExpandedWidth = maxWidth >= 840.dp
 
@@ -328,6 +348,7 @@ private fun LiquidDropMainApp(viewModel: MainViewModel) {
                                     onCardClick = { item, list -> viewModel.playStream(item, isVideo = false, queueContext = list) },
                                     onVideoClick = { item, list -> viewModel.playStream(item, isVideo = true, queueContext = list) },
                                     onDownloadClick = viewModel::openFormatMenu,
+                                    onScrollingChanged = { isScrolling = it },
                                     bottomContentPadding = PaddingValues(
                                         bottom = if (isExpandedWidth) 24.dp else 104.dp
                                     )
@@ -344,6 +365,7 @@ private fun LiquidDropMainApp(viewModel: MainViewModel) {
                                     onCardClick = { item, list -> viewModel.playStream(item, isVideo = false, queueContext = list) },
                                     onVideoClick = { item, list -> viewModel.playStream(item, isVideo = true, queueContext = list) },
                                     onDownloadClick = viewModel::openFormatMenu,
+                                    onScrollingChanged = { isScrolling = it },
                                     bottomContentPadding = PaddingValues(
                                         bottom = if (isExpandedWidth) 24.dp else 104.dp
                                     )
@@ -358,6 +380,7 @@ private fun LiquidDropMainApp(viewModel: MainViewModel) {
                                     onDeleteRecord = viewModel::deleteDownload,
                                     onClearFinished = viewModel::clearFinishedDownloads,
                                     onPlay = viewModel::playDownload,
+                                    onScrollingChanged = { isScrolling = it },
                                     bottomContentPadding = PaddingValues(
                                         bottom = if (isExpandedWidth) 24.dp else 104.dp
                                     )
@@ -375,6 +398,8 @@ private fun LiquidDropMainApp(viewModel: MainViewModel) {
                                     onAudioBitrateChange = viewModel::updateDefaultAudioBitrate,
                                     onEmbedMetadataChange = viewModel::updateEmbedMetadata,
                                     onIncludeSubtitlesChange = viewModel::updateIncludeSubtitles,
+                                    onGlassEnabledChange = viewModel::updateGlassEnabled,
+                                    onScrollingChanged = { isScrolling = it },
                                     bottomContentPadding = PaddingValues(
                                         bottom = if (isExpandedWidth) 24.dp else 104.dp
                                     )
@@ -427,11 +452,30 @@ private fun LiquidDropMainApp(viewModel: MainViewModel) {
                     animationSpec = glassSpec,
                     label = "pillOffset"
                 )
-                // Retraso del movimiento: 0 en reposo, 1 en pleno viaje.
-                // Estira la pastilla y la vuelve vidrio mientras viaja.
-                val lag = if (tabStepPx > 0f) {
-                    (abs(pillTargetPx - animatedPillOffset) / tabStepPx).coerceIn(0f, 1f)
-                } else 0f
+                // Vidrio sostenido (v1.8): la pastilla es vidrio durante
+                // TODO el viaje y se suelta al aterrizar (92% del
+                // recorrido), en vez de manejarlo con el error del spring
+                // que la apagaba a los ~0.5 s y la dejaba plana en reposo.
+                // derivedStateOf solo avisa cuando el resultado cambia
+                // (0 ↔ 1), así que el spring no recompone la barra en
+                // cada frame del viaje.
+                val pillGlassTarget by remember(selectedIndex) {
+                    derivedStateOf {
+                        val step = if (rowSize.width > 0 && n > 0) {
+                            (rowSize.width + gapPx) / n
+                        } else 0f
+                        val target = if (step > 0f) selectedIndex * step + dragOffset else 0f
+                        val frac = if (step > 0f) {
+                            (abs(target - animatedPillOffset) / step).coerceIn(0f, 1f)
+                        } else 0f
+                        if (frac > 0.08f) 1f else 0f
+                    }
+                }
+                val pillGlass by animateFloatAsState(
+                    targetValue = pillGlassTarget,
+                    animationSpec = tween(durationMillis = 150),
+                    label = "pillGlass"
+                )
                 LaunchedEffect(selectedIndex) {
                     dragOffset = 0f
                     lastHapticTab = selectedIndex
@@ -449,33 +493,6 @@ private fun LiquidDropMainApp(viewModel: MainViewModel) {
                             .liquidGlass(shape = pillShape)
                             .padding(horizontal = 4.dp, vertical = 4.dp)
                     ) {
-                        // Pastilla de selección, detrás de las pestañas.
-                        Box(modifier = Modifier.matchParentSize()) {
-                            Box(
-                                modifier = Modifier
-                                    .offset {
-                                        IntOffset(
-                                            animatedPillOffset.roundToInt(),
-                                            (-lag * 4.5.dp.toPx()).roundToInt()
-                                        )
-                                    }
-                                    .size(
-                                        width = with(density) { tabWidthPx.toDp() },
-                                        height = rowHeightDp + 9.dp * lag
-                                    )
-                                    .scale(
-                                        scaleX = 1f + lag * 0.16f,
-                                        scaleY = 1f - lag * 0.16f * 0.5f
-                                    )
-                                    .glassSelectionPill(
-                                        fillColor = pillFill,
-                                        barGlass = barGlass,
-                                        tabRow = tabRow,
-                                        material = lag,
-                                        glassPresence = lag
-                                    )
-                            )
-                        }
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -540,6 +557,50 @@ private fun LiquidDropMainApp(viewModel: MainViewModel) {
                                 )
                             }
                         }
+                        // Pastilla de selección ENCIMA de las pestañas
+                        // (v1.8, como BitChord): el lente tiene que doblar
+                        // los iconos, y detrás quedaban tapados. La
+                        // pastilla no intercepta toques (no tiene
+                        // clickable): pasan a la fila de pestañas.
+                        Box(
+                            modifier = Modifier
+                                .size(
+                                    width = with(density) { tabWidthPx.toDp() },
+                                    height = rowHeightDp
+                                )
+                                .graphicsLayer {
+                                    // Solo dibujo, sin recomposición: el
+                                    // offset/escala se animan en la capa.
+                                    // El vidrio se congela durante el viaje
+                                    // (pillGlass es 0 o 1 con un fundido de
+                                    // 150 ms al arrancar/aterrizar), así que
+                                    // el lente no se re-renderiza por frame.
+                                    val step = if (rowSize.width > 0 && n > 0) {
+                                        (rowSize.width + gapPx) / n
+                                    } else 0f
+                                    val target = if (step > 0f) {
+                                        selectedIndex * step + dragOffset
+                                    } else 0f
+                                    val travel = if (step > 0f) {
+                                        (abs(target - animatedPillOffset) / step)
+                                            .coerceIn(0f, 1f)
+                                    } else 0f
+                                    val grow = if (rowHeightDp > 0.dp) {
+                                        (9.dp / rowHeightDp) * travel
+                                    } else 0f
+                                    translationX = animatedPillOffset
+                                    translationY = -travel * 4.5.dp.toPx()
+                                    scaleX = 1f + travel * 0.16f
+                                    scaleY = (1f + grow) * (1f - travel * 0.08f)
+                                }
+                                .glassSelectionPill(
+                                    fillColor = pillFill,
+                                    barGlass = barGlass,
+                                    tabRow = tabRow,
+                                    material = pillGlass,
+                                    glassPresence = pillGlass
+                                )
+                        )
                     }
                 }
             }
@@ -605,7 +666,8 @@ private fun LiquidDropMainApp(viewModel: MainViewModel) {
                         onClose = viewModel::closeList,
                         onPlayAll = viewModel::playListFromDetail,
                         onTrackClick = viewModel::playListTrack,
-                        onDownloadClick = viewModel::openFormatMenu
+                        onDownloadClick = viewModel::openFormatMenu,
+                        onScrollingChanged = { isScrolling = it }
                     )
                 }
             }
@@ -620,6 +682,7 @@ private fun LiquidDropMainApp(viewModel: MainViewModel) {
                 }
                 FullPlayerScreen(
                     state = playerState,
+                    positionMs = viewModel.playerPositionMs,
                     player = viewModel.player,
                     onTogglePlay = viewModel::togglePlay,
                     onNext = viewModel::playNext,
@@ -630,7 +693,9 @@ private fun LiquidDropMainApp(viewModel: MainViewModel) {
                     onToggleShuffle = viewModel::toggleShuffle,
                     onSpeedChange = viewModel::setPlaybackSpeed,
                     onSeekRelative = viewModel::seekRelative,
-                    onPlayTrack = viewModel::playQueueTrack
+                    onPlayTrack = viewModel::playQueueTrack,
+                    onVolumeChange = viewModel::setVolume,
+                    onToggleLike = viewModel::toggleLike
                 )
             }
         }

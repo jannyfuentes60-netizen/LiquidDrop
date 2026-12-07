@@ -23,7 +23,11 @@ data class UserDownloadPreferences(
     val defaultVideoHeight: Int = 1080,
     val defaultAudioBitrate: String = "320K",
     val embedMetadata: Boolean = true,
-    val includeSubtitles: Boolean = false
+    val includeSubtitles: Boolean = false,
+    // Vidrio líquido en barra, pastilla, mini reproductor y reproductor
+    // (v1.8): apagado deja las superficies en sólido, más rápido en
+    // teléfonos lentos. El esmerilado al desplazar es automático aparte.
+    val glassEnabled: Boolean = true
 )
 
 class UserPreferencesRepository(private val context: Context) {
@@ -35,6 +39,7 @@ class UserPreferencesRepository(private val context: Context) {
         val DEFAULT_AUDIO_BITRATE = stringPreferencesKey("default_audio_bitrate")
         val EMBED_METADATA = booleanPreferencesKey("embed_metadata")
         val INCLUDE_SUBTITLES = booleanPreferencesKey("include_subtitles")
+        val GLASS_ENABLED = booleanPreferencesKey("glass_enabled")
     }
 
     val preferencesFlow: Flow<UserDownloadPreferences> = context.dataStore.data.map { prefs ->
@@ -51,7 +56,8 @@ class UserPreferencesRepository(private val context: Context) {
             defaultVideoHeight = prefs[Keys.DEFAULT_VIDEO_HEIGHT] ?: 1080,
             defaultAudioBitrate = prefs[Keys.DEFAULT_AUDIO_BITRATE] ?: "320K",
             embedMetadata = prefs[Keys.EMBED_METADATA] ?: true,
-            includeSubtitles = prefs[Keys.INCLUDE_SUBTITLES] ?: false
+            includeSubtitles = prefs[Keys.INCLUDE_SUBTITLES] ?: false,
+            glassEnabled = prefs[Keys.GLASS_ENABLED] ?: true
         )
     }
 
@@ -81,5 +87,9 @@ class UserPreferencesRepository(private val context: Context) {
 
     suspend fun setIncludeSubtitles(enabled: Boolean) {
         context.dataStore.edit { it[Keys.INCLUDE_SUBTITLES] = enabled }
+    }
+
+    suspend fun setGlassEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.GLASS_ENABLED] = enabled }
     }
 }

@@ -66,6 +66,57 @@ private const val WEB_USER_AGENT =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
         "(KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36"
 
+// ANDROID_VR (v1.8): segundo cliente de la rotación. Medido en vivo
+// desde la VM: URLs directas de audio en 0.39 s (Rick Astley: itags
+// 139/140/249/251). ANDROID_MUSIC pide login; TVHTML5_SIMPLY y
+// WEB_EMBEDDED están muertos, así que no entran en la rotación.
+const val ANDROID_VR_USER_AGENT =
+    "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; " +
+        "eureka-user Build/SQ3A.220605.009.A1) gzip"
+
+// Cliente InnerTube para resolver streams por HTTP plano (sin Python):
+// el contexto y los headers con los que se pide el player endpoint.
+// VISIONOS y ANDROID_VR son los dos clientes que hoy devuelven URLs
+// directas de audio sin login.
+private data class InnerTubeClient(
+    val tag: String,
+    val clientName: String,
+    val clientVersion: String,
+    val deviceMake: String,
+    val deviceModel: String,
+    val osName: String,
+    val osVersion: String,
+    val androidSdkVersion: Int?,
+    val userAgent: String,
+    // X-YouTube-Client-Name/Version: solo ANDROID_VR los necesita
+    // (VISIONOS hoy resuelve solo con el User-Agent; no tocarlo).
+    val xClientName: String?,
+    val xClientVersion: String?
+)
+
+private sealed interface PlayerOutcome {
+    data class Url(val url: String) : PlayerOutcome
+    data class NotPlayable(val reason: String) : PlayerOutcome
+    data object NoUrl : PlayerOutcome
+}
+
+// Solo los motivos que PRUEBAN que la rola no se puede reproducir
+// (borrada, privada, con edad, bloqueada por región) son permanentes:
+// esos sí se memorizan 10 min. LOGIN_REQUIRED o UNPLAYABLE con
+// "recargar la página" son del cliente/IP, no de la rola: devuelven
+// NoUrl para que la rotación pruebe el siguiente cliente.
+private fun isPermanentNotPlayable(reason: String): Boolean {
+    val text = reason.lowercase()
+    if (text.contains("age") || text.contains("edad")) return true
+    if (text.contains("unavailable") || text.contains("no disponible")) return true
+    if (text.contains("private") || text.contains("privad")) return true
+    if (text.contains("removed") || text.contains("eliminad")) return true
+    if (text.contains("copyright") || text.contains("derechos")) return true
+    if (text.contains("country") || text.contains("país") || text.contains("pais")) return true
+    if (text.contains("region") || text.contains("región")) return true
+    return false
+}
+
 /**
  * Los headers con los que hay que pedir los bytes de una URL de stream:
  * los del cliente que LA CREÓ, no siempre los de VISIONOS. googlevideo
@@ -81,6 +132,11 @@ fun streamClientHeaders(url: String): Map<String, String> {
         ?.uppercase() ?: return visionOsHeaders()
     return when {
         client.startsWith("VISIONOS") -> visionOsHeaders()
+        client == "ANDROID_VR" -> mapOf(
+            "User-Agent" to ANDROID_VR_USER_AGENT,
+            "X-YouTube-Client-Name" to "28",
+            "X-YouTube-Client-Version" to "1.65.10"
+        )
         client.startsWith("ANDROID") -> mapOf("User-Agent" to ANDROID_USER_AGENT)
         client.startsWith("IOS") -> mapOf("User-Agent" to IOS_USER_AGENT)
         client.startsWith("TVHTML5") -> mapOf(
@@ -676,32 +732,71 @@ class YoutubeDlRepository(private val context: Context) {
         return largestThumbnail(thumbnails)
     }
 
-    /** Lo que devolvió el resolve VISIONOS: URL directa, "no reproducible"
-     * (playabilityStatus != OK: age gate, borrada, región — reintentar no
-     * lo arregla) o sin URL (error de red, sin formatos con URL). */
-    private sealed interface VisionOsOutcome {
-        data class Url(val url: String) : VisionOsOutcome
-        data object NotPlayable : VisionOsOutcome
-        data object NoUrl : VisionOsOutcome
+    /** Lo que devolvió el resolve InnerTube: URL directa, "no reproducible"
+     * PERMANENTE (rola borrada, privada, con edad, bloqueada por región:
+     * reintentar no lo arregla) o sin URL (fallo del cliente, red o sin
+     * formatos con URL: probar el siguiente cliente de la rotación). */
+    private sealed interface PlayerOutcome {
+        data class Url(val url: String) : PlayerOutcome
+        data class NotPlayable(val reason: String) : PlayerOutcome
+        data object NoUrl : PlayerOutcome
     }
 
-    // Resolve RÁPIDO con la API interna de YouTube (youtubei player,
-    // cliente VISIONOS): un solo POST HTTP en Kotlin, sin Python ni
-    // yt-dlp. Verificado: ~0.7 s y 5 audios con URL directa (251, 140,
-    // 250, 139, 249). Los clientes ANDROID/IOS/WEB_REMIX ya NO dan URL
-    // (solo SABR, formatos sin URL), por eso el yt-dlp viejo fallaba y
-    // el resolve con Python tarda ~25 s. Si no hay URL, se usa el
-    // resolve con yt-dlp (plan B). La key es la pública embebida de
-    // YouTube (la usan todos los clientes).
-    private fun resolveViaVisionOs(videoId: String, isVideo: Boolean): VisionOsOutcome {
+    // Los dos clientes de la rotación rápida (v1.8). VISIONOS: medido
+    // 0.45-0.71 s con 5 audios con URL (251, 250, 140, 139, 249).
+    // ANDROID_VR: medido 0.39 s con 4 audios con URL (251, 140, 139, 249).
+    private val visionOsClient = InnerTubeClient(
+        tag = "visionOS",
+        clientName = "VISIONOS",
+        clientVersion = "1.02",
+        deviceMake = "Apple",
+        deviceModel = "RealityDevice17,1",
+        osName = "visionOS",
+        osVersion = "26.5.23O471",
+        androidSdkVersion = null,
+        userAgent = VISIONOS_USER_AGENT,
+        xClientName = null,
+        xClientVersion = null
+    )
+    private val androidVrClient = InnerTubeClient(
+        tag = "androidVR",
+        clientName = "ANDROID_VR",
+        clientVersion = "1.65.10",
+        deviceMake = "Oculus",
+        deviceModel = "Quest 3",
+        osName = "Android",
+        osVersion = "12L",
+        androidSdkVersion = 32,
+        userAgent = ANDROID_VR_USER_AGENT,
+        xClientName = "28",
+        xClientVersion = "1.65.10"
+    )
+
+    // Resolve RÁPIDO con la API interna de YouTube (youtubei player):
+    // un solo POST HTTP en Kotlin por cliente, sin Python ni yt-dlp.
+    // Verificado: VISIONOS ~0.7 s con 5 audios con URL directa (251,
+    // 140, 250, 139, 249); ANDROID_VR 0.39 s con 4 audios (251, 140,
+    // 139, 249). Los clientes ANDROID/IOS/WEB_REMIX ya NO dan URL (solo
+    // SABR, formatos sin URL), por eso el yt-dlp viejo fallaba y el
+    // resolve con Python tarda ~25 s. Si el cliente no da URL, se usa
+    // el siguiente de la rotación; solo como último recurso, yt-dlp
+    // (plan B). La key es la pública embebida de YouTube (la usan todos
+    // los clientes).
+    private fun resolveViaPlayerClient(
+        videoId: String,
+        isVideo: Boolean,
+        client: InnerTubeClient
+    ): PlayerOutcome {
         val url = URL(
             "https://www.youtube.com/youtubei/v1/player" +
                 "?key=AIzaSyAO_FJ2SlqU8Q4STEHLGCilw_Y9_11qcW8"
         )
-        val body = "{\"context\":{\"client\":{\"clientName\":\"VISIONOS\"," +
-            "\"clientVersion\":\"1.02\",\"deviceMake\":\"Apple\"," +
-            "\"deviceModel\":\"RealityDevice17,1\",\"osName\":\"visionOS\"," +
-            "\"osVersion\":\"26.5.23O471\",\"hl\":\"es\",\"gl\":\"MX\"}}," +
+        val body = "{\"context\":{\"client\":{\"clientName\":\"${client.clientName}\"," +
+            "\"clientVersion\":\"${client.clientVersion}\",\"deviceMake\":\"${client.deviceMake}\"," +
+            "\"deviceModel\":\"${client.deviceModel}\",\"osName\":\"${client.osName}\"," +
+            "\"osVersion\":\"${client.osVersion}\"" +
+            (client.androidSdkVersion?.let { ",\"androidSdkVersion\":$it" } ?: "") +
+            ",\"hl\":\"es\",\"gl\":\"MX\"}}," +
             "\"videoId\":\"$videoId\",\"contentCheckOk\":true,\"racyCheckOk\":true}"
         val started = System.currentTimeMillis()
         val connection = (url.openConnection() as HttpURLConnection).apply {
@@ -710,21 +805,39 @@ class YoutubeDlRepository(private val context: Context) {
             readTimeout = 10000
             doOutput = true
             setRequestProperty("Content-Type", "application/json")
-            setRequestProperty("User-Agent", VISIONOS_USER_AGENT)
+            setRequestProperty("User-Agent", client.userAgent)
+            client.xClientName?.let { setRequestProperty("X-YouTube-Client-Name", it) }
+            client.xClientVersion?.let { setRequestProperty("X-YouTube-Client-Version", it) }
         }
         try {
             connection.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
             if (connection.responseCode != HttpURLConnection.HTTP_OK) {
-                AppLog.logAction(context, "visionOS player FALLO: HTTP ${connection.responseCode}")
-                return VisionOsOutcome.NoUrl
+                AppLog.logAction(context, "${client.tag} player FALLO: HTTP ${connection.responseCode}")
+                return PlayerOutcome.NoUrl
             }
             val text = connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
             val root = JSONObject(text)
-            if (root.optJSONObject("playabilityStatus")?.optString("status") != "OK") {
-                AppLog.logAction(context, "visionOS player: no reproducible")
-                return VisionOsOutcome.NotPlayable
+            // (a) LOGUEAR el status real: con "no reproducible" a secas
+            // no se podía distinguir si la rola está borrada, si pide
+            // login o si YouTube solo pidió recargar la página. (b) Solo
+            // lo permanente es NotPlayable; LOGIN_REQUIRED o UNPLAYABLE
+            // ("recargar la página") devuelven NoUrl para que la rotación
+            // pruebe el siguiente cliente en vez de fallar de inmediato.
+            val playability = root.optJSONObject("playabilityStatus")
+            val statusValue = playability?.optString("status") ?: ""
+            if (statusValue != "OK") {
+                val reason = playability?.optString("reason") ?: ""
+                AppLog.logAction(
+                    context,
+                    "${client.tag} player: status=$statusValue reason=$reason"
+                )
+                return if (isPermanentNotPlayable(reason)) {
+                    PlayerOutcome.NotPlayable(reason.ifBlank { statusValue })
+                } else {
+                    PlayerOutcome.NoUrl
+                }
             }
-            val sd = root.optJSONObject("streamingData") ?: return VisionOsOutcome.NoUrl
+            val sd = root.optJSONObject("streamingData") ?: return PlayerOutcome.NoUrl
             val formats = mutableListOf<JSONObject>()
             sd.optJSONArray("adaptiveFormats")?.let { arr ->
                 for (i in 0 until arr.length()) arr.optJSONObject(i)?.let { formats += it }
@@ -747,12 +860,12 @@ class YoutubeDlRepository(private val context: Context) {
                 if (!chosenUrl.isNullOrBlank()) {
                     AppLog.logAction(
                         context,
-                        "visionOS stream: itag ${chosen.optInt("itag")} en ${elapsed}ms"
+                        "${client.tag} stream: itag ${chosen.optInt("itag")} en ${elapsed}ms"
                     )
-                    return VisionOsOutcome.Url(chosenUrl)
+                    return PlayerOutcome.Url(chosenUrl)
                 }
-                AppLog.logAction(context, "visionOS stream: sin audio con URL (${elapsed}ms)")
-                return VisionOsOutcome.NoUrl
+                AppLog.logAction(context, "${client.tag} stream: sin audio con URL (${elapsed}ms)")
+                return PlayerOutcome.NoUrl
             } else {
                 // Video: progresivo ≤720p con audio (mimeType con mp4a) y URL.
                 val video = formats.filter {
@@ -764,23 +877,23 @@ class YoutubeDlRepository(private val context: Context) {
                 if (!videoUrl.isNullOrBlank()) {
                     AppLog.logAction(
                         context,
-                        "visionOS video: ${video.optInt("width")}p en ${elapsed}ms"
+                        "${client.tag} video: ${video.optInt("width")}p en ${elapsed}ms"
                     )
-                    return VisionOsOutcome.Url(videoUrl)
+                    return PlayerOutcome.Url(videoUrl)
                 }
                 // Sin progresivo: manifest DASH o HLS (ExoPlayer los reproduce).
                 val manifest = sd.optString("dashManifestUrl").takeIf { it.isNotBlank() }
                     ?: sd.optString("hlsManifestUrl").takeIf { it.isNotBlank() }
                 if (manifest != null) {
-                    AppLog.logAction(context, "visionOS video: manifest en ${elapsed}ms")
-                    return VisionOsOutcome.Url(manifest)
+                    AppLog.logAction(context, "${client.tag} video: manifest en ${elapsed}ms")
+                    return PlayerOutcome.Url(manifest)
                 }
-                AppLog.logAction(context, "visionOS video: sin formato con URL (${elapsed}ms)")
-                return VisionOsOutcome.NoUrl
+                AppLog.logAction(context, "${client.tag} video: sin formato con URL (${elapsed}ms)")
+                return PlayerOutcome.NoUrl
             }
         } catch (e: Exception) {
-            AppLog.logAction(context, "visionOS player FALLO: ${e.message}")
-            return VisionOsOutcome.NoUrl
+            AppLog.logAction(context, "${client.tag} player FALLO: ${e.message}")
+            return PlayerOutcome.NoUrl
         } finally {
             connection.disconnect()
         }
@@ -886,7 +999,9 @@ class YoutubeDlRepository(private val context: Context) {
         val cacheKey = "${media.id}:${if (isVideo) "v" else "a"}"
         unplayableReason(cacheKey)?.let { reason ->
             AppLog.logAction(context, "stream no reproducible (memoria 10 min): $reason")
-            return Result.failure(IllegalStateException("No reproducible: $reason"))
+            // La razón guardada ya lleva el prefijo ("No reproducible:
+            // <motivo>"): no volver a ponerlo o saldría duplicado.
+            return Result.failure(IllegalStateException(reason))
         }
         // putIfAbsent: el que pierde la carrera espera al walk del ganador
         // en vez de arrancar el suyo. Lazy para que el Deferred descartado
@@ -905,14 +1020,16 @@ class YoutubeDlRepository(private val context: Context) {
         return winner.await()
     }
 
-    // El resolve de verdad: escalera de 3 intentos con 3 perfiles de
-    // cliente (BitChord INNERTUBEX_ATTEMPTS = 3), cada URL con su probe
-    // antes de aceptarla. Verificado 2026-12-06 contra youtubei: de los
-    // perfiles crudos solo VISIONOS devuelve URL directa de audio (TVHTML5
-    // y WEB dan UNPLAYABLE sin PoToken; IOS y ANDROID dan OK pero solo
-    // SABR, sin URL), así que los intentos 2 y 3 son yt-dlp con sus
-    // clientes android y web. Si VISIONOS dice "no reproducible" (age
-    // gate, borrada, región) se falla DE INMEDIATO sin quemar yt-dlp.
+    // El resolve de verdad: escalera de 4 intentos (BitChord
+    // INNERTUBEX_ATTEMPTS = 3, aquí 2 InnerTube + 2 yt-dlp), cada URL con
+    // su probe antes de aceptarla. Verificado 2026-12-06 contra youtubei:
+    // de los perfiles crudos VISIONOS y ANDROID_VR devuelven URL directa
+    // de audio (TVHTML5 y WEB dan UNPLAYABLE sin PoToken; IOS y ANDROID
+    // dan OK pero solo SABR, sin URL), así que los intentos 3 y 4 son
+    // yt-dlp con sus clientes android y web. Solo si un cliente dice
+    // "no reproducible" PERMANENTE (age gate, borrada, región) se falla
+    // DE INMEDIATO sin quemar yt-dlp; un fallo de cliente (LOGIN_REQUIRED,
+    // UNPLAYABLE "recargar la página") cae al siguiente intento.
     private suspend fun doResolveStreamUrl(media: MediaItem, isVideo: Boolean): Result<String> =
         withContext(Dispatchers.IO) {
             runCatching {
@@ -926,36 +1043,45 @@ class YoutubeDlRepository(private val context: Context) {
                 val videoId = media.id.takeIf { it.matches(Regex("[\\w-]{11}")) }
                     ?: extractVideoId(media.webpageUrl)
 
-                // 1) visionOS: rápido y sin motor. La URL pasa por el
-                // probe (headers del cliente que la creó): si googlevideo
-                // no sirve los bytes, se cae al plan B en vez de dejar la
-                // rola cargando para siempre. Si dice "no reproducible",
-                // no se intenta nada más: reintentar no lo arregla.
-                val fastOutcome = videoId?.let {
-                    runCatching { resolveViaVisionOs(it, isVideo) }.getOrNull()
-                }
-                when (fastOutcome) {
-                    is VisionOsOutcome.Url -> {
-                        if (probeStreamUrl(fastOutcome.url, isVideo)) {
-                            synchronized(streamCache) {
-                                streamCache[cacheKey] = CachedStream(fastOutcome.url, now)
+                // 1) y 2) InnerTube por HTTP plano (VISIONOS → ANDROID_VR):
+                // rápido y sin motor. La URL pasa por el probe (headers
+                // del cliente que la creó): si googlevideo no sirve los
+                // bytes, se cae al siguiente intento en vez de dejar la
+                // rola cargando para siempre.
+                if (videoId != null) {
+                    for (client in listOf(visionOsClient, androidVrClient)) {
+                        val fastOutcome = runCatching {
+                            resolveViaPlayerClient(videoId, isVideo, client)
+                        }.getOrNull()
+                        when (fastOutcome) {
+                            is PlayerOutcome.Url -> {
+                                if (probeStreamUrl(fastOutcome.url, isVideo)) {
+                                    synchronized(streamCache) {
+                                        streamCache[cacheKey] = CachedStream(fastOutcome.url, now)
+                                    }
+                                    return@runCatching fastOutcome.url
+                                }
+                                AppLog.logAction(
+                                    context,
+                                    "${client.tag} URL no pasó el probe, cae al siguiente intento"
+                                )
                             }
-                            return@runCatching fastOutcome.url
+                            is PlayerOutcome.NotPlayable -> {
+                                error("No reproducible: ${fastOutcome.reason}")
+                            }
+                            else -> {
+                                // NoUrl: el cliente no dio URL pero la rola
+                                // puede existir; cae al siguiente cliente.
+                                AppLog.logAction(
+                                    context,
+                                    "${client.tag} player: sin URL, cae al siguiente cliente"
+                                )
+                            }
                         }
-                        AppLog.logAction(
-                            context,
-                            "visionOS URL no pasó el probe, cae a yt-dlp"
-                        )
-                    }
-                    VisionOsOutcome.NotPlayable -> {
-                        error("No reproducible")
-                    }
-                    else -> {
-                        // NoUrl (o sin videoId): cae al plan B.
                     }
                 }
 
-                // 2) y 3) Plan B: yt-dlp -g con dos perfiles de cliente
+                // 3) y 4) Plan B: yt-dlp -g con dos perfiles de cliente
                 // (android, luego web). Cada URL pasa por el probe con
                 // LOS headers de su cliente: si googlevideo no sirve los
                 // bytes con esos headers, el intento cuenta como fallido
@@ -984,7 +1110,7 @@ class YoutubeDlRepository(private val context: Context) {
                     AppLog.logAction(
                         context,
                         "yt-dlp stream: ${media.title} (${if (isVideo) "video" else "audio"}) " +
-                            "perfil $playerClient (intento ${attempt + 2}/3)"
+                            "perfil $playerClient (intento ${attempt + 3}/4)"
                     )
                     val outcome = runCatching {
                         val response = YoutubeDL.getInstance().execute(request)
@@ -1010,7 +1136,7 @@ class YoutubeDlRepository(private val context: Context) {
                 throw lastError ?: error("No se pudo resolver el stream")
             }.onFailure {
                 // Memoria de "no reproducible" SOLO para el fallo
-                // permanente (VISIONOS dijo NotPlayable: age gate, borrada,
+                // permanente (un cliente InnerTube dijo NotPlayable: age gate, borrada,
                 // región): un fallo de red o de probe es transitorio y NO
                 // se memoriza — si no, un parpadeo de red dejaría la rola
                 // bloqueada 10 min aunque ya haya vuelto la conexión.

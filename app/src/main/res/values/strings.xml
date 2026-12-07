@@ -29,6 +29,7 @@
     <string name="label_quality">Calidad</string>
     <string name="label_embed_metadata">Incrustar portada y metadatos</string>
     <string name="label_subtitles">Incluir subtítulos</string>
+    <string name="label_glass">Vidrio líquido (apagado = más rápido)</string>
     <string name="label_download_now">Descargar ahora</string>
     <string name="label_cancel">Cancelar</string>
     <string name="label_retry">Reintentar</string>

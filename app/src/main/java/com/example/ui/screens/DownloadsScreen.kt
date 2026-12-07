@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -43,6 +44,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -74,6 +76,7 @@ fun DownloadsScreen(
     onDeleteRecord: (String) -> Unit,
     onClearFinished: () -> Unit,
     onPlay: (DownloadEntity) -> Unit,
+    onScrollingChanged: (Boolean) -> Unit = {},
     bottomContentPadding: PaddingValues = PaddingValues(bottom = 104.dp),
     modifier: Modifier = Modifier
 ) {
@@ -87,7 +90,15 @@ fun DownloadsScreen(
         status != DownloadStatus.QUEUED && status != DownloadStatus.DOWNLOADING
     }
 
+    // Mientras la lista se desplaza, el vidrio pasa a esmerilado
+    // (sin lente) para no re-renderizar en cada frame del scroll.
+    val listState = rememberLazyListState()
+    LaunchedEffect(listState.isScrollInProgress) {
+        onScrollingChanged(listState.isScrollInProgress)
+    }
+
     LazyColumn(
+        state = listState,
         modifier = modifier
             .fillMaxSize()
             .statusBarsPadding(),

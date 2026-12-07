@@ -54,6 +54,22 @@ val LocalAppBackdrop = compositionLocalOf<Backdrop?> { null }
 val LocalLiquidGlassEnabled = staticCompositionLocalOf { true }
 
 /**
+ * Modo de vidrio de la app (v1.8, como el glassPerformance /
+ * reduceDynamicBlur de BitChord):
+ * - FULL: vidrio completo (blur + lente) en barra, pastilla y mini
+ *   reproductor. Es el modo normal.
+ * - FROST: mientras se desplaza una lista — sin lente, solo esmerilado
+ *   16dp @ 0.25 (el camino barato de `frost`), para no re-grabar el
+ *   backdrop ni re-renderizar la lente en cada frame del scroll.
+ * - OFF: interruptor de Ajustes — superficies en sólido, sin vidrio.
+ * MainActivity lo calcula (OFF del usuario, FROST al desplazar) y lo
+ * provee a toda la app.
+ */
+enum class GlassMode { FULL, FROST, OFF }
+
+val LocalGlassMode = compositionLocalOf { GlassMode.FULL }
+
+/**
  * Donde una superficie de vidrio también exporta el vidrio que dibuja
  * (su rebanada ya difuminada y teñida, sin borde ni sombra) para que
  * una lente encima refracte ESA superficie en vez de la página de
@@ -151,7 +167,11 @@ fun Modifier.liquidGlass(
     /** Esmerilado sin lente (superficies grandes / gama baja). */
     frost: Boolean = false,
 ): Modifier {
-    if (!LocalLiquidGlassEnabled.current || !isGlassSupported()) {
+    // OFF (interruptor de Ajustes): sólido, sin vidrio. FROST
+    // (desplazando una lista): sin lente, solo esmerilado 16dp @ 0.25.
+    val glassMode = LocalGlassMode.current
+    val effectiveFrost = frost || glassMode == GlassMode.FROST
+    if (!LocalLiquidGlassEnabled.current || !isGlassSupported() || glassMode == GlassMode.OFF) {
         return background(MaterialTheme.colorScheme.surface, shape)
             .border(GLASS_EDGE_WIDTH, GLASS_EDGE_COLOR, shape)
     }
@@ -160,8 +180,8 @@ fun Modifier.liquidGlass(
             .border(GLASS_EDGE_WIDTH, GLASS_EDGE_COLOR, shape)
     val exportedBackdrop = LocalGlassExport.current
     val density = LocalDensity.current
-    val resolutionScale = if (frost) FROST_RESOLUTION_SCALE else GLASS_RESOLUTION_SCALE
-    val blurRadiusDp = if (frost) FROST_BLUR_RADIUS_DP else BLUR_RADIUS_DP
+    val resolutionScale = if (effectiveFrost) FROST_RESOLUTION_SCALE else GLASS_RESOLUTION_SCALE
+    val blurRadiusDp = if (effectiveFrost) FROST_BLUR_RADIUS_DP else BLUR_RADIUS_DP
     val blurPx = with(density) { blurRadiusDp.dp.toPx() } * resolutionScale
     val lensHeightPx = with(density) { (LENS_HEIGHT * LENS_MAX_DP).dp.toPx() } * resolutionScale
     val lensAmountPx = with(density) { (LENS_AMOUNT * LENS_MAX_DP).dp.toPx() } * resolutionScale
@@ -178,12 +198,15 @@ fun Modifier.liquidGlass(
         effects = {
             colorControls(saturation = 1f + 0.5f * VIBRANCY)
             blur(blurPx)
-            if (!frost && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (!effectiveFrost && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 lens(
                     refractionHeight = lensHeightPx,
                     refractionAmount = lensAmountPx,
                     depthEffect = true,
-                    chromaticAberration = true,
+                    // Sin aberración cromática aquí: es el shader más
+                    // caro y la barra/mini reproductor se mueven en cada
+                    // frame del scroll. Queda solo en la pastilla.
+                    chromaticAberration = false,
                 )
             }
         },
@@ -256,11 +279,12 @@ fun Modifier.liquidGlassRim(shape: CornerBasedShape): Modifier {
  * aterrizar vuelve a ser el relleno plano. [glassPresence] es cuánto
  * del vidrio queda visible. v1.7: lente al nivel del vidrio general de
  * BitChord (24dp de alto / 28dp de desplazamiento — el LENS_MAX_DP es
- * 48dp, el doble de los 12dp/14dp de la v1.6), blur propio de 6dp solo
- * en la pastilla (la barra completa NO sube su blur: el A07 no lo
- * aguantaría), highlight superior más ancho y brillante + sombra
- * interior para el efecto 3D, y sombra de contacto más profunda.
- * La pastilla es pequeña, así que todo esto cuesta poco GPU.
+ * 48dp, el doble de los 12dp/14dp de la v1.6), highlight superior más
+ * ancho y brillante + sombra interior para el efecto 3D, y sombra de
+ * contacto más profunda. v1.8: SIN blur previo al lente (el blur antes
+ * de refractar ablanda justo los bordes; la pastilla de BitChord no
+ * tiene blur, solo lente). La pastilla es pequeña, así que todo esto
+ * cuesta poco GPU.
  *
  * La pastilla refracta, de abajo a arriba: la página, el vidrio de la
  * barra ([barGlass]), el relleno y la fila de pestañas ([tabRow]).
@@ -279,6 +303,11 @@ fun Modifier.glassSelectionPill(
     val shape = remember { androidx.compose.foundation.shape.RoundedCornerShape(percent = 50) }
     val page = LocalAppBackdrop.current
         ?: return background(fillColor, shape)
+    // Modo FROST (desplazando una lista) u OFF (Ajustes): la pastilla
+    // es un simple relleno, sin lente ni backdrop.
+    if (LocalGlassMode.current != GlassMode.FULL) {
+        return background(fillColor, shape)
+    }
     val density = LocalDensity.current
     val backdrop = remember(page, barGlass, tabRow, fillColor, frost) {
         GlassPillBackdrop(page, barGlass, tabRow) {
@@ -288,16 +317,13 @@ fun Modifier.glassSelectionPill(
     }
     val lensHeightPx = with(density) { PILL_LENS_HEIGHT_DP.dp.toPx() * glassPresence }
     val lensAmountPx = with(density) { PILL_LENS_AMOUNT_DP.dp.toPx() * material }
-    val pillBlurPx = with(density) { PILL_BLUR_RADIUS_DP.dp.toPx() }
     return drawBackdrop(
         backdrop = backdrop,
         shape = { shape },
         effects = {
-            if (!frost) {
-                // Blur solo en la pastilla: ablanda lo que la lente dobla
-                // (la barra y las pestañas grabadas) sin tocar la barra.
-                blur(pillBlurPx)
-            }
+            // v1.8: SIN blur previo al lente — el blur antes de refractar
+            // ablanda justo los bordes que la lente debería doblar (la
+            // pastilla de BitChord no tiene blur, solo lente).
             if (!frost && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 lens(
                     refractionHeight = lensHeightPx,
@@ -329,11 +355,10 @@ private fun rimOf(presence: Float): Float = ((presence - 0.45f) / 0.55f).coerceI
  * Valores de la lente de la pastilla (v1.7, antes 12dp/14dp): la altura
  * es el nivel del vidrio general de BitChord (0.5 × LENS_MAX_DP 48dp) y
  * el desplazamiento un poco mayor, para que el lente doble el contenido
- * justo en el borde de la pastilla. El blur es solo de la pastilla.
+ * justo en el borde de la pastilla. Sin blur previo (v1.8).
  */
 private const val PILL_LENS_HEIGHT_DP = 24f
 private const val PILL_LENS_AMOUNT_DP = 28f
-private const val PILL_BLUR_RADIUS_DP = 6f
 
 /** Highlight superior más marcado: trazo de 1dp (el doble del Default)
  * y luz blanca al 65% (Default: 50%) en el mismo ángulo de 45°. */

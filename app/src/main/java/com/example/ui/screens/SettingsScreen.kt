@@ -12,9 +12,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Audiotrack
+import androidx.compose.material.icons.rounded.BlurOn
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.HighQuality
 import androidx.compose.material.icons.rounded.Movie
@@ -26,6 +28,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -53,10 +56,20 @@ fun SettingsScreen(
     onAudioBitrateChange: (String) -> Unit,
     onEmbedMetadataChange: (Boolean) -> Unit,
     onIncludeSubtitlesChange: (Boolean) -> Unit,
+    onGlassEnabledChange: (Boolean) -> Unit,
+    onScrollingChanged: (Boolean) -> Unit = {},
     bottomContentPadding: PaddingValues = PaddingValues(bottom = 104.dp),
     modifier: Modifier = Modifier
 ) {
+    // Mientras la lista se desplaza, el vidrio pasa a esmerilado
+    // (sin lente) para no re-renderizar en cada frame del scroll.
+    val listState = rememberLazyListState()
+    LaunchedEffect(listState.isScrollInProgress) {
+        onScrollingChanged(listState.isScrollInProgress)
+    }
+
     LazyColumn(
+        state = listState,
         modifier = modifier
             .fillMaxSize()
             .statusBarsPadding(),
@@ -239,6 +252,17 @@ fun SettingsScreen(
                         onCheckedChange = onIncludeSubtitlesChange,
                         icon = Icons.Rounded.Subtitles,
                         testTag = "settings_toggle_subtitles"
+                    )
+
+                    // Vidrio líquido (v1.8): apagado deja la barra, la
+                    // pastilla y el mini reproductor en sólido — más
+                    // rápido en teléfonos lentos.
+                    ExpressiveSwitchRow(
+                        title = stringResource(R.string.label_glass),
+                        checked = preferences.glassEnabled,
+                        onCheckedChange = onGlassEnabledChange,
+                        icon = Icons.Rounded.BlurOn,
+                        testTag = "settings_toggle_glass"
                     )
                 }
             }

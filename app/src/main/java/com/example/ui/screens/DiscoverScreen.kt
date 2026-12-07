@@ -19,6 +19,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -31,6 +32,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -56,6 +58,7 @@ fun DiscoverScreen(
     onCardClick: (MediaItem, List<MediaItem>) -> Unit,
     onVideoClick: (MediaItem, List<MediaItem>) -> Unit,
     onDownloadClick: (MediaItem) -> Unit,
+    onScrollingChanged: (Boolean) -> Unit = {},
     bottomContentPadding: PaddingValues = PaddingValues(bottom = 104.dp),
     modifier: Modifier = Modifier
 ) {
@@ -66,8 +69,16 @@ fun DiscoverScreen(
     ) {
         val columns = if (maxWidth >= 680.dp) 2 else 1
 
+        // Mientras la lista se desplaza, el vidrio pasa a esmerilado
+        // (sin lente) para no re-renderizar en cada frame del scroll.
+        val gridState = rememberLazyGridState()
+        LaunchedEffect(gridState.isScrollInProgress) {
+            onScrollingChanged(gridState.isScrollInProgress)
+        }
+
         LazyVerticalGrid(
             columns = GridCells.Fixed(columns),
+            state = gridState,
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(
                 start = 16.dp,
