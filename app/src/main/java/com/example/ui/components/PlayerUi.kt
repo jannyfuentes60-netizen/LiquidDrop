@@ -1770,7 +1770,7 @@ private fun SweptLyricLine(
                         val featherEnd = (revealX / width).coerceIn(0f, 1f)
                         drawRect(
                             brush = Brush.horizontalGradient(
-                                colorStops = arrayOf(
+                                colorStops = *arrayOf(
                                     0f to Color.Black,
                                     featherStart to Color.Black,
                                     featherEnd to Color.Transparent,
