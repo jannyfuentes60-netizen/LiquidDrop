@@ -11,7 +11,10 @@ plugins {
 
 android {
   namespace = "com.example"
-  compileSdk { version = release(36) { minorApiLevel = 1 } }
+  // v1.9.1: InnerTubeX 0.13.2, quackjs 0.1.4 y okhttp 5.5.0 exigen
+  // compilar contra API 37 o superior (checkDebugAarMetadata del build
+  // #59); la app estaba en 36.1. targetSdk se queda en 36.
+  compileSdk { version = release(37) }
 
   defaultConfig {
     applicationId = "com.aistudio.liquiddrop.vrmxkp"
