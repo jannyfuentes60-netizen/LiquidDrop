@@ -96,12 +96,13 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -117,6 +118,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.BaselineShift
@@ -1901,6 +1903,12 @@ private fun lyricLineEndMs(lines: List<LyricLine>, index: Int): Long {
 // alfa, blur, escala y scroll.
 private val LYRIC_CHANGE_EASING = CubicBezierEasing(0.41f, 0f, 0.12f, 0.99f)
 
+// Alfa de lo no cantado (v1.10.5, como BitChord): en líneas SIN
+// tiempos por palabra, lo cantado/activo va a 1f y lo no cantado a
+// 0.45f. Solo aplica con tiempos por línea; la letra plana (sin
+// tiempos) no distingue cantado/no cantado.
+private const val UNSUNG_ALPHA = 0.45f
+
 @Composable
 private fun LyricsLines(
     lines: List<LyricLine>,
@@ -1982,15 +1990,16 @@ private fun LyricsLines(
             lastManualScrollMs = System.currentTimeMillis()
         }
     }
-    // Si el usuario desplazó a mano hace menos de 5 s, todo se aplana
-    // a 0.8 (como BitChord); si no, la línea se atenúa por distancia a
-    // la actual con el falloff de BitChord en teléfono:
-    // 1 / 0.74 / 0.6 / 0.48 / 0.4 / 0.34, con desenfoque por distancia
-    // [0, 1, 1, 1.7, 2.4]dp — OJO: la vecina a distancia 1 lleva 1dp
-    // de blur en BitChord (antes aquí llevaba 0dp y se veía prendida).
-    // El falloff solo atenúa: la única iluminada es la activa, porque
-    // el barrido (la capa brillante) solo se dibuja en ella — una
-    // vecina a 0.74 sin barrido se ve tenue, no prendida.
+    // (v1.10.5, diagnóstico con datos reales de Unison/BbY WOW): el
+    // falloff de la v1.10.4 PRENDÍA 3 líneas a la vez — el 92.6% del
+    // tiempo había 3 líneas con alfa ≥ 0.70, y la jerarquía estaba
+    // INVERTIDA: lo no cantado de la activa iba a 0.45 mientras las
+    // vecinas iban a 0.74. Falloff nuevo (decisión propia, NO de
+    // BitChord: BitChord permite varias activas en solapes/duetos):
+    // activa 1f; distancia 1 → 0.32f; 2 → 0.25f; 3 → 0.20f; 4 → 0.17f;
+    // resto → 0.14f. Blur por distancia [0, 2, 3, 4, 5]dp. Si el
+    // usuario desplazó a mano hace menos de 5 s, todo se aplana a
+    // 0.55f (antes 0.8f, que también prendía las vecinas).
     val manualRecently = System.currentTimeMillis() - lastManualScrollMs < 5000L
     // Padding de lista (v1.10.4, como BitChord): arriba 40dp −
     // GLOW_ROOM = 30dp (el caption ya no flota encima, así que el
@@ -2017,12 +2026,12 @@ private fun LyricsLines(
             val targetAlpha = when {
                 !hasTiming -> 0.75f
                 isActive -> 1f
-                manualRecently -> 0.8f
-                distance <= 1 -> 0.74f
-                distance == 2 -> 0.6f
-                distance == 3 -> 0.48f
-                distance == 4 -> 0.4f
-                else -> 0.34f
+                manualRecently -> 0.55f
+                distance == 1 -> 0.32f
+                distance == 2 -> 0.25f
+                distance == 3 -> 0.20f
+                distance == 4 -> 0.17f
+                else -> 0.14f
             }
             // v1.10.2 (punto 3): transiciones suaves al cambiar de
             // línea — alfa, escala y elevación animadas, no un cambio
@@ -2037,25 +2046,30 @@ private fun LyricsLines(
             // tamaño. El levantamiento de 2dp ya NO va en toda la
             // línea (eso era la v1.10.3): va solo en la palabra que se
             // canta, dentro de SweptLyricLine (WORD_RISE).
+            // v1.10.5: crossfade de 200 ms (antes 400 ms): el tween
+            // largo dejaba la línea saliente prendida mientras la
+            // entrante ya se iluminaba, y se veían dos barridas a la
+            // vez en cada cambio de línea.
             val alpha by animateFloatAsState(
                 targetValue = targetAlpha,
-                animationSpec = tween(400, easing = LYRIC_CHANGE_EASING),
+                animationSpec = tween(200, easing = LYRIC_CHANGE_EASING),
                 label = "lyricAlpha"
             )
             val scale by animateFloatAsState(
                 targetValue = if (isActive) 1f else 0.98f,
-                animationSpec = tween(400, easing = LYRIC_CHANGE_EASING),
+                animationSpec = tween(200, easing = LYRIC_CHANGE_EASING),
                 label = "lyricScale"
             )
             val blurDp by animateDpAsState(
                 targetValue = when {
                     !hasTiming -> 0.dp
                     distance == 0 -> 0.dp
-                    distance <= 2 -> 1.dp
-                    distance == 3 -> 1.7.dp
-                    else -> 2.4.dp
+                    distance == 1 -> 2.dp
+                    distance == 2 -> 3.dp
+                    distance == 3 -> 4.dp
+                    else -> 5.dp
                 },
-                animationSpec = tween(400, easing = LYRIC_CHANGE_EASING),
+                animationSpec = tween(200, easing = LYRIC_CHANGE_EASING),
                 label = "lyricBlur"
             )
             val lineModifier = Modifier
@@ -2078,7 +2092,8 @@ private fun LyricsLines(
                 )
             if (line.words.isNotEmpty()) {
                 // Karaoke palabra por palabra (punto 5): barrido con
-                // feather sobre los tiempos por palabra. La capa
+                // máscara por palabra sobre los tiempos por palabra
+                // (v1.10.5: Path de rects con el layout real). La capa
                 // brillante solo se dibuja en la línea activa.
                 SweptLyricLine(
                     line = line,
@@ -2095,6 +2110,11 @@ private fun LyricsLines(
                     // letterSpacing −0.4sp sincronizada, −0.25sp
                     // plana. Alineación Start (End solo RTL/dueto,
                     // que esta app no trae).
+                    // (v1.10.5): sin tiempos por palabra no hay
+                    // barrido, pero sí cantado/no cantado a nivel de
+                    // línea: la activa va a 1f y las demás a
+                    // UNSUNG_ALPHA (antes todas iban en blanco pleno
+                    // y solo las atenuaba el falloff del item).
                     style = MaterialTheme.typography.titleLarge.copy(
                         fontSize = if (hasTiming) 34.sp else 30.sp,
                         lineHeight = if (hasTiming) 41.sp else 38.sp,
@@ -2102,7 +2122,9 @@ private fun LyricsLines(
                         letterSpacing = if (hasTiming) (-0.4).sp else (-0.25).sp,
                         textAlign = TextAlign.Start
                     ),
-                    color = Color.White,
+                    color = Color.White.copy(
+                        alpha = if (!hasTiming || isActive) 1f else UNSUNG_ALPHA
+                    ),
                     modifier = lineModifier
                 )
             }
@@ -2112,14 +2134,17 @@ private fun LyricsLines(
 }
 
 // Línea con barrido karaoke (v1.10.2, punto 5, como el
-// SweptLyricLine de BitChord): TRES capas del mismo texto — (1) la
+// SweptLyricLine de BitChord): DOS capas del mismo texto — (1) la
 // tenue de base (lo que falta por cantar), (2) la iluminada
-// recortada por el barrido según los caracteres cantados, con
-// feather de 30dp por delante (WIPE_FEATHER). La copia iluminada se
-// dibuja en capa offscreen para que la máscara DstIn no borre la
-// tenue de debajo. Solo se usa cuando la letra trae tiempos por
-// palabra; si solo hay tiempos por línea, el resaltado por línea
-// sigue como antes.
+// recortada por el barrido. La copia iluminada se dibuja en capa
+// offscreen. (v1.10.5) La máscara ya NO es un gradiente horizontal
+// sobre el ancho de la fila con feather de 30dp (WIPE_FEATHER): es
+// un Path de rects por palabra, calculado con el TextLayoutResult
+// real (onTextLayout en ambas capas), así el barrido sigue los
+// renglones del texto y cada palabra se revela según su propio
+// intervalo. Solo se usa cuando la letra trae tiempos por palabra;
+// si solo hay tiempos por línea, el resaltado por línea sigue como
+// antes (UNSUNG_ALPHA).
 // Voz de fondo y sub-letra (v1.10.3, punto 3, valores de BitChord):
 // backing 23sp / 29sp alpha 0.72; sub-letra (traducción/romanización)
 // 20sp / 25sp Bold alpha 0.85, offset y −6dp. NO SE DIBUJAN: el modelo
@@ -2138,7 +2163,14 @@ private fun SweptLyricLine(
     isActive: Boolean,
     modifier: Modifier = Modifier
 ) {
-    val density = LocalDensity.current
+    // Layout real del texto (v1.10.5): se captura con onTextLayout en
+    // AMBOS Text (tenue y brillante, mismo texto y estilo) para que la
+    // máscara del barrido siga el flujo real del texto — renglones y
+    // saltos de línea incluidos. La causa 2 del fallo de la v1.10.4
+    // era que el gradiente horizontal sobre el ancho de la fila no
+    // sabía dónde terminaba cada renglón.
+    var dimLayout by remember { mutableStateOf<TextLayoutResult?>(null) }
+    var brightLayout by remember { mutableStateOf<TextLayoutResult?>(null) }
     // (v1.10.4, como BitChord): la línea sincronizada es 34sp / 41sp
     // ExtraBold SIEMPRE, activa e inactiva con el mismo tamaño.
     val textStyle = MaterialTheme.typography.titleLarge.copy(
@@ -2219,8 +2251,12 @@ private fun SweptLyricLine(
         Text(
             text = sweptText,
             style = textStyle,
-            color = Color.White.copy(alpha = 0.45f),
-            modifier = Modifier.fillMaxWidth()
+            // (v1.10.5): base tenue de la activa 0.40 (antes 0.45) para
+            // más contraste contra la capa brillante, que ahora es la
+            // única que se ilumina de verdad.
+            color = Color.White.copy(alpha = 0.40f),
+            modifier = Modifier.fillMaxWidth(),
+            onTextLayout = { dimLayout = it }
         )
         Text(
             text = sweptText,
@@ -2232,47 +2268,87 @@ private fun SweptLyricLine(
                     compositingStrategy = CompositingStrategy.Offscreen
                 }
                 .drawWithContent {
-                    drawContent()
-                    // Barrido CONTINUO (BitChord, v1.10.3 punto 2): dos
-                    // copias del texto con clip continuo + pluma de 30dp
-                    // (DstIn). NUNCA colorear palabra por palabra: eso
-                    // producía el flicker y los tirones. La fracción
-                    // cantada se calcula aquí, en fase de dibujo, del
-                    // estado suave — cada frame re-dibuja, no recompone.
+                    val layout = brightLayout ?: dimLayout
+                    // Sin layout todavía (primer frame): no se dibuja
+                    // la capa brillante; la tenue de debajo sigue
+                    // visible, así que no hay flash.
+                    if (layout == null) return@drawWithContent
+                    // Barrido por PALABRA con la geometría real del
+                    // texto (v1.10.5): un Path de rects por palabra,
+                    // recortado con clipPath. Cada palabra se revela
+                    // según su propio intervalo [startMs, endMs): 0
+                    // antes, 1 después, interpolada dentro. Así la
+                    // fracción llega a 1.0 exacto al terminar la
+                    // palabra (F2: el denominador viejo contaba los
+                    // espacios entre palabras y el máximo era 0.94),
+                    // una línea corta ("Baby") ya no se ve 100%
+                    // iluminada con fracción 0.2, y los dos renglones
+                    // de una línea envuelta ya no se prenden a la vez.
+                    // Sin gradiente horizontal sobre el ancho de la
+                    // fila y sin feather: el borde del barrido cae
+                    // entre caracteres, no a mitad de palabra.
                     val positionMs = position.value
-                    val totalChars = line.text.length.coerceAtLeast(1)
-                    var revealed = 0f
-                    for (word in line.words) {
-                        when {
-                            positionMs >= word.endMs -> revealed += word.text.length
-                            positionMs > word.startMs -> {
-                                val span = (word.endMs - word.startMs).coerceAtLeast(1L)
-                                revealed += word.text.length *
-                                    (positionMs - word.startMs).toFloat() / span
+                    val path = Path()
+                    for ((wordIndex, word) in line.words.withIndex()) {
+                        val range = wordRanges.getOrNull(wordIndex) ?: continue
+                        if (range.isEmpty()) continue
+                        val frac = when {
+                            positionMs >= word.endMs -> 1f
+                            positionMs <= word.startMs -> 0f
+                            else -> (positionMs - word.startMs).toFloat() /
+                                (word.endMs - word.startMs).coerceAtLeast(1L)
+                        }
+                        if (frac <= 0f) continue
+                        // Rects por renglón dentro de la palabra: los
+                        // caracteres se agrupan por su renglón (top de
+                        // su caja) y el avance se reparte entre
+                        // renglones en orden, así un salto de línea a
+                        // mitad de palabra no prende el segundo
+                        // renglón antes de tiempo.
+                        val revealedChars = frac * word.text.length
+                        var charsBefore = 0f
+                        var groupStart = range.first
+                        var firstBox = layout.getBoundingBox(range.first)
+                        var groupTop = firstBox.top
+                        var groupLeft = firstBox.left
+                        var groupRight = firstBox.right
+                        fun flushGroup(groupEndExclusive: Int) {
+                            val count = (groupEndExclusive - groupStart)
+                                .coerceAtLeast(1)
+                            val inGroup = (revealedChars - charsBefore)
+                                .coerceIn(0f, count.toFloat())
+                            if (inGroup > 0f) {
+                                val box = layout.getBoundingBox(groupStart)
+                                path.addRect(
+                                    Rect(
+                                        left = groupLeft,
+                                        top = box.top,
+                                        right = groupLeft +
+                                            (groupRight - groupLeft) *
+                                            (inGroup / count),
+                                        bottom = box.bottom
+                                    )
+                                )
+                            }
+                            charsBefore += count
+                        }
+                        for (charIndex in range.first + 1..range.last) {
+                            val box = layout.getBoundingBox(charIndex)
+                            if (box.top != groupTop) {
+                                flushGroup(charIndex)
+                                groupStart = charIndex
+                                groupTop = box.top
+                                groupLeft = box.left
+                                groupRight = box.right
+                            } else {
+                                groupRight = box.right
                             }
                         }
+                        flushGroup(range.last + 1)
                     }
-                    val fraction = (revealed / totalChars).coerceIn(0f, 1f)
-                    val width = size.width
-                    if (width > 0f && fraction < 1f) {
-                        val revealX = width * fraction
-                        val featherPx = with(density) { 30.dp.toPx() }
-                        val featherStart = ((revealX - featherPx) / width)
-                            .coerceIn(0f, 1f)
-                        val featherEnd = (revealX / width).coerceIn(0f, 1f)
-                        drawRect(
-                            brush = Brush.horizontalGradient(
-                                colorStops = *arrayOf(
-                                    0f to Color.Black,
-                                    featherStart to Color.Black,
-                                    featherEnd to Color.Transparent,
-                                    1f to Color.Transparent
-                                )
-                            ),
-                            blendMode = BlendMode.DstIn
-                        )
-                    }
-                }
+                    clipPath(path) { drawContent() }
+                },
+            onTextLayout = { brightLayout = it }
         )
     }
 }

@@ -417,12 +417,15 @@ private fun LiquidDropMainApp(viewModel: MainViewModel) {
                                     state = discoverState,
                                     onCardClick = { item, list -> viewModel.playStream(item, isVideo = false, queueContext = list) },
                                     onVideoClick = { item, list -> viewModel.playStream(item, isVideo = true, queueContext = list) },
-                                    onDownloadClick = viewModel::openFormatMenu,
                                     onRefreshHome = viewModel::refreshHomeSections,
                                     onScrollingChanged = { isScrolling = it },
                                     bottomContentPadding = PaddingValues(
                                         bottom = bottomContentPad
-                                    )
+                                    ),
+                                    // (v1.10.5): la fila compacta de
+                                    // Explorar muestra el ecualizador
+                                    // sobre el arte de la rola que suena.
+                                    playingId = if (playerState.isPlaying) playerState.current?.videoId else null
                                 )
                             }
 

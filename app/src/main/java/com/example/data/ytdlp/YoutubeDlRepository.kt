@@ -268,7 +268,16 @@ class YoutubeDlRepository(private val context: Context) {
     // Si la búsqueda falla o viene vacía, la sección simplemente no se muestra.
     // source es la página de donde salió (FEmusic_home / FEmusic_charts):
     // el pull-to-refresh reemplaza solo las de esa página, sin duplicar.
-    data class HomeSection(val title: String, val items: List<MediaItem>, val source: String = "")
+    // isList es true cuando el servidor la mandó como estantería de
+    // LISTA (musicShelfRenderer: "Listen again", "Quick picks") o es la
+    // primera estantería y se llama "Recents" — en Home de BitChord
+    // esas van como lista de filas compactas en pager, no como tarjetas.
+    data class HomeSection(
+        val title: String,
+        val items: List<MediaItem>,
+        val source: String = "",
+        val isList: Boolean = false
+    )
 
     // Caché corta de URLs de stream (TTL 10 min, LRU 10): las URLs de
     // googlevideo caducan, pero resolver una tarda varios segundos.
@@ -734,6 +743,9 @@ class YoutubeDlRepository(private val context: Context) {
         for (i in 0 until contents.length()) {
             val sectionObj = contents.optJSONObject(i) ?: continue
             // musicTastebuilderShelfRenderer y otras sin contenido se ignoran solas.
+            // musicShelfRenderer = estantería de LISTA (filas); el
+            // carrusel es musicCarouselShelfRenderer.
+            val isListRenderer = sectionObj.optJSONObject("musicShelfRenderer") != null
             val shelf = sectionObj.optJSONObject("musicCarouselShelfRenderer")
                 ?: sectionObj.optJSONObject("musicShelfRenderer")
                 ?: continue
@@ -754,7 +766,17 @@ class YoutubeDlRepository(private val context: Context) {
             for (j in 0 until minOf(itemsArray.length(), 20)) {
                 parseYtmusicItem(itemsArray.optJSONObject(j) ?: continue)?.let { items += it }
             }
-            if (items.isNotEmpty()) out += HomeSection(title, items)
+            if (items.isNotEmpty()) {
+                // (v1.10.5, Home de BitChord): LISTA si el renderer es
+                // de lista, si el título es de los de lista ("Listen
+                // again", "Quick picks") o si es la primera estantería
+                // y se llama "Recents".
+                val isList = isListRenderer ||
+                    title.equals("Listen again", ignoreCase = true) ||
+                    title.equals("Quick picks", ignoreCase = true) ||
+                    (out.isEmpty() && title.equals("Recents", ignoreCase = true))
+                out += HomeSection(title, items, isList = isList)
+            }
         }
         return out
     }
@@ -1051,8 +1073,26 @@ class YoutubeDlRepository(private val context: Context) {
                     results.getOrNull(3) === picked -> "YouTube Music"
                     else -> "InnerTubeX"
                 }
+                // (v1.10.5, F1): el TTML word-synced del ganador a
+                // veces empieza tarde — el de Unison para "OLIVIA LA
+                // FLAKA" arranca en 10.32 s y faltan las 4 primeras
+                // líneas, que LRCLIB sí trae desde 0.03 s. Si el
+                // ganador word-synced empieza después de 3 s y alguna
+                // fuente line-synced cubre antes de ese instante, se
+                // fusionan sus líneas previas delante del ganador y se
+                // re-normaliza. El crédito sigue siendo el del ganador.
+                val firstStart = picked.minOfOrNull { it.startMs } ?: 0L
+                val merged = if (picked.any { it.words.isNotEmpty() } && firstStart > 3000L) {
+                    val lineSynced = results.firstOrNull { lines ->
+                        !lines.isNullOrEmpty() && lines.none { it.words.isNotEmpty() } &&
+                            lines.any { it.startMs > 0 }
+                    }
+                    val prefix = lineSynced
+                        ?.filter { it.startMs < firstStart }.orEmpty()
+                    if (prefix.isNotEmpty()) prefix + picked else picked
+                } else picked
                 // (v1.10.4): normalizar intervalos antes de entregar.
-                val normalized = normalizeLyricLines(picked)
+                val normalized = normalizeLyricLines(merged)
                 AppLog.logAction(
                     context,
                     "letras $source: $videoId -> ${normalized.size} líneas " +
