@@ -1571,7 +1571,7 @@ class YoutubeDlRepository(private val context: Context) {
             if (text.isEmpty()) continue
             val cue = line.optJSONObject("cueRange")
             val start = cue?.optString("startTimeMilliseconds")?.toLongOrNull() ?: continue
-            val end = cue.optString("endTimeMilliseconds").toLongOrNull()
+            val end = cue?.optString("endTimeMilliseconds")?.toLongOrNull()
                 ?.takeIf { it > start }
             lines += LyricLine(text, start, endMs = end)
         }
