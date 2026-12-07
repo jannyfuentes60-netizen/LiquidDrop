@@ -140,6 +140,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 @Composable
 fun MiniPlayerBar(
@@ -148,6 +149,7 @@ fun MiniPlayerBar(
     onNext: () -> Unit,
     onPrevious: () -> Unit,
     onClick: () -> Unit,
+    onControlsInteracted: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val current = state.current ?: return
