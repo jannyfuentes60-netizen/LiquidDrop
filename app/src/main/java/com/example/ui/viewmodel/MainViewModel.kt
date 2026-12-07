@@ -79,8 +79,18 @@ data class DiscoverUiState(
 sealed interface LyricsUiState {
     data object Idle : LyricsUiState
     data object Loading : LyricsUiState
-    data class Ready(val lines: List<com.example.data.ytdlp.YoutubeDlRepository.LyricLine>) : LyricsUiState
-    data object Unavailable : LyricsUiState
+    // Letra lista (v1.10.3, punto 5): source es el nombre para mostrar
+    // del proveedor ganador ("LRCLIB", "lrc.red"...).
+    data class Ready(
+        val lines: List<com.example.data.ytdlp.YoutubeDlRepository.LyricLine>,
+        val source: String
+    ) : LyricsUiState
+    // Sin letra (v1.10.3, punto 5): en qué fuentes se buscó, para
+    // enseñarlo en la vista de letra.
+    data class Unavailable(
+        val attemptedProviders: List<String> =
+            com.example.data.ytdlp.YoutubeDlRepository.LYRICS_PROVIDERS
+    ) : LyricsUiState
 }
 
 // De dónde salió la rola que se puso (v1.10.2, punto 7): el
@@ -119,6 +129,11 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
     // reproductor la leen, para que el ticker no recomponga todo.
     val playerPositionMs: StateFlow<Long> = container.playerManager.positionMs
 
+    // Posición a ritmo de frame SOLO para la letra (v1.10.3, punto 2):
+    // la vista de letra la lee en fase de dibujo, sin recomponer.
+    val playerLyricsPositionMs: StateFlow<Long> =
+        container.playerManager.lyricsPositionMs
+
     val player: ExoPlayer
         get() = container.playerManager.player
 
@@ -133,7 +148,7 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
     fun loadLyrics(videoId: String, title: String = "", artist: String = "", durationMs: Long = 0L) {
         lyricsJob?.cancel()
         if (videoId.isBlank()) {
-            _lyricsState.value = LyricsUiState.Unavailable
+            _lyricsState.value = LyricsUiState.Unavailable()
             return
         }
         lyricsJob = viewModelScope.launch {
@@ -142,8 +157,8 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
                 videoId, title, artist, durationMs
             )
             _lyricsState.value = result.fold(
-                onSuccess = { LyricsUiState.Ready(it) },
-                onFailure = { LyricsUiState.Unavailable }
+                onSuccess = { LyricsUiState.Ready(it.lines, it.source) },
+                onFailure = { LyricsUiState.Unavailable() }
             )
         }
     }

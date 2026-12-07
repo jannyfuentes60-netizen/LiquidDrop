@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -63,6 +64,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.local.UserDownloadPreferences
@@ -125,7 +127,7 @@ fun ExpressiveFormatMenuOverlay(
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.48f))
+            .background(Color.Black.copy(alpha = 0.5f))
             .clickable(
                 enabled = scrimDismissable,
                 interactionSource = remember { MutableInteractionSource() },
@@ -136,14 +138,23 @@ fun ExpressiveFormatMenuOverlay(
     ) {
         // Hoja inferior de vidrio real sobre el inicio difuminado
         // (en ShareOverlayActivity no hay backdrop y cae a sólido).
+        // (v1.10.3, punto 6, como los drawers de BitChord): solo
+        // esquinas SUPERIORES de 26dp, pegada abajo (sin margen
+        // flotante), ancho máx 640dp y alto máx 560dp — el contenido
+        // hace scroll dentro si no cabe.
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .widthIn(max = 560.dp)
+                .widthIn(max = 640.dp)
+                .heightIn(max = 560.dp)
                 .navigationBarsPadding()
                 .imePadding()
-                .padding(horizontal = 12.dp, vertical = 12.dp)
-                .liquidGlass(shape = RoundedCornerShape(28.dp))
+                .liquidGlass(
+                    shape = RoundedCornerShape(
+                        topStart = 26.dp,
+                        topEnd = 26.dp
+                    )
+                )
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
@@ -157,20 +168,38 @@ fun ExpressiveFormatMenuOverlay(
                     .padding(20.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
-                // Drag handle
-                Box(
+                // (v1.10.3, agregado): los grupos de la hoja entran
+                // escalonados (0 / 40 / 80 / 120 / 160 / 200 / 240 ms)
+                // con el mismo muelle con rebote suave que el panel de
+                // letra (StaggeredEntrance, escala 0.97 + fade + 16dp).
+                // Solo graphicsLayer: no se recompone nada al animar.
+                StaggeredEntrance(
+                    delayMs = 0,
                     modifier = Modifier.fillMaxWidth(),
-                    contentAlignment = Alignment.Center
+                    initialScale = 0.97f,
+                    offsetY = 16.dp
                 ) {
+                    // Drag handle (v1.10.3, punto 6): 36x4dp, blanco 0.25.
                     Box(
-                        modifier = Modifier
-                            .size(width = 36.dp, height = 4.dp)
-                            .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f))
-                    )
+                        modifier = Modifier.fillMaxWidth(),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(width = 36.dp, height = 4.dp)
+                                .clip(CircleShape)
+                                .background(Color.White.copy(alpha = 0.25f))
+                        )
+                    }
                 }
 
                 // Video preview header
+                StaggeredEntrance(
+                    delayMs = 40,
+                    modifier = Modifier.fillMaxWidth(),
+                    initialScale = 0.97f,
+                    offsetY = 16.dp
+                ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(14.dp),
@@ -210,9 +239,15 @@ fun ExpressiveFormatMenuOverlay(
                         modifier = Modifier.weight(1f),
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
+                        // Título de la hoja (v1.10.3, punto 6): 19sp
+                        // Bold; el gap de 14dp con la portada es el
+                        // spacedBy del Row que contiene este Column.
                         Text(
                             text = media.title,
-                            style = MaterialTheme.typography.titleMedium,
+                            style = MaterialTheme.typography.titleMedium.copy(
+                                fontSize = 19.sp,
+                                fontWeight = FontWeight.Bold
+                            ),
                             color = MaterialTheme.colorScheme.onSurface,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis
@@ -252,8 +287,15 @@ fun ExpressiveFormatMenuOverlay(
                         )
                     }
                 }
+                }
 
                 // Connected M3 Expressive ToggleButton group
+                StaggeredEntrance(
+                    delayMs = 80,
+                    modifier = Modifier.fillMaxWidth(),
+                    initialScale = 0.97f,
+                    offsetY = 16.dp
+                ) {
                 ExpressiveModeToggleGroup(
                     items = DownloadMode.entries,
                     selectedItem = selectedMode,
@@ -267,8 +309,15 @@ fun ExpressiveFormatMenuOverlay(
                     },
                     testTagPrefix = "mode_segment"
                 )
+                }
 
                 // Format selector
+                StaggeredEntrance(
+                    delayMs = 120,
+                    modifier = Modifier.fillMaxWidth(),
+                    initialScale = 0.97f,
+                    offsetY = 16.dp
+                ) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
                         text = stringResource(R.string.label_format),
@@ -302,8 +351,15 @@ fun ExpressiveFormatMenuOverlay(
                         }
                     }
                 }
+                }
 
                 // Quality selector
+                StaggeredEntrance(
+                    delayMs = 160,
+                    modifier = Modifier.fillMaxWidth(),
+                    initialScale = 0.97f,
+                    offsetY = 16.dp
+                ) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -336,11 +392,20 @@ fun ExpressiveFormatMenuOverlay(
                         }
                     }
                 }
+                }
 
-                // Flat M3 container for switches
+                // Grupo de interruptores (v1.10.3, punto 6): radio
+                // 14dp y fondo surfaceVariant (oscuro #1C1C1E), como
+                // los grupos de Ajustes.
+                StaggeredEntrance(
+                    delayMs = 200,
+                    modifier = Modifier.fillMaxWidth(),
+                    initialScale = 0.97f,
+                    offsetY = 16.dp
+                ) {
                 Surface(
-                    shape = RoundedCornerShape(20.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant,
                     tonalElevation = 0.dp,
                     modifier = Modifier.fillMaxWidth()
                 ) {
@@ -371,6 +436,7 @@ fun ExpressiveFormatMenuOverlay(
                         }
                     }
                 }
+                }
 
                 // Summary & primary flat M3 Expressive button
                 val selectedExt = if (selectedMode == DownloadMode.VIDEO) {
@@ -380,6 +446,12 @@ fun ExpressiveFormatMenuOverlay(
                 }
                 val sizeText = selectedQuality.estimatedSizeLabel?.let { " • ~$it" } ?: ""
 
+                StaggeredEntrance(
+                    delayMs = 240,
+                    modifier = Modifier.fillMaxWidth(),
+                    initialScale = 0.97f,
+                    offsetY = 16.dp
+                ) {
                 Column(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
@@ -427,6 +499,7 @@ fun ExpressiveFormatMenuOverlay(
                             fontWeight = FontWeight.Bold
                         )
                     }
+                }
                 }
             }
         }

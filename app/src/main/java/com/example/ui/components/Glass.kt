@@ -11,6 +11,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.graphics.drawscope.DrawScope
@@ -218,6 +219,53 @@ fun Modifier.liquidGlass(
         exportedBackdrop = exportedBackdrop,
         backdropScale = resolutionScale,
     )
+}
+
+/**
+ * Frost de MENÚ estilo iOS (v1.10.3, punto 6, como el menuBackdropFrost
+ * de BitChord): el material de los popovers ⋯/contextuales, distinto del
+ * liquidGlass general. Blur 24dp (muestreado a 0.25), saturación 1.8×,
+ * slab #1C1C1E alpha 0.60 en oscuro (#F6F6F7 alpha 0.72 en claro),
+ * filete 0.5dp y sombra 24dp negra 0.30. Sin lente ni highlight: el
+ * menú es una losa esmerilada, no una lente. Sin vidrio (OFF, sin
+ * soporte o sin backdrop) cae a la losa sólida con el mismo filete y
+ * sombra — nunca crashear.
+ */
+@Composable
+fun Modifier.menuFrost(shape: CornerBasedShape): Modifier {
+    val dark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+    val fill = if (dark) Color(0xFF1C1C1E).copy(alpha = 0.60f)
+        else Color(0xFFF6F6F7).copy(alpha = 0.72f)
+    val solid = if (dark) Color(0xFF1C1C1E) else Color(0xFFF6F6F7)
+    val rim = if (dark) Color.White.copy(alpha = 0.10f)
+        else Color.Black.copy(alpha = 0.06f)
+    val shadowed: Modifier = shadow(
+        elevation = 24.dp,
+        shape = shape,
+        ambientColor = Color.Black.copy(alpha = 0.30f),
+        spotColor = Color.Black.copy(alpha = 0.30f)
+    )
+    if (!LocalLiquidGlassEnabled.current || !isGlassSupported() ||
+        LocalGlassMode.current == GlassMode.OFF
+    ) {
+        return shadowed.background(solid, shape).border(0.5.dp, rim, shape)
+    }
+    val backdrop = LocalAppBackdrop.current
+        ?: return shadowed.background(solid, shape).border(0.5.dp, rim, shape)
+    val density = LocalDensity.current
+    val blurPx = with(density) { 24.dp.toPx() } * 0.25f
+    return shadowed.drawBackdrop(
+        backdrop = backdrop,
+        shape = { shape },
+        effects = {
+            colorControls(saturation = 1.8f)
+            blur(blurPx)
+        },
+        highlight = null,
+        shadow = null,
+        onDrawSurface = { drawRect(fill) },
+        backdropScale = 0.25f,
+    ).border(0.5.dp, rim, shape)
 }
 
 /**

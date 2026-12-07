@@ -4,6 +4,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -12,6 +13,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
@@ -25,6 +27,7 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.awaitHorizontalDragOrCancellation
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -35,6 +38,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -73,9 +77,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -109,6 +116,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.Velocity
@@ -132,7 +140,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlin.math.abs
-import kotlin.math.roundToInt
 
 @Composable
 fun MiniPlayerBar(
@@ -141,10 +148,6 @@ fun MiniPlayerBar(
     onNext: () -> Unit,
     onPrevious: () -> Unit,
     onClick: () -> Unit,
-    // v1.10.2 (punto 6): cada toque en los controles reinicia el
-    // temporizador de 7 s de los paneles; en la pastilla no hace nada
-    // (valor por defecto) porque el timer vive en FullPlayerScreen.
-    onControlsInteracted: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val current = state.current ?: return
@@ -272,6 +275,9 @@ fun MiniPlayerBar(
 fun FullPlayerScreen(
     state: PlayerState,
     positionMs: StateFlow<Long>,
+    // Posición a ritmo de frame SOLO para la letra (v1.10.3, punto 2):
+    // el barrido y la línea activa la leen sin recomponer la lista.
+    lyricsPositionMs: StateFlow<Long>,
     player: ExoPlayer,
     onTogglePlay: () -> Unit,
     onNext: () -> Unit,
@@ -418,11 +424,20 @@ fun FullPlayerScreen(
             // encabezado también vuelve a la portada.
             // Entrada animada (v1.10.2, punto 11): slide + fade 420ms
             // como el colapso de BitChord, en vez de aparecer de golpe.
+            // (v1.10.3, agregado): entrada VIVA — el slide ahora es un
+            // muelle con rebote suave (dampingRatio 0.75, stiffness
+            // 400) y se suma una escala 0.96 -> 1 desde arriba; los
+            // grupos internos entran escalonados (StaggeredEntrance).
             AnimatedVisibility(
                 visible = true,
                 enter = slideInVertically(
-                    animationSpec = tween(420, easing = FastOutSlowInEasing)
-                ) { it / 4 } + fadeIn(animationSpec = tween(420)),
+                    animationSpec = spring(dampingRatio = 0.75f, stiffness = 400f)
+                ) { it / 4 } + fadeIn(animationSpec = tween(300)) +
+                    scaleIn(
+                        animationSpec = spring(dampingRatio = 0.75f, stiffness = 400f),
+                        initialScale = 0.96f,
+                        transformOrigin = TransformOrigin(0.5f, 0f)
+                    ),
                 modifier = Modifier.align(Alignment.TopCenter)
             ) {
             Column(
@@ -441,22 +456,32 @@ fun FullPlayerScreen(
                     ),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
-                DragHandle()
-                CollapsedPlayerHeader(
-                    state = state,
-                    onClosePanel = {
-                        showLyrics = false
-                        showUpNext = false
-                    }
-                )
-                // Cambio letra <-> cola también con entrada suave.
-                Box(modifier = Modifier.weight(1f)) {
+                StaggeredEntrance(delayMs = 0, modifier = Modifier.fillMaxWidth()) {
+                    DragHandle()
+                }
+                StaggeredEntrance(delayMs = 50, modifier = Modifier.fillMaxWidth()) {
+                    CollapsedPlayerHeader(
+                        state = state,
+                        onClosePanel = {
+                            showLyrics = false
+                            showUpNext = false
+                        }
+                    )
+                }
+                // Cambio letra <-> cola también con entrada viva.
+                StaggeredEntrance(
+                    delayMs = 100,
+                    modifier = Modifier.weight(1f),
+                    initialScale = 0.97f,
+                    offsetY = 20.dp
+                ) {
+                Box(modifier = Modifier.fillMaxSize()) {
                     AnimatedContent(
                         targetState = showLyrics,
                         transitionSpec = {
                             (slideInVertically(
-                                animationSpec = tween(420, easing = FastOutSlowInEasing)
-                            ) { it / 4 } + fadeIn(animationSpec = tween(420))) togetherWith
+                                animationSpec = spring(dampingRatio = 0.75f, stiffness = 400f)
+                            ) { it / 4 } + fadeIn(animationSpec = tween(300))) togetherWith
                                 (slideOutVertically(
                                     animationSpec = tween(420, easing = FastOutSlowInEasing)
                                 ) { -it / 4 } + fadeOut(animationSpec = tween(420)))
@@ -466,7 +491,7 @@ fun FullPlayerScreen(
                         if (lyricsOpen) {
                             LyricsFullPanel(
                                 lyricsState = lyricsState,
-                                positionMs = positionMs,
+                                lyricsPositionMs = lyricsPositionMs,
                                 onSeek = {
                                     controlsVisible = true
                                     onSeek(it)
@@ -487,9 +512,13 @@ fun FullPlayerScreen(
                         }
                     }
                 }
+                }
                 // Controles que se ocultan a los 7 s (punto 6): al
                 // esconderse, el panel de letra/cola crece y ocupa su
                 // lugar; al volver, baja con slide + fade 420ms.
+                // (v1.10.3, agregado): NO se toca — ni su temporizador
+                // de 7 s ni su entrada; solo la entrada del panel es
+                // viva, no la reaparición de los controles.
                 AnimatedVisibility(
                     visible = controlsVisible,
                     enter = slideInVertically(
@@ -533,11 +562,20 @@ fun FullPlayerScreen(
         } else {
         // Entrada animada (v1.10.2, punto 11): al volver de la letra
         // o la cola a la portada, también con slide + fade 420ms.
+        // (v1.10.3, agregado): mismo muelle con rebote suave que la
+        // entrada del panel (dampingRatio 0.75, stiffness 400) +
+        // escala 0.96 desde arriba, para que el ir y venir se sienta
+        // igual de vivo.
         AnimatedVisibility(
             visible = true,
             enter = slideInVertically(
-                animationSpec = tween(420, easing = FastOutSlowInEasing)
-            ) { it / 4 } + fadeIn(animationSpec = tween(420)),
+                animationSpec = spring(dampingRatio = 0.75f, stiffness = 400f)
+            ) { it / 4 } + fadeIn(animationSpec = tween(300)) +
+                scaleIn(
+                    animationSpec = spring(dampingRatio = 0.75f, stiffness = 400f),
+                    initialScale = 0.96f,
+                    transformOrigin = TransformOrigin(0.5f, 0f)
+                ),
             modifier = Modifier.align(Alignment.TopCenter)
         ) {
         Column(
@@ -710,13 +748,21 @@ fun FullPlayerScreen(
         }
         }
 
-        // Menú ⋯ con liquid glass (v1.10.2, punto 9, como el
+        // Menú ⋯ con frost de menú (v1.10.3, punto 6, como el
         // IosMenuPopover de BitChord): panel de 256dp anclado a la
         // esquina del botón, esquinas de 30dp, filas de 44dp, icono
-        // de 21dp, apertura con escala desde el ancla + fade. El
-        // scrim se cierra al tocar fuera; si se abre un panel
-        // (letra/cola) el menú se esconde solo. Sin DropdownMenu.
-        if (showTrackMenu && !showLyrics && !showUpNext) {
+        // de 21dp, apertura con muelle (dampingRatio 1.0, stiffness
+        // 600) desde el ancla + fade, cierre tween 170ms
+        // FastOutSlowIn. El scrim se cierra al tocar fuera; si se
+        // abre un panel (letra/cola) el menú se esconde solo. Sin
+        // DropdownMenu. Las dos AnimatedVisibility (no un `if`) son
+        // para que la salida animada corra al cerrar.
+        val trackMenuVisible = showTrackMenu && !showLyrics && !showUpNext
+        AnimatedVisibility(
+            visible = trackMenuVisible,
+            enter = fadeIn(animationSpec = tween(170)),
+            exit = fadeOut(animationSpec = tween(170))
+        ) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -727,34 +773,52 @@ fun FullPlayerScreen(
                         onClick = { showTrackMenu = false }
                     )
             )
-            val menuWidth = 256.dp
-            val menuHeight = if (canDownload) 100.dp else 56.dp
-            val menuOffset = with(density) {
-                IntOffset(
-                    x = (menuAnchor.x + 34.dp.toPx() - menuWidth.toPx())
-                        .roundToInt()
-                        .coerceAtLeast(8.dp.toPx().roundToInt()),
-                    y = (menuAnchor.y - 8.dp.toPx() - menuHeight.toPx())
-                        .roundToInt()
-                        .coerceAtLeast(8.dp.toPx().roundToInt())
-                )
-            }
-            AnimatedVisibility(
-                visible = true,
-                enter = scaleIn(
-                    animationSpec = tween(220),
-                    initialScale = 0.3f,
-                    transformOrigin = TransformOrigin(1f, 1f)
-                ) + fadeIn(animationSpec = tween(170)),
-                modifier = Modifier.offset { menuOffset }
+        }
+        val menuWidth = 256.dp
+        // 2 filas de 44dp (o 1) + 8dp de padding vertical del panel.
+        val menuHeight = if (canDownload) 104.dp else 60.dp
+        val menuOffset = with(density) {
+            IntOffset(
+                x = (menuAnchor.x + 34.dp.toPx() - menuWidth.toPx())
+                    .roundToInt()
+                    .coerceAtLeast(8.dp.toPx().roundToInt()),
+                y = (menuAnchor.y - 8.dp.toPx() - menuHeight.toPx())
+                    .roundToInt()
+                    .coerceAtLeast(8.dp.toPx().roundToInt())
+            )
+        }
+        AnimatedVisibility(
+            visible = trackMenuVisible,
+            enter = scaleIn(
+                // (v1.10.3, agregado): antes muelle sin rebote
+                // (dampingRatio 1.0); ahora rebote suave visible
+                // (0.72) con stiffness 500, desde 0.3. La salida
+                // sigue igual (tween 170ms). Las filas entran además
+                // escalonadas (StaggeredEntrance, 0 / 50 ms).
+                animationSpec = spring(dampingRatio = 0.72f, stiffness = 500f),
+                initialScale = 0.3f,
+                transformOrigin = TransformOrigin(1f, 1f)
+            ) + fadeIn(animationSpec = tween(170)),
+            exit = scaleOut(
+                animationSpec = tween(170, easing = FastOutSlowInEasing),
+                targetScale = 0.3f,
+                transformOrigin = TransformOrigin(1f, 1f)
+            ) + fadeOut(animationSpec = tween(170)),
+            modifier = Modifier.offset { menuOffset }
+        ) {
+            Column(
+                modifier = Modifier
+                    .width(menuWidth)
+                    .menuFrost(shape = RoundedCornerShape(30.dp))
+                    .padding(vertical = 8.dp)
             ) {
-                Column(
-                    modifier = Modifier
-                        .width(menuWidth)
-                        .liquidGlass(shape = RoundedCornerShape(30.dp))
-                        .padding(vertical = 6.dp)
-                ) {
-                    if (canDownload) {
+                if (canDownload) {
+                    StaggeredEntrance(
+                        delayMs = 0,
+                        modifier = Modifier.fillMaxWidth(),
+                        initialScale = 0.96f,
+                        offsetY = 8.dp
+                    ) {
                         GlassMenuRow(
                             icon = Icons.Rounded.Download,
                             label = "Descargar",
@@ -764,6 +828,13 @@ fun FullPlayerScreen(
                             }
                         )
                     }
+                }
+                StaggeredEntrance(
+                    delayMs = 50,
+                    modifier = Modifier.fillMaxWidth(),
+                    initialScale = 0.96f,
+                    offsetY = 8.dp
+                ) {
                     GlassMenuRow(
                         icon = Icons.Rounded.Speed,
                         label = "Velocidad: ${speedLabel(state.playbackSpeed)}",
@@ -778,41 +849,103 @@ fun FullPlayerScreen(
     }
 }
 
-// Fila del menú ⋯ de vidrio (v1.10.2, punto 9): 44dp de alto, icono
-// de 21dp, etiqueta de 17sp, sin ripple (fondo redondeado al
-// presionar, como el IosMenuRow de BitChord).
+// Fila del menú ⋯ (v1.10.3, punto 6, como el IosMenuRow de
+// BitChord): mín 44dp de alto, padding exterior 8dp, interior
+// start 12 / end 14 / top-bottom 11dp, icono de 21dp en columna de
+// 28dp, gap icono-texto 10dp, etiqueta 17sp / 21sp letterSpacing
+// −0.3sp, esquinas 14dp al presionar con fondo blanco 0.10
+// (negro 0.07 en claro). Sin ripple.
 @Composable
 private fun GlassMenuRow(
     icon: ImageVector,
     label: String,
     onClick: () -> Unit
 ) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val content = glassContentColor()
+    val pressedColor = if (content == Color.White) {
+        Color.White.copy(alpha = 0.10f)
+    } else {
+        Color.Black.copy(alpha = 0.07f)
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(44.dp)
+            .padding(horizontal = 8.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(if (pressed) pressedColor else Color.Transparent)
             .clickable(
-                interactionSource = remember { MutableInteractionSource() },
+                interactionSource = interactionSource,
                 indication = null,
                 onClick = onClick
             )
-            .padding(horizontal = 18.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp)
+            .heightIn(min = 44.dp)
+            .padding(start = 12.dp, end = 14.dp, top = 11.dp, bottom = 11.dp),
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = glassContentColor(),
-            modifier = Modifier.size(21.dp)
-        )
+        Box(
+            modifier = Modifier.width(28.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = content,
+                modifier = Modifier.size(21.dp)
+            )
+        }
+        Spacer(modifier = Modifier.width(10.dp))
         Text(
             text = label,
-            style = MaterialTheme.typography.titleMedium.copy(fontSize = 17.sp),
-            color = glassContentColor().copy(alpha = 0.75f),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
+            style = MaterialTheme.typography.bodyLarge.copy(
+                fontSize = 17.sp,
+                lineHeight = 21.sp,
+                letterSpacing = (-0.3).sp
+            ),
+            color = content.copy(alpha = 0.75f),
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
         )
+    }
+}
+
+// Entrada viva escalonada (v1.10.3, agregado): cada grupo entra con
+// su propio retardo — escala + fade + desplazamiento con muelle con
+// rebote suave (dampingRatio 0.75, stiffness 400). El valor animado
+// solo se lee dentro de graphicsLayer (fase de dibujo), así que NO
+// recompone el contenido: la lista de letra, su ticker y el barrido
+// no se tocan. Sin blur animado: en el A07 el esmerilado en vivo es
+// caro. `internal` para que la hoja de descarga lo reuse.
+@Composable
+internal fun StaggeredEntrance(
+    delayMs: Int,
+    modifier: Modifier = Modifier,
+    initialScale: Float = 0.94f,
+    offsetY: Dp = 24.dp,
+    content: @Composable () -> Unit
+) {
+    val progress = remember { Animatable(0f) }
+    LaunchedEffect(Unit) {
+        delay(delayMs.toLong())
+        progress.animateTo(
+            targetValue = 1f,
+            animationSpec = spring(dampingRatio = 0.75f, stiffness = 400f)
+        )
+    }
+    val offsetYPx = with(LocalDensity.current) { offsetY.toPx() }
+    Box(
+        modifier = modifier.graphicsLayer {
+            val v = progress.value
+            alpha = v
+            val s = lerp(initialScale, 1f, v)
+            scaleX = s
+            scaleY = s
+            translationY = (1f - v) * offsetYPx
+        }
+    ) {
+        content()
     }
 }
 
@@ -943,15 +1076,30 @@ private fun UpNextPanel(
     modifier: Modifier = Modifier
 ) {
     Column(modifier = modifier) {
-        Text(
-            text = stringResource(R.string.label_up_next),
-            style = MaterialTheme.typography.titleMedium,
-            color = Color.White.copy(alpha = 0.75f)
-        )
+        // (v1.10.3, agregado): título y lista entran escalonados
+        // (0 / 60 ms) con el mismo muelle; la lista entera se mueve
+        // como un bloque en graphicsLayer, sin recomponer sus filas.
+        StaggeredEntrance(
+            delayMs = 0,
+            initialScale = 0.96f,
+            offsetY = 12.dp
+        ) {
+            Text(
+                text = stringResource(R.string.label_up_next),
+                style = MaterialTheme.typography.titleMedium,
+                color = Color.White.copy(alpha = 0.75f)
+            )
+        }
+        StaggeredEntrance(
+            delayMs = 60,
+            modifier = Modifier.weight(1f),
+            initialScale = 0.97f,
+            offsetY = 16.dp
+        ) {
         LazyColumn(
             modifier = Modifier
                 .fillMaxWidth()
-                .weight(1f),
+                .fillMaxSize(),
             contentPadding = PaddingValues(vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(2.dp)
         ) {
@@ -1011,6 +1159,7 @@ private fun UpNextPanel(
                 }
             }
         }
+        }
     }
 }
 
@@ -1067,7 +1216,13 @@ private fun LyricsStrip(
             ) { line ->
                 Text(
                     text = line.orEmpty(),
-                    style = MaterialTheme.typography.titleMedium.copy(lineHeight = 20.sp),
+                    // Tira (v1.10.3, punto 3, como BitChord): titleMedium
+                    // 16sp W600, letterSpacing +0.05sp (ya viene en el
+                    // estilo), lineHeight fijo 20sp.
+                    style = MaterialTheme.typography.titleMedium.copy(
+                        fontWeight = FontWeight.SemiBold,
+                        lineHeight = 20.sp
+                    ),
                     color = Color.White,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
@@ -1527,12 +1682,13 @@ private fun SeekRow(
 @Composable
 private fun LyricsFullPanel(
     lyricsState: LyricsUiState,
-    positionMs: StateFlow<Long>,
+    // Posición a ritmo de frame (v1.10.3, punto 2): la lista la lee en
+    // fase de dibujo, sin recomponer.
+    lyricsPositionMs: StateFlow<Long>,
     onSeek: (Long) -> Unit,
     onClose: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val position by positionMs.collectAsStateWithLifecycle()
     Box(modifier = modifier, contentAlignment = Alignment.TopCenter) {
         when (lyricsState) {
             is LyricsUiState.Idle, is LyricsUiState.Loading -> {
@@ -1570,35 +1726,120 @@ private fun LyricsFullPanel(
                     androidx.compose.foundation.layout.Spacer(
                         modifier = Modifier.height(12.dp)
                     )
+                    // (v1.10.3, punto 5): en qué fuentes se buscó.
+                    Text(
+                        text = "Buscado en: " +
+                            lyricsState.attemptedProviders.joinToString(" · "),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color.White.copy(alpha = 0.5f),
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(horizontal = 32.dp)
+                    )
+                    androidx.compose.foundation.layout.Spacer(
+                        modifier = Modifier.height(12.dp)
+                    )
                     FilledTonalButton(onClick = onClose) {
                         Text(text = "Ver portada")
                     }
                 }
             }
             is LyricsUiState.Ready -> {
-                LyricsLines(
-                    lines = lyricsState.lines,
-                    positionMs = position,
-                    onSeek = onSeek
-                )
+                // Fuente de la letra (v1.10.3, punto 5, como BitChord):
+                // caption "Lyrics by <proveedor>" sobre el panel, en
+                // titleMedium blanco 0.55. Flota encima de la lista; el
+                // padding superior de la lista deja hueco para que no
+                // tape la primera línea.
+                Box(modifier = Modifier.fillMaxSize()) {
+                    LyricsLines(
+                        lines = lyricsState.lines,
+                        smoothPositionMs = lyricsPositionMs,
+                        onSeek = onSeek,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                    // (v1.10.3, agregado): el caption entra con su
+                    // propio retardo (140 ms) y el mismo muelle, sin
+                    // tocar la lista ni su ticker.
+                    StaggeredEntrance(
+                        delayMs = 140,
+                        modifier = Modifier.align(Alignment.TopCenter),
+                        initialScale = 0.96f,
+                        offsetY = 8.dp
+                    ) {
+                        Text(
+                            text = "Lyrics by ${lyricsState.source}",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = Color.White.copy(alpha = 0.55f),
+                            modifier = Modifier.padding(top = 6.dp)
+                        )
+                    }
+                }
             }
         }
     }
 }
 
+// Fin de una línea de letra (v1.10.3, punto 1): el endMs que trae el
+// proveedor; si no trae, el inicio de la siguiente línea; en la última,
+// el fin de su última palabra + 2 s. Con esto cada línea tiene un
+// intervalo [startMs, endMs) y solo UNA puede contener la posición.
+private fun lyricLineEndMs(lines: List<LyricLine>, index: Int): Long {
+    val line = lines[index]
+    line.endMs?.let { if (it > line.startMs) return it }
+    lines.getOrNull(index + 1)?.startMs?.let { if (it > line.startMs) return it }
+    val lastWordEnd = line.words.maxOfOrNull { it.endMs }
+    if (lastWordEnd != null && lastWordEnd > line.startMs) return lastWordEnd + 2000L
+    return Long.MAX_VALUE
+}
+
+// Easing de BitChord para el cambio de línea (v1.10.3): 400 ms en
+// alfa, blur, escala y scroll.
+private val LYRIC_CHANGE_EASING = CubicBezierEasing(0.41f, 0f, 0.12f, 0.99f)
+
 @Composable
 private fun LyricsLines(
     lines: List<LyricLine>,
-    positionMs: Long,
-    onSeek: (Long) -> Unit
+    // Posición a ritmo de frame (v1.10.3, punto 2).
+    smoothPositionMs: StateFlow<Long>,
+    onSeek: (Long) -> Unit,
+    modifier: Modifier = Modifier
 ) {
-    // Línea actual: la última que ya empezó.
-    val currentIndex = remember(lines, positionMs) {
-        var idx = 0
-        for (i in lines.indices) {
-            if (lines[i].startMs <= positionMs) idx = i else break
+    // Posición suave: se escribe en un estado que SOLO se lee en fase
+    // de dibujo (el barrido) y en derivedStateOf (línea actual y
+    // scroll). El tick a ~60 Hz no recompone la lista: solo re-dibuja
+    // la línea activa, y solo recompone cuando cambia la línea.
+    val smoothPosition = remember { mutableLongStateOf(0L) }
+    LaunchedEffect(smoothPositionMs) {
+        smoothPositionMs.collect { smoothPosition.longValue = it }
+    }
+    // ¿La letra trae tiempos? Sin tiempos (letra plana) ninguna línea
+    // es activa: todas quedan en tenue, sin barrido.
+    val hasTiming = remember(lines) { lines.any { it.startMs > 0L } }
+    // Línea actual para el auto-scroll: la última que ya empezó.
+    val currentIndex by remember(lines) {
+        derivedStateOf {
+            val pos = smoothPosition.longValue
+            var idx = 0
+            for (i in lines.indices) {
+                if (lines[i].startMs <= pos) idx = i else break
+            }
+            idx
         }
-        idx
+    }
+    // Línea ACTIVA (v1.10.3, punto 1): la única cuyo intervalo
+    // [startMs, endMs) contiene la posición. En los huecos entre líneas
+    // (o en la intro) ninguna está activa. -1 = ninguna.
+    val activeIndex by remember(lines) {
+        derivedStateOf {
+            if (!hasTiming) return@derivedStateOf -1
+            val pos = smoothPosition.longValue
+            var found = -1
+            for (i in lines.indices) {
+                val line = lines[i]
+                if (pos < line.startMs) break
+                if (pos < lyricLineEndMs(lines, i)) found = i
+            }
+            found
+        }
     }
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
@@ -1606,11 +1847,29 @@ private fun LyricsLines(
     var lastManualScrollMs by remember { mutableStateOf(0L) }
     // Auto-scroll a la línea actual (2 líneas arriba para que se vea
     // el contexto), salvo que el usuario esté desplazando a mano.
-    androidx.compose.runtime.LaunchedEffect(currentIndex) {
+    // Antelación de BitChord (v1.10.3): si la línea siguiente empieza
+    // en menos de 400 ms, el scroll ya apunta a ella. Salto directo
+    // (sin animar) cuando el destino está lejos — es el caso de la
+    // letra que llega tarde (punto 4): la rola ya lleva sonando y hay
+    // que caer en la línea que toca, no animar desde arriba.
+    val scrollIndex by remember(lines) {
+        derivedStateOf {
+            val pos = smoothPosition.longValue
+            val nextStart = lines.getOrNull(currentIndex + 1)?.startMs
+            if (nextStart != null && nextStart - pos in 0..400L) currentIndex + 1
+            else currentIndex
+        }
+    }
+    androidx.compose.runtime.LaunchedEffect(scrollIndex) {
         if (System.currentTimeMillis() - lastManualScrollMs < 5000L) return@LaunchedEffect
         if (listState.isScrollInProgress) return@LaunchedEffect
-        scope.launch {
-            listState.animateScrollToItem(maxOf(0, currentIndex - 2))
+        val target = maxOf(0, scrollIndex - 2)
+        if (kotlin.math.abs(target - listState.firstVisibleItemIndex) > 3) {
+            listState.scrollToItem(target)
+        } else {
+            scope.launch {
+                listState.animateScrollToItem(target)
+            }
         }
     }
     androidx.compose.runtime.LaunchedEffect(listState.isScrollInProgress) {
@@ -1620,30 +1879,44 @@ private fun LyricsLines(
     }
     // Si el usuario desplazó a mano hace menos de 5 s, todo se aplana
     // a 0.8 (como BitChord); si no, la línea se atenúa por distancia a
-    // la actual: 1 / 0.74 / 0.6 / 0.48 / 0.4 / 0.34, con desenfoque
-    // hasta 2.4dp en las lejanas.
+    // la actual con el falloff de BitChord en teléfono:
+    // 1 / 0.74 / 0.6 / 0.48 / 0.4 / 0.34, con desenfoque hasta 2.4dp en
+    // las lejanas. El falloff solo atenúa: la única iluminada es la
+    // activa, porque el barrido (la capa brillante) solo se dibuja en
+    // ella — una vecina a 0.74 sin barrido se ve tenue, no prendida.
     val manualRecently = System.currentTimeMillis() - lastManualScrollMs < 5000L
     LazyColumn(
         state = listState,
-        modifier = Modifier.fillMaxSize(),
+        modifier = modifier.fillMaxSize(),
         // v1.10.2 (punto 2): el área de scroll terminaba justo donde
         // empiezan los controles y la última línea quedaba cortada a
         // media altura. 160dp de fondo dejan que cualquier línea se
         // pueda subir del todo por encima del medio reproductor.
+        // v1.10.3: 44dp arriba para que la primera línea no quede bajo
+        // el caption "Lyrics by ...".
+        // v1.10.3 (punto 3): gutter lateral 30dp — lo pone la columna
+        // del reproductor, así que la lista no suma padding lateral
+        // (en BitChord la lista sangra a ancho completo y el gutter
+        // vuelve como contentPadding de 20dp; aquí sangrarla exigiría
+        // reestructurar la columna del panel, así que el texto queda
+        // a 30dp del borde, el gutter mismo). Espaciado entre líneas
+        // 0dp: el aire lo da el lineHeight, como BitChord.
         contentPadding = PaddingValues(
-            start = 8.dp,
-            end = 8.dp,
-            top = 16.dp,
+            start = 0.dp,
+            end = 0.dp,
+            top = 44.dp,
             bottom = 160.dp
         ),
-        verticalArrangement = Arrangement.spacedBy(18.dp)
+        verticalArrangement = Arrangement.spacedBy(0.dp)
     ) {
         itemsIndexed(lines, key = { index, line -> "$index-${line.startMs}" }) { index, line ->
             val distance = abs(index - currentIndex)
+            val isActive = index == activeIndex
             val targetAlpha = when {
-                distance == 0 -> 1f
+                !hasTiming -> 0.75f
+                isActive -> 1f
                 manualRecently -> 0.8f
-                distance == 1 -> 0.74f
+                distance <= 1 -> 0.74f
                 distance == 2 -> 0.6f
                 distance == 3 -> 0.48f
                 distance == 4 -> 0.4f
@@ -1652,29 +1925,38 @@ private fun LyricsLines(
             // v1.10.2 (punto 3): transiciones suaves al cambiar de
             // línea — alfa, escala y elevación animadas, no un cambio
             // brusco de tamaño/alfa. Falloff de BitChord como base.
+            // v1.10.3: easing de BitChord CubicBezier(0.41, 0, 0.12,
+            // 0.99) a 400 ms en alfa, blur y escala; la inactiva va a
+            // escala 0.98 anclada al borde del texto, nunca al centro;
+            // la activa NO crece (34 sp, escala 1.0).
             val alpha by animateFloatAsState(
                 targetValue = targetAlpha,
-                animationSpec = tween(340),
+                animationSpec = tween(400, easing = LYRIC_CHANGE_EASING),
                 label = "lyricAlpha"
             )
             val scale by animateFloatAsState(
-                targetValue = if (distance == 0) 1f else 0.96f,
-                animationSpec = spring(dampingRatio = 0.8f, stiffness = 400f),
+                targetValue = if (isActive) 1f else 0.98f,
+                animationSpec = tween(400, easing = LYRIC_CHANGE_EASING),
                 label = "lyricScale"
             )
             val liftPx by animateFloatAsState(
-                targetValue = if (distance == 0 && line.words.isNotEmpty()) {
+                targetValue = if (isActive && line.words.isNotEmpty()) {
                     with(density) { (-2).dp.toPx() }
                 } else 0f,
                 animationSpec = spring(dampingRatio = 0.8f, stiffness = 400f),
                 label = "lyricLift"
             )
-            val blurDp = when {
-                distance <= 1 -> 0.dp
-                distance == 2 -> 1.dp
-                distance == 3 -> 1.7.dp
-                else -> 2.4.dp
-            }
+            val blurDp by animateDpAsState(
+                targetValue = when {
+                    !hasTiming -> 0.dp
+                    distance <= 1 -> 0.dp
+                    distance == 2 -> 1.dp
+                    distance == 3 -> 1.7.dp
+                    else -> 2.4.dp
+                },
+                animationSpec = tween(400, easing = LYRIC_CHANGE_EASING),
+                label = "lyricBlur"
+            )
             val lineModifier = Modifier
                 .fillMaxWidth()
                 .graphicsLayer {
@@ -1682,6 +1964,7 @@ private fun LyricsLines(
                     scaleY = scale
                     this.alpha = alpha
                     translationY = liftPx
+                    transformOrigin = TransformOrigin(0f, 0.5f)
                 }
                 .then(if (blurDp > 0.dp) Modifier.blur(blurDp) else Modifier)
                 .clickable(
@@ -1691,20 +1974,28 @@ private fun LyricsLines(
                 )
             if (line.words.isNotEmpty()) {
                 // Karaoke palabra por palabra (punto 5): barrido con
-                // feather sobre los tiempos por palabra.
+                // feather sobre los tiempos por palabra. La capa
+                // brillante solo se dibuja en la línea activa.
                 SweptLyricLine(
                     line = line,
-                    positionMs = positionMs,
-                    distance = distance,
+                    position = smoothPosition,
+                    isActive = isActive,
                     modifier = lineModifier
                 )
             } else {
                 Text(
                     text = line.text,
+                    // (v1.10.3, punto 3, como BitChord): activa 34sp /
+                    // 41sp ExtraBold letterSpacing −0.4sp; inactiva
+                    // 30sp / 38sp ExtraBold letterSpacing −0.25sp
+                    // (headlineMedium de BitChord). Alineación Start
+                    // (End solo RTL/dueto, que esta app no trae).
                     style = MaterialTheme.typography.titleLarge.copy(
-                        fontSize = if (distance == 0) 34.sp else 30.sp,
-                        lineHeight = if (distance == 0) 41.sp else 38.sp,
-                        fontWeight = FontWeight.ExtraBold
+                        fontSize = if (isActive) 34.sp else 30.sp,
+                        lineHeight = if (isActive) 41.sp else 38.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        letterSpacing = if (isActive) (-0.4).sp else (-0.25).sp,
+                        textAlign = TextAlign.Start
                     ),
                     color = Color.White,
                     modifier = lineModifier
@@ -1723,33 +2014,48 @@ private fun LyricsLines(
 // tenue de debajo. Solo se usa cuando la letra trae tiempos por
 // palabra; si solo hay tiempos por línea, el resaltado por línea
 // sigue como antes.
+// Voz de fondo y sub-letra (v1.10.3, punto 3, valores de BitChord):
+// backing 23sp / 29sp alpha 0.72; sub-letra (traducción/romanización)
+// 20sp / 25sp Bold alpha 0.85, offset y −6dp. NO SE DIBUJAN: el modelo
+// LyricLine no trae esos campos y el parser TTML descarta los roles
+// x-bg, x-translation y x-roman (YoutubeDlRepository.collectTtml),
+// así que ningún proveedor entrega ese dato a la UI. Cablearlos
+// exige tocar el fetch de letras (fuera del alcance de este punto,
+// que es solo tipografía/layout del panel); cuando existan, van aquí
+// bajo la línea principal, con estos valores exactos.
 @Composable
 private fun SweptLyricLine(
     line: LyricLine,
-    positionMs: Long,
-    distance: Int,
+    // Posición suave: se lee SOLO dentro de drawWithContent (fase de
+    // dibujo), así el barrido avanza a ritmo de frame sin recomponer.
+    position: State<Long>,
+    isActive: Boolean,
     modifier: Modifier = Modifier
 ) {
-    val totalChars = line.text.length.coerceAtLeast(1)
-    var revealed = 0f
-    for (word in line.words) {
-        when {
-            positionMs >= word.endMs -> revealed += word.text.length
-            positionMs > word.startMs -> {
-                val span = (word.endMs - word.startMs).coerceAtLeast(1L)
-                revealed += word.text.length *
-                    (positionMs - word.startMs).toFloat() / span
-            }
-        }
-    }
-    val fraction = (revealed / totalChars).coerceIn(0f, 1f)
     val density = LocalDensity.current
     val textStyle = MaterialTheme.typography.titleLarge.copy(
-        fontSize = if (distance == 0) 34.sp else 30.sp,
-        lineHeight = if (distance == 0) 41.sp else 38.sp,
-        fontWeight = FontWeight.ExtraBold
+        fontSize = if (isActive) 34.sp else 30.sp,
+        lineHeight = if (isActive) 41.sp else 38.sp,
+        fontWeight = FontWeight.ExtraBold,
+        letterSpacing = if (isActive) (-0.4).sp else (-0.25).sp,
+        textAlign = TextAlign.Start
     )
     Box(modifier = modifier) {
+        if (!isActive) {
+            // Línea inactiva: texto tenue y nada más, sin capa brillante.
+            // El barrido solo existe en la línea activa (v1.10.3, punto
+            // 1): antes cada vecina con las palabras ya cantadas se
+            // dibujaba entera en blanco brillante a 0.74 y se veían
+            // tres líneas prendidas a la vez. El alfa del item (falloff)
+            // hace el tenue.
+            Text(
+                text = line.text,
+                style = textStyle,
+                color = Color.White,
+                modifier = Modifier.fillMaxWidth()
+            )
+            return@Box
+        }
         Text(
             text = line.text,
             style = textStyle,
@@ -1767,6 +2073,26 @@ private fun SweptLyricLine(
                 }
                 .drawWithContent {
                     drawContent()
+                    // Barrido CONTINUO (BitChord, v1.10.3 punto 2): dos
+                    // copias del texto con clip continuo + pluma de 30dp
+                    // (DstIn). NUNCA colorear palabra por palabra: eso
+                    // producía el flicker y los tirones. La fracción
+                    // cantada se calcula aquí, en fase de dibujo, del
+                    // estado suave — cada frame re-dibuja, no recompone.
+                    val positionMs = position.value
+                    val totalChars = line.text.length.coerceAtLeast(1)
+                    var revealed = 0f
+                    for (word in line.words) {
+                        when {
+                            positionMs >= word.endMs -> revealed += word.text.length
+                            positionMs > word.startMs -> {
+                                val span = (word.endMs - word.startMs).coerceAtLeast(1L)
+                                revealed += word.text.length *
+                                    (positionMs - word.startMs).toFloat() / span
+                            }
+                        }
+                    }
+                    val fraction = (revealed / totalChars).coerceIn(0f, 1f)
                     val width = size.width
                     if (width > 0f && fraction < 1f) {
                         val revealX = width * fraction

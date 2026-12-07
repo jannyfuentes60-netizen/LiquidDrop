@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -23,6 +24,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -218,6 +220,10 @@ fun ExpressiveSelectableChip(
     }
 }
 
+// Fila de ajuste (v1.10.3, punto 6, como las filas de Ajustes de
+// BitChord): mín 52dp de alto, icono de 22dp, gap de 14dp, título de
+// 16sp Regular. El padding horizontal de 16dp lo pone el grupo que
+// la contiene (no se duplica aquí).
 @Composable
 fun ExpressiveSwitchRow(
     title: String,
@@ -230,6 +236,7 @@ fun ExpressiveSwitchRow(
     Row(
         modifier = modifier
             .fillMaxWidth()
+            .heightIn(min = 52.dp)
             .padding(vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
@@ -237,17 +244,17 @@ fun ExpressiveSwitchRow(
         Row(
             modifier = Modifier.weight(1f),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+            horizontalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             Icon(
                 imageVector = icon,
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(20.dp)
+                modifier = Modifier.size(22.dp)
             )
             Text(
                 text = title,
-                style = MaterialTheme.typography.bodyMedium,
+                style = MaterialTheme.typography.bodyLarge,
                 color = MaterialTheme.colorScheme.onSurface
             )
         }
@@ -265,7 +272,10 @@ fun ExpressiveSwitchRow(
 // (claro) / 0xFF30D158 (oscuro), OFF gris 0xFF8E8E93 con alpha,
 // thumb siempre blanco con sombra, SIN check. Muelle del thumb
 // (dampingRatio 0.78, stiffness 700) y estiramiento al presionar
-// (scaleX 1.18) desde el borde de salida. Deshabilitado: alpha 0.45.
+// (scaleX 1.18) desde el borde de salida. Área táctil de 48dp
+// (minimumInteractiveComponentSize, como BitChord: va ANTES del
+// size de la pista, así el layout crece a 48dp de alto con la pista
+// centrada dentro). Deshabilitado: alpha 0.45.
 @Composable
 fun IosSwitch(
     checked: Boolean,
@@ -299,6 +309,7 @@ fun IosSwitch(
     )
     Box(
         modifier = modifier
+            .minimumInteractiveComponentSize()
             .size(width = 64.dp, height = 28.dp)
             .graphicsLayer { alpha = if (enabled) 1f else 0.45f }
             .clip(RoundedCornerShape(percent = 50))

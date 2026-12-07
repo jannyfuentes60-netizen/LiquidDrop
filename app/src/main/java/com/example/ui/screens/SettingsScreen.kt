@@ -102,8 +102,8 @@ fun SettingsScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .glassCard(
-                        shape = RoundedCornerShape(22.dp),
-                        fallbackColor = MaterialTheme.colorScheme.surfaceContainerLow
+                        shape = RoundedCornerShape(14.dp),
+                        fallbackColor = MaterialTheme.colorScheme.surfaceVariant
                     )
             ) {
                 Column(
@@ -188,8 +188,8 @@ fun SettingsScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .glassCard(
-                        shape = RoundedCornerShape(22.dp),
-                        fallbackColor = MaterialTheme.colorScheme.surfaceContainerLow
+                        shape = RoundedCornerShape(14.dp),
+                        fallbackColor = MaterialTheme.colorScheme.surfaceVariant
                     )
             ) {
                 Column(
@@ -278,32 +278,32 @@ fun SettingsScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .glassCard(
-                        shape = RoundedCornerShape(22.dp),
-                        fallbackColor = MaterialTheme.colorScheme.surfaceContainerLow
+                        shape = RoundedCornerShape(14.dp),
+                        fallbackColor = MaterialTheme.colorScheme.surfaceVariant
                     )
             ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Folder,
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(26.dp)
+                        modifier = Modifier.size(22.dp)
                     )
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(
                             text = "Destino de archivos y Motor",
-                            style = MaterialTheme.typography.titleSmall,
+                            style = MaterialTheme.typography.bodyLarge,
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
                             text = "Videos en Movies/PocoyiTUBE Music • Audios en Music/PocoyiTUBE Music",
-                            style = MaterialTheme.typography.bodySmall,
+                            style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         val engineText = when (engineState) {

@@ -1015,12 +1015,17 @@ class YoutubeDlRepository(private val context: Context) {
         val words: List<LyricWord> = emptyList()
     )
 
+    // Resultado del fetch de letra (v1.10.3, punto 5): además de las
+    // líneas, el nombre para mostrar del proveedor ganador, para
+    // enseñarlo en la vista de letra ("Lyrics by LRCLIB").
+    data class LyricsResult(val lines: List<LyricLine>, val source: String)
+
     suspend fun fetchLyrics(
         videoId: String,
         title: String,
         artist: String,
         durationMs: Long
-    ): Result<List<LyricLine>> =
+    ): Result<LyricsResult> =
         withContext(Dispatchers.IO) {
             runCatching {
                 val results = coroutineScope {
@@ -1041,17 +1046,17 @@ class YoutubeDlRepository(private val context: Context) {
                 if (picked.isNullOrEmpty()) error("sin letra para esta rola")
                 val source = when {
                     results.getOrNull(0) === picked -> "lrc.red"
-                    results.getOrNull(1) === picked -> "lrclib"
-                    results.getOrNull(2) === picked -> "unison"
-                    results.getOrNull(3) === picked -> "ytm"
-                    else -> "transcript"
+                    results.getOrNull(1) === picked -> "LRCLIB"
+                    results.getOrNull(2) === picked -> "Unison"
+                    results.getOrNull(3) === picked -> "YouTube Music"
+                    else -> "InnerTubeX"
                 }
                 AppLog.logAction(
                     context,
                     "letras $source: $videoId -> ${picked.size} líneas " +
                         "(wordSync=${picked.any { it.words.isNotEmpty() }})"
                 )
-                picked
+                LyricsResult(picked, source)
             }.onFailure {
                 AppLog.logAction(context, "letras FALLO ($videoId): ${it.message}")
             }
@@ -2001,6 +2006,11 @@ class YoutubeDlRepository(private val context: Context) {
         // Constantes de los proveedores de letras (v1.10.2).
         const val LYRICS_USER_AGENT =
             "PocoyiTUBE (https://github.com/jannyfuentes60-netizen/LiquidDrop)"
+        // Proveedores de letras en orden de intento (v1.10.3, punto 5):
+        // se enseña esta lista cuando ningún proveedor trae letra.
+        val LYRICS_PROVIDERS = listOf(
+            "lrc.red", "LRCLIB", "Unison", "YouTube Music", "InnerTubeX"
+        )
         val ISRC_REGEX = Regex("""[A-Z]{2}[A-Z0-9]{3}\d{7}""")
         val LRC_STAMP = Regex("""\[(\d{1,2}):(\d{2})[.:](\d{2,3})]""")
         val LRC_WORD_STAMP = Regex("""<(\d{1,3}):(\d{2})[.:](\d{2,3})>""")

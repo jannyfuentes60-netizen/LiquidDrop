@@ -13,6 +13,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -736,6 +737,7 @@ private fun LiquidDropMainApp(viewModel: MainViewModel) {
                 FullPlayerScreen(
                     state = playerState,
                     positionMs = viewModel.playerPositionMs,
+                    lyricsPositionMs = viewModel.playerLyricsPositionMs,
                     player = viewModel.player,
                     onTogglePlay = viewModel::togglePlay,
                     onNext = viewModel::playNext,
@@ -762,10 +764,23 @@ private fun LiquidDropMainApp(viewModel: MainViewModel) {
             // había que salirse de la lista. Ahora queda por encima de
             // todo (playlist, inicio, búsqueda y reproductor).
             val selectedMedia = discoverState.selectedMediaForMenu
+            // Hoja de descarga (v1.10.3, punto 6): entrada slide-up
+            // 260 ms y salida 180 ms, FastOutSlowIn.
+            // (v1.10.3, agregado): la entrada ahora es un muelle con
+            // rebote suave (dampingRatio 0.78, stiffness 380) + fade
+            // 220 ms; los grupos del contenido entran además
+            // escalonados dentro de la hoja (LiquidFormatMenu.kt).
+            // La salida sigue igual (tween 180 ms).
             AnimatedVisibility(
                 visible = selectedMedia != null,
-                enter = fadeIn() + slideInVertically { it / 4 },
-                exit = fadeOut() + slideOutVertically { it / 4 }
+                enter = fadeIn(animationSpec = tween(220)) +
+                    slideInVertically(
+                        animationSpec = spring(dampingRatio = 0.78f, stiffness = 380f)
+                    ) { it },
+                exit = fadeOut(animationSpec = tween(180)) +
+                    slideOutVertically(
+                        animationSpec = tween(180, easing = FastOutSlowInEasing)
+                    ) { it }
             ) {
                 selectedMedia?.let { media ->
                     BackHandler {

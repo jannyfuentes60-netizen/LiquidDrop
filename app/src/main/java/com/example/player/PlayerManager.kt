@@ -100,6 +100,14 @@ class PlayerManager(private val context: Context) {
     private val _positionMs = MutableStateFlow(0L)
     val positionMs: StateFlow<Long> = _positionMs.asStateFlow()
 
+    // Posición a ritmo de frame SOLO para la letra (v1.10.3, punto 2):
+    // el ticker de 500 ms hacía que el barrido de la letra saltara a
+    // ~2 fps. Este flujo se actualiza cada ~16 ms y solo lo lee la
+    // vista de letra (en fase de dibujo), así no recompone el resto
+    // del reproductor.
+    private val _lyricsPositionMs = MutableStateFlow(0L)
+    val lyricsPositionMs: StateFlow<Long> = _lyricsPositionMs.asStateFlow()
+
     // Likes solo en memoria (sin persistir): la clave es título+canal,
     // porque la URL del stream cambia en cada resolve.
     private val likedKeys = mutableSetOf<String>()
@@ -108,6 +116,7 @@ class PlayerManager(private val context: Context) {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var tickerJob: Job? = null
+    private var lyricsTickerJob: Job? = null
     private var originalQueue: List<PlayerTrack> = emptyList()
 
     init {
@@ -348,6 +357,7 @@ class PlayerManager(private val context: Context) {
         player.stop()
         originalQueue = emptyList()
         _positionMs.value = 0L
+        _lyricsPositionMs.value = 0L
         // El volumen es propiedad del player (persiste entre rolas): no
         // resetearlo al parar.
         _state.update { PlayerState(volume = it.volume) }
@@ -369,11 +379,26 @@ class PlayerManager(private val context: Context) {
                 delay(500)
             }
         }
+        // Bucle a ritmo de frame para el barrido de la letra (v1.10.3,
+        // punto 2): lee la posición real del player en cada vuelta, sin
+        // acumular deriva (el valor se lee fresco; el delay solo marca
+        // el ritmo). Solo lo consume la vista de letra.
+        lyricsTickerJob?.cancel()
+        lyricsTickerJob = scope.launch {
+            while (true) {
+                runCatching {
+                    _lyricsPositionMs.value = player.currentPosition.coerceAtLeast(0L)
+                }
+                delay(16)
+            }
+        }
     }
 
     private fun stopTicker() {
         tickerJob?.cancel()
         tickerJob = null
+        lyricsTickerJob?.cancel()
+        lyricsTickerJob = null
     }
 
     private fun updatePosition() {
@@ -384,6 +409,10 @@ class PlayerManager(private val context: Context) {
         // reproductor entero en cada tick.
         runCatching {
             _positionMs.value = player.currentPosition.coerceAtLeast(0L)
+            // El seek / cambio de rola / pausa actualiza también la
+            // posición de la letra al instante (el bucle de 16 ms solo
+            // corre mientras suena).
+            _lyricsPositionMs.value = _positionMs.value
             val duration = player.duration.coerceAtLeast(0L)
             if (duration != _state.value.durationMs) {
                 _state.update { it.copy(durationMs = duration) }
