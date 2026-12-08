@@ -5,6 +5,7 @@ import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
@@ -400,18 +401,18 @@ fun IosSpinner(
     val head by transition.animateFloat(
         initialValue = 0f,
         targetValue = 12f,
-        animationSpec = infiniteRepeatable(
+        animationSpec = infiniteRepeatable<Float>(
             animation = tween(durationMillis = 900, easing = LinearEasing),
             repeatMode = RepeatMode.Restart
         ),
         label = "iosSpinnerHead"
     )
     Canvas(modifier = modifier.size(size)) {
-        val cx = size.width / 2f
-        val cy = size.height / 2f
-        val rOuter = size.minDimension / 2f
+        val cx = this.size.width / 2f
+        val cy = this.size.height / 2f
+        val rOuter = this.size.minDimension / 2f
         val rInner = rOuter * 0.62f
-        val stroke = (size.minDimension * 0.11f).coerceAtLeast(1.5.dp.toPx())
+        val stroke = (this.size.minDimension * 0.11f).coerceAtLeast(1.5.dp.toPx())
         for (i in 0 until 12) {
             val age = ((head - i) % 12f + 12f) % 12f
             val alpha = 1f - (age / 12f) * 0.85f

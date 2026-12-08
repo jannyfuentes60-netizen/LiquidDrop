@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.FlowRowOverflow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -566,8 +565,7 @@ fun ArtistNamesText(
     FlowRow(
         modifier = modifier,
         horizontalArrangement = Arrangement.spacedBy(0.dp),
-        maxLines = if (singleLine) 1 else Int.MAX_VALUE,
-        overflow = if (singleLine) FlowRowOverflow.Ellipsis else FlowRowOverflow.Visible
+        maxLines = if (singleLine) 1 else Int.MAX_VALUE
     ) {
         names.forEachIndexed { index, name ->
             if (index > 0) {

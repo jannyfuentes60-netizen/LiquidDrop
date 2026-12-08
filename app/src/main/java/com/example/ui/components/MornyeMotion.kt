@@ -33,10 +33,14 @@ import kotlin.math.pow
 // LGPL-3.0-only. Ver NOTICE y licenses/Mornye-LGPL-3.0.txt.
 object MornyeMotion {
 
+    /** Rigidez de un muelle de [durationMs] (masa 1): (2π / T)². */
+    private fun stiffnessFor(durationMs: Int) =
+        ((2 * PI) / (durationMs / 1000f)).toFloat().pow(2)
+
     private fun springFor(durationMs: Int, bounce: Float) =
         spring<Float>(
             dampingRatio = (1f - bounce).coerceIn(0f, 1f),
-            stiffness = ((2 * PI) / (durationMs / 1000f)).toFloat().pow(2)
+            stiffness = stiffnessFor(durationMs)
         )
 
     /** Controles pequeños: pulsación, check, chip. 250 ms, rebote 0. */
@@ -59,7 +63,7 @@ object MornyeMotion {
 
     /** Variante IntOffset del muelle lento, para slideInVertically. */
     val slowSpringOffset: SpringSpec<IntOffset> =
-        spring(dampingRatio = 1f, stiffness = springStiffness(500))
+        spring(dampingRatio = 1f, stiffness = stiffnessFor(500))
 
     /** Pulsación de vidrio (hinchazón + rebote elástico). 300 ms, rebote 0.25. */
     val glassPressSpring = springFor(300, 0.25f)

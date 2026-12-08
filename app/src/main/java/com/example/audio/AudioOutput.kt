@@ -7,6 +7,7 @@ import android.media.MediaRouter2
 import android.os.Build
 import android.provider.Settings
 import androidx.media3.cast.CastPlayer
+import androidx.media3.cast.SessionAvailabilityListener
 import androidx.media3.common.MediaItem as ExoMediaItem
 import androidx.media3.common.MediaMetadata
 import com.example.player.PlayerTrack
@@ -289,7 +290,7 @@ class CastSink(context: Context) : RemoteSink {
 
     init {
         castPlayer?.setSessionAvailabilityListener(
-            object : CastPlayer.SessionAvailabilityListener {
+            object : SessionAvailabilityListener {
                 override fun onCastSessionAvailable() {
                     sessionAvailable = true
                     onSessionChanged?.invoke(true)

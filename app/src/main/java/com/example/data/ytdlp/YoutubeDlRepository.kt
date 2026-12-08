@@ -1014,7 +1014,7 @@ class YoutubeDlRepository(private val context: Context) {
                 // "Artista", aceptar cualquier CANAL (browseId UC)
                 // cuyo título sea el nombre exacto.
                 ?: result.lists.firstOrNull { item ->
-                    item.browseId.startsWith("UC") && isExactArtistMatch(item.title, name)
+                    item.browseId?.startsWith("UC") == true && isExactArtistMatch(item.title, name)
                 }?.browseId
         }
         found.onSuccess { id ->

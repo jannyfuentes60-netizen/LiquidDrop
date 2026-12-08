@@ -10,7 +10,7 @@ import android.media.MediaFormat
 import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
-import android.spatializer.Spatializer
+import android.media.Spatializer
 import java.io.File
 import java.io.FileInputStream
 
@@ -182,7 +182,7 @@ fun loadLocalAudioInfo(context: Context, uri: String): LocalAudioInfo? {
     val proAudio = pm.hasSystemFeature("android.hardware.audio.pro")
     val spatialOn = if (Build.VERSION.SDK_INT >= 32) {
         runCatching {
-            val spatializer = context.getSystemService(Context.SPATIALIZER_SERVICE) as? Spatializer
+            val spatializer = context.getSystemService(Spatializer::class.java)
             spatializer?.isSpatializerEnabled == true
         }.getOrNull() ?: false
     } else false

@@ -123,6 +123,7 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -1713,7 +1714,6 @@ private fun CreditsRow(
 // 4): el cambio letra <-> cola con su transición viva, compartido
 // por la rama vertical y la apaisada (en apaisado va en la columna
 // derecha, con la portada a la izquierda).
-@Composable
 // Fila del menú ⋯ (v1.10.3, punto 6, como el IosMenuRow de
 // BitChord): mín 44dp de alto, padding exterior 8dp, interior
 // start 12 / end 14 / top-bottom 11dp, icono de 21dp en columna de
@@ -3000,10 +3000,9 @@ private fun LyricsLines(
             scope.launch {
                 // (v1.12.0, Mornye §9.5): muelle suave stiffness 121,
                 // dampingRatio 0.85 (~550 ms), en vez del default.
-                listState.animateScrollToItem(
-                    target,
-                    animationSpec = spring(stiffness = 121f, dampingRatio = 0.85f)
-                )
+                // Nota: animateScrollToItem no acepta animationSpec
+                // en esta versión de Compose; usa su muelle interno.
+                listState.animateScrollToItem(target)
             }
         }
     }

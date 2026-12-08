@@ -175,7 +175,7 @@ private fun analyzeBlocking(file: File): AudioAnalysisResult? {
     val cutoffKhz = spectralCutoff(fftWindow, fftFilled, sampleRate)
 
     val bitDepth = readBitDepthForAnalysis(file, mime)
-    AudioAnalysisResult(
+    return AudioAnalysisResult(
         codec = mime.substringAfter("audio/"),
         container = file.extension.uppercase().ifBlank { "—" },
         sampleRate = sampleRate,

@@ -68,7 +68,7 @@ class UserPreferencesRepository(private val context: Context) {
             includeSubtitles = prefs[Keys.INCLUDE_SUBTITLES] ?: false,
             glassEnabled = prefs[Keys.GLASS_ENABLED] ?: true,
             homeLayout = prefs[Keys.HOME_LAYOUT]
-                ?.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+                ?.split(",")?.map { it.trim() }?.filter { it.isNotEmpty() }
                 ?: emptyList(),
             recentlyPlayedRaw = prefs[Keys.RECENTLY_PLAYED] ?: ""
         )
