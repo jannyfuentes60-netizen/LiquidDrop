@@ -116,6 +116,7 @@ import com.example.ui.components.glassContentColor
 import com.example.ui.components.glassSelectionPill
 import com.example.ui.components.liquidGlass
 import com.example.ui.components.rememberAppBackdrop
+import com.example.ui.screens.ArtistScreen
 import com.example.ui.screens.DiscoverScreen
 import com.example.ui.screens.DownloadsScreen
 import com.example.ui.screens.ListDetailScreen
@@ -417,6 +418,8 @@ private fun LiquidDropMainApp(viewModel: MainViewModel) {
                                     state = discoverState,
                                     onCardClick = { item, list -> viewModel.playStream(item, isVideo = false, queueContext = list) },
                                     onVideoClick = { item, list -> viewModel.playStream(item, isVideo = true, queueContext = list) },
+                                    onArtistClick = viewModel::openArtistById,
+                                    onResolveArtists = viewModel::resolveArtistNames,
                                     onRefreshHome = viewModel::refreshHomeSections,
                                     onScrollingChanged = { isScrolling = it },
                                     bottomContentPadding = PaddingValues(
@@ -439,6 +442,8 @@ private fun LiquidDropMainApp(viewModel: MainViewModel) {
                                     onCardClick = { item, list -> viewModel.playStream(item, isVideo = false, queueContext = list, queueOrigin = QueueOrigin.SEARCH) },
                                     onVideoClick = { item, list -> viewModel.playStream(item, isVideo = true, queueContext = list, queueOrigin = QueueOrigin.SEARCH) },
                                     onDownloadClick = viewModel::openFormatMenu,
+                                    onArtistClick = viewModel::openArtistById,
+                                    onResolveArtists = viewModel::resolveArtistNames,
                                     onScrollingChanged = { isScrolling = it },
                                     bottomContentPadding = PaddingValues(
                                         bottom = bottomContentPad
@@ -484,6 +489,76 @@ private fun LiquidDropMainApp(viewModel: MainViewModel) {
                 }
             }
 
+            val selectedList = discoverState.selectedList
+            AnimatedVisibility(
+                visible = selectedList != null,
+                enter = fadeIn() + slideInVertically { it / 4 },
+                exit = fadeOut() + slideOutVertically { it / 4 }
+            ) {
+                selectedList?.let { list ->
+                    BackHandler {
+                        viewModel.closeList()
+                    }
+                    ListDetailScreen(
+                        list = list,
+                        tracks = discoverState.listTracks,
+                        isLoading = discoverState.isLoadingList,
+                        onClose = viewModel::closeList,
+                        onPlayAll = viewModel::playListFromDetail,
+                        onTrackClick = viewModel::playListTrack,
+                        onDownloadClick = viewModel::openFormatMenu,
+                        onScrollingChanged = { isScrolling = it },
+                        bottomContentPadding = PaddingValues(
+                            bottom = bottomContentPad
+                        ),
+                        resolvedArtists = discoverState.resolvedArtists,
+                        onResolveArtists = viewModel::resolveArtistNames,
+                        onArtistClick = viewModel::openArtistById
+                    )
+                }
+            }
+
+            // Pantalla de artista (v1.11.0, punto 6): overlay propio
+            // encima del NavHost, como la lista. Se compone DESPUÉS
+            // de la lista (queda encima si ambas estuvieran abiertas)
+            // y ANTES de las pastillas, que van al final para quedar
+            // encima de todo (punto 10).
+            val artistItem = discoverState.artistItem
+            AnimatedVisibility(
+                visible = artistItem != null,
+                enter = fadeIn() + slideInVertically { it / 4 },
+                exit = fadeOut() + slideOutVertically { it / 4 }
+            ) {
+                artistItem?.let { item ->
+                    BackHandler {
+                        viewModel.closeArtist()
+                    }
+                    ArtistScreen(
+                        artist = discoverState.selectedArtist,
+                        item = item,
+                        isLoading = discoverState.isLoadingArtist,
+                        resolvedArtists = discoverState.resolvedArtists,
+                        onResolveArtists = viewModel::resolveArtistNames,
+                        onClose = viewModel::closeArtist,
+                        onPlayShuffle = viewModel::playArtistShuffle,
+                        onTrackClick = viewModel::playArtistTrack,
+                        onDownloadClick = viewModel::openFormatMenu,
+                        onSectionClick = viewModel::openSection,
+                        onArtistClick = viewModel::openArtistById,
+                        onScrollingChanged = { isScrolling = it },
+                        bottomContentPadding = PaddingValues(
+                            bottom = bottomContentPad
+                        )
+                    )
+                }
+            }
+
+            // Pastillas ENCIMA de todo (v1.11.0, punto 10): la barra
+            // inferior flotante y la mini del reproductor se componen
+            // DESPUÉS de los overlays de lista y artista, así que en
+            // el Box se dibujan por encima de esas pantallas (antes
+            // iban antes y la lista las tapaba). El reproductor
+            // completo sigue después y las cubre cuando está abierto.
             if (!isExpandedWidth) {
                 // Barra inferior FLOTANTE de vidrio, modelo exacto de
                 // BitChord (FloatingBottomBar.kt): píldora
@@ -699,34 +774,11 @@ private fun LiquidDropMainApp(viewModel: MainViewModel) {
                     onTogglePlay = viewModel::togglePlay,
                     onNext = viewModel::playNext,
                     onPrevious = viewModel::playPrevious,
-                    onClick = viewModel::expandPlayer
+                    onClick = viewModel::expandPlayer,
+                    resolvedArtists = discoverState.resolvedArtists,
+                    onResolveArtists = viewModel::resolveArtistNames,
+                    onArtistClick = viewModel::openArtistById
                 )
-            }
-
-            val selectedList = discoverState.selectedList
-            AnimatedVisibility(
-                visible = selectedList != null,
-                enter = fadeIn() + slideInVertically { it / 4 },
-                exit = fadeOut() + slideOutVertically { it / 4 }
-            ) {
-                selectedList?.let { list ->
-                    BackHandler {
-                        viewModel.closeList()
-                    }
-                    ListDetailScreen(
-                        list = list,
-                        tracks = discoverState.listTracks,
-                        isLoading = discoverState.isLoadingList,
-                        onClose = viewModel::closeList,
-                        onPlayAll = viewModel::playListFromDetail,
-                        onTrackClick = viewModel::playListTrack,
-                        onDownloadClick = viewModel::openFormatMenu,
-                        onScrollingChanged = { isScrolling = it },
-                        bottomContentPadding = PaddingValues(
-                            bottom = bottomContentPad
-                        )
-                    )
-                }
             }
 
             AnimatedVisibility(
@@ -755,7 +807,10 @@ private fun LiquidDropMainApp(viewModel: MainViewModel) {
                     onToggleLike = viewModel::toggleLike,
                     onDownloadCurrent = ::downloadCurrentTrack,
                     canDownload = playerState.current?.videoId?.isNotBlank() == true,
-                    lyricsState = lyricsState
+                    lyricsState = lyricsState,
+                    resolvedArtists = discoverState.resolvedArtists,
+                    onResolveArtists = viewModel::resolveArtistNames,
+                    onArtistClick = viewModel::openArtistById
                 )
             }
 

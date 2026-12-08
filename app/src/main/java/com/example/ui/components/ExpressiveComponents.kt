@@ -106,10 +106,21 @@ fun <T> ExpressiveModeToggleGroup(
                 label = "mode_fg"
             )
 
+            // (v1.11.0, punto 7) Vidrio en los segmentos: el no
+            // seleccionado es vidrio LIGERO (tinte translúcido +
+            // highlight + filete, sin muestrear backdrop) y el
+            // seleccionado conserva su relleno primaryContainer y
+            // solo suma el filete de vidrio, para que la selección
+            // siga distinguiéndose. Vidrio real (liquidGlass) NO:
+            // los segmentos viven SOBRE superficies de vidrio (la
+            // hoja de descarga) y muestrear el backdrop de app les
+            // haría mostrar la página de atrás como agujeros en la
+            // hoja. Con el vidrio en OFF, lightweightLiquidGlass
+            // usa containerColor: se ve exactamente como antes.
             Surface(
                 onClick = { onItemSelected(item) },
                 shape = shape,
-                color = containerColor,
+                color = if (checked) containerColor else Color.Transparent,
                 contentColor = contentColor,
                 tonalElevation = 0.dp,
                 shadowElevation = 0.dp,
@@ -117,6 +128,10 @@ fun <T> ExpressiveModeToggleGroup(
                     .weight(1f)
                     .height(48.dp)
                     .testTag("${testTagPrefix}_$index")
+                    .then(
+                        if (checked) Modifier.liquidGlassRim(shape)
+                        else Modifier.lightweightLiquidGlass(shape, containerColor)
+                    )
             ) {
                 Row(
                     horizontalArrangement = Arrangement.Center,
@@ -179,14 +194,27 @@ fun ExpressiveSelectableChip(
         label = "chip_content"
     )
 
+    // (v1.11.0, punto 7) Vidrio ligero como en los segmentos del
+    // toggle (ver ExpressiveModeToggleGroup): el no seleccionado es
+    // tinte translúcido + highlight + filete sin muestrear backdrop
+    // — los chips viven sobre la hoja de vidrio y el vidrio real les
+    // mostraría la página de atrás — y el seleccionado conserva su
+    // relleno primaryContainer con solo el filete de vidrio. Con el
+    // vidrio en OFF, el fallback es el color plano de antes.
+    val chipShape = RoundedCornerShape(cornerRadius)
     Surface(
         onClick = onClick,
-        shape = RoundedCornerShape(cornerRadius),
-        color = containerColor,
+        shape = chipShape,
+        color = if (selected) containerColor else Color.Transparent,
         contentColor = contentColor,
         tonalElevation = 0.dp,
         shadowElevation = 0.dp,
-        modifier = modifier.height(44.dp)
+        modifier = modifier
+            .height(44.dp)
+            .then(
+                if (selected) Modifier.liquidGlassRim(chipShape)
+                else Modifier.lightweightLiquidGlass(chipShape, containerColor)
+            )
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 14.dp),

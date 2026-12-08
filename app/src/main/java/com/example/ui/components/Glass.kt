@@ -4,6 +4,7 @@ import android.os.Build
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.shape.CornerBasedShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.compositionLocalOf
@@ -20,7 +21,9 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import com.example.ui.backdrop.Backdrop
+import com.example.ui.backdrop.BackdropEffectScope
 import com.example.ui.backdrop.backdrops.LayerBackdrop
+import com.example.ui.backdrop.backdrops.layerBackdrop
 import com.example.ui.backdrop.backdrops.rememberLayerBackdrop
 import com.example.ui.backdrop.drawBackdrop
 import com.example.ui.backdrop.effects.blur
@@ -50,6 +53,32 @@ import com.example.ui.backdrop.shadow.Shadow
  * Nulo donde no hay contenido que grabar (ShareOverlayActivity): el
  * vidrio cae ahí a fondo sólido. */
 val LocalAppBackdrop = compositionLocalOf<Backdrop?> { null }
+
+/**
+ * El backdrop que un MENÚ muestrea (v1.11.0, punto 8).
+ *
+ * Diagnóstico: `menuFrost`/`liquidGlass` muestreaban siempre
+ * [LocalAppBackdrop], que solo graba el subárbol del `Scaffold` de
+ * MainActivity (páginas del NavHost + barra + mini reproductor). Las
+ * pantallas compuestas como hermanas del Scaffold — el reproductor
+ * completo, el detalle de lista y la futura pantalla de artista —
+ * NO están en esa grabación, así que un menú abierto dentro de
+ * ellas reflejaba la página de atrás (Explorar/Búsqueda) en vez de
+ * la pantalla que lo abrió. No es un problema de componer el menú
+ * "a nivel raíz": la hoja de descarga, compuesta también a nivel
+ * raíz, refleja bien porque lo que debe reflejar (la página) sí
+ * está en el backdrop de app. Un menú refleja exactamente los
+ * píxeles que hay dentro del layer que muestrea — nada más.
+ *
+ * Mecanismo (sin tocar el backdrop vendoreado): la pantalla que
+ * tiene el menú graba SU propio contenido en un [LayerBackdrop]
+ * propio ([rememberLocalBackdrop] + [Modifier.localBackdrop]) y lo
+ * provee aquí; [menuFrost] lo prefiere sobre [LocalAppBackdrop].
+ * Nulo por defecto: sin proveedor, el menú sigue muestreando el
+ * backdrop de app como antes. Ver la REGLA DE COLOCACIÓN en
+ * [Modifier.localBackdrop].
+ */
+val LocalMenuBackdrop = compositionLocalOf<Backdrop?> { null }
 
 /** Si el vidrio líquido está prendido (siempre, en esta app). */
 val LocalLiquidGlassEnabled = staticCompositionLocalOf { true }
@@ -150,6 +179,58 @@ fun rememberAppBackdrop(): LayerBackdrop {
 }
 
 /**
+ * El backdrop propio de UNA pantalla, para que sus menús la
+ * reflejen a ella y no a la página de atrás (v1.11.0, punto 8).
+ * Es un [LayerBackdrop] del backdrop vendoreado, vivo solo
+ * mientras la pantalla está compuesta.
+ */
+@Composable
+fun rememberLocalBackdrop(): LayerBackdrop = rememberLayerBackdrop()
+
+/**
+ * Graba el contenido de este nodo en [backdrop] para que un menú
+ * dentro de la misma pantalla lo muestree. Envoltorio con nombre
+ * claro del `layerBackdrop` vendoreado (mismo mecanismo que el
+ * backdrop de app del `Scaffold`).
+ *
+ * REGLA DE COLOCACIÓN (la deben seguir el agente del artista y el
+ * del reproductor): en la raíz de la pantalla que tiene el menú:
+ *
+ * ```
+ * val screenBackdrop = rememberLocalBackdrop()
+ * CompositionLocalProvider(LocalMenuBackdrop provides screenBackdrop) {
+ *     Box(Modifier.fillMaxSize()) {
+ *         // SOLO el contenido de la pantalla (portada, título,
+ *         // listas, controles): lo que el menú debe reflejar.
+ *         Box(Modifier.fillMaxSize().localBackdrop(screenBackdrop)) {
+ *             ContenidoDeLaPantalla()
+ *         }
+ *         // El scrim y el menú van AQUÍ, como hermanos DESPUÉS del
+ *         // contenido grabado y DENTRO del provider — nunca dentro
+ *         // del Box con localBackdrop ni fuera del provider:
+ *         // dentro de la grabación el menú se muestrearía a sí
+ *         // mismo (su propio frame anterior, re-difuminado);
+ *         // fuera del provider caería al backdrop de app y
+ *         // reflejaría la página de atrás.
+ *         if (menuAbierto) { Scrim(); MenuConMenuFrost() }
+ *     }
+ * }
+ * ```
+ *
+ * La hoja de descarga (`ExpressiveFormatMenuOverlay`) NO sigue
+ * esta regla a propósito: se compone a nivel raíz en MainActivity
+ * y debe reflejar la página que hay detrás de la hoja, así que
+ * sigue muestreando [LocalAppBackdrop] como antes.
+ *
+ * Coste: una grabación extra a pantalla completa mientras la
+ * pantalla está abierta (la misma clase de coste que el backdrop
+ * de app, que ya re-graba cada frame). No usar en pantallas que
+ * vivan siempre compuestas.
+ */
+fun Modifier.localBackdrop(backdrop: LayerBackdrop): Modifier =
+    layerBackdrop(backdrop)
+
+/**
  * Una superficie de vidrio líquido que muestrea [LocalAppBackdrop]:
  * vibrancia, blur y refracción de lente, y encima un tinte de
  * superficie según el tema. Con [frost] = true no hay lente (solo
@@ -159,6 +240,13 @@ fun rememberAppBackdrop(): LayerBackdrop {
  * [shape] tiene que ser [CornerBasedShape]: el efecto de lente no
  * acepta otra forma (por eso la barra y las píldoras usan
  * RoundedCornerShape(percent = 50) y nunca CircleShape).
+ *
+ * [backdrop]: layer que se muestrea. Nulo = [LocalAppBackdrop] (lo
+ * de siempre: barra, pastilla, mini reproductor y hoja de descarga).
+ * Pasar el backdrop propio de la pantalla SOLO para controles que
+ * viven dentro de esa pantalla y deben reflejarla a ella (p. ej.
+ * [glassCircleButton]); las superficies de la app NO lo pasan, y
+ * [menuFrost] resuelve el suyo solo vía [LocalMenuBackdrop].
  */
 @Composable
 fun Modifier.liquidGlass(
@@ -167,19 +255,13 @@ fun Modifier.liquidGlass(
     surfaceTint: Color? = null,
     /** Esmerilado sin lente (superficies grandes / gama baja). */
     frost: Boolean = false,
+    /** Layer que se muestrea; nulo = el backdrop de app. */
+    backdrop: Backdrop? = null,
 ): Modifier {
     // OFF (interruptor de Ajustes): sólido, sin vidrio. FROST
     // (desplazando una lista): sin lente, solo esmerilado 16dp @ 0.25.
     val glassMode = LocalGlassMode.current
     val effectiveFrost = frost || glassMode == GlassMode.FROST
-    if (!LocalLiquidGlassEnabled.current || !isGlassSupported() || glassMode == GlassMode.OFF) {
-        return background(MaterialTheme.colorScheme.surface, shape)
-            .border(GLASS_EDGE_WIDTH, GLASS_EDGE_COLOR, shape)
-    }
-    val backdrop = LocalAppBackdrop.current
-        ?: return background(MaterialTheme.colorScheme.surface, shape)
-            .border(GLASS_EDGE_WIDTH, GLASS_EDGE_COLOR, shape)
-    val exportedBackdrop = LocalGlassExport.current
     val density = LocalDensity.current
     val resolutionScale = if (effectiveFrost) FROST_RESOLUTION_SCALE else GLASS_RESOLUTION_SCALE
     val blurRadiusDp = if (effectiveFrost) FROST_BLUR_RADIUS_DP else BLUR_RADIUS_DP
@@ -192,30 +274,50 @@ fun Modifier.liquidGlass(
         Color(0xFF121212)
     }
     val surfaceTintColor = surfaceTint ?: themeTint.copy(alpha = SURFACE_OPACITY)
+    // (v1.11.0, punto 9): las lambdas que se pasan a drawBackdrop se
+    // recuerdan por sus entradas reales y se calculan ANTES de los
+    // retornos tempranos (si no, el remember quedaría condicional).
+    // Antes eran lambdas nuevas en cada recomposición y el
+    // DrawBackdropElement las veía distintas, así que update()
+    // invalidaba la caché de dibujo y reconstruía el RenderEffect
+    // en cada frame — la pastilla se veía plana mientras se
+    // arrastraba hasta soltarla.
+    val rememberedShape = remember(shape) { { shape } }
+    val rememberedEffects: BackdropEffectScope.() -> Unit =
+        remember(blurPx, lensHeightPx, lensAmountPx, effectiveFrost) {
+            {
+                colorControls(saturation = 1f + 0.5f * VIBRANCY)
+                blur(blurPx)
+                if (!effectiveFrost && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    lens(
+                        refractionHeight = lensHeightPx,
+                        refractionAmount = lensAmountPx,
+                        depthEffect = true,
+                        // Sin aberración cromática aquí: es el shader más
+                        // caro y la barra/mini reproductor se mueven en cada
+                        // frame del scroll. Queda solo en la pastilla.
+                        chromaticAberration = false,
+                    )
+                }
+            }
+        }
+    val rememberedSurface: DrawScope.() -> Unit = remember(surfaceTintColor) {
+        { drawRect(color = surfaceTintColor, size = size) }
+    }
+    if (!LocalLiquidGlassEnabled.current || !isGlassSupported() || glassMode == GlassMode.OFF) {
+        return background(MaterialTheme.colorScheme.surface, shape)
+            .border(GLASS_EDGE_WIDTH, GLASS_EDGE_COLOR, shape)
+    }
+    val sampledBackdrop = backdrop ?: LocalAppBackdrop.current
+        ?: return background(MaterialTheme.colorScheme.surface, shape)
+            .border(GLASS_EDGE_WIDTH, GLASS_EDGE_COLOR, shape)
+    val exportedBackdrop = LocalGlassExport.current
 
     return drawBackdrop(
-        backdrop = backdrop,
-        shape = { shape },
-        effects = {
-            colorControls(saturation = 1f + 0.5f * VIBRANCY)
-            blur(blurPx)
-            if (!effectiveFrost && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                lens(
-                    refractionHeight = lensHeightPx,
-                    refractionAmount = lensAmountPx,
-                    depthEffect = true,
-                    // Sin aberración cromática aquí: es el shader más
-                    // caro y la barra/mini reproductor se mueven en cada
-                    // frame del scroll. Queda solo en la pastilla.
-                    chromaticAberration = false,
-                )
-            }
-        },
-        highlight = { Highlight.Default },
-        shadow = { Shadow.Default },
-        onDrawSurface = {
-            drawRect(color = surfaceTintColor, size = size)
-        },
+        backdrop = sampledBackdrop,
+        shape = rememberedShape,
+        effects = rememberedEffects,
+        onDrawSurface = rememberedSurface,
         exportedBackdrop = exportedBackdrop,
         backdropScale = resolutionScale,
     )
@@ -230,9 +332,22 @@ fun Modifier.liquidGlass(
  * menú es una losa esmerilada, no una lente. Sin vidrio (OFF, sin
  * soporte o sin backdrop) cae a la losa sólida con el mismo filete y
  * sombra — nunca crashear.
+ *
+ * (v1.11.0, punto 8) Qué refleja: [backdrop] explícito si se pasa;
+ * si no, [LocalMenuBackdrop] si la pantalla que contiene el menú lo
+ * provee (su propio contenido, grabado con [Modifier.localBackdrop]);
+ * si no, [LocalAppBackdrop] (las páginas del NavHost). Un menú
+ * dentro del reproductor o del artista refleja su pantalla SOLO si
+ * esa pantalla se graba y se provee — ver la REGLA DE COLOCACIÓN
+ * en [Modifier.localBackdrop]. Sin proveedor, el comportamiento es
+ * el de siempre (refleja la página de atrás).
  */
 @Composable
-fun Modifier.menuFrost(shape: CornerBasedShape): Modifier {
+fun Modifier.menuFrost(
+    shape: CornerBasedShape,
+    /** Layer que se muestrea; nulo = LocalMenuBackdrop, si no app. */
+    backdrop: Backdrop? = null,
+): Modifier {
     val dark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
     val fill = if (dark) Color(0xFF1C1C1E).copy(alpha = 0.60f)
         else Color(0xFFF6F6F7).copy(alpha = 0.72f)
@@ -245,25 +360,34 @@ fun Modifier.menuFrost(shape: CornerBasedShape): Modifier {
         ambientColor = Color.Black.copy(alpha = 0.30f),
         spotColor = Color.Black.copy(alpha = 0.30f)
     )
+    // (v1.11.0, punto 9): mismas lambdas recordadas que en
+    // liquidGlass, por el mismo motivo (ver arriba).
+    val density = LocalDensity.current
+    val blurPx = with(density) { 24.dp.toPx() } * 0.25f
+    val rememberedShape = remember(shape) { { shape } }
+    val rememberedEffects: BackdropEffectScope.() -> Unit = remember(blurPx) {
+        {
+            colorControls(saturation = 1.8f)
+            blur(blurPx)
+        }
+    }
+    val rememberedSurface: DrawScope.() -> Unit = remember(fill) {
+        { drawRect(fill) }
+    }
     if (!LocalLiquidGlassEnabled.current || !isGlassSupported() ||
         LocalGlassMode.current == GlassMode.OFF
     ) {
         return shadowed.background(solid, shape).border(0.5.dp, rim, shape)
     }
-    val backdrop = LocalAppBackdrop.current
+    val sampledBackdrop = backdrop ?: LocalMenuBackdrop.current ?: LocalAppBackdrop.current
         ?: return shadowed.background(solid, shape).border(0.5.dp, rim, shape)
-    val density = LocalDensity.current
-    val blurPx = with(density) { 24.dp.toPx() } * 0.25f
     return shadowed.drawBackdrop(
-        backdrop = backdrop,
-        shape = { shape },
-        effects = {
-            colorControls(saturation = 1.8f)
-            blur(blurPx)
-        },
+        backdrop = sampledBackdrop,
+        shape = rememberedShape,
+        effects = rememberedEffects,
         highlight = null,
         shadow = null,
-        onDrawSurface = { drawRect(fill) },
+        onDrawSurface = rememberedSurface,
         backdropScale = 0.25f,
     ).border(0.5.dp, rim, shape)
 }
@@ -272,12 +396,19 @@ fun Modifier.menuFrost(shape: CornerBasedShape): Modifier {
  * Vidrio ligero: mismo tinte translúcido, highlight direccional y
  * filete que [liquidGlass], pero sin captura de backdrop, blur ni
  * lente. Para controles sobre un fondo estable.
+ *
+ * (v1.11.0) Con el vidrio en OFF (interruptor de Ajustes) cae al
+ * sólido [fallbackColor], como el resto de superficies: antes solo
+ * miraba enabled/soporte y en OFF quedaba translúcido.
  */
 @Composable
 fun Modifier.lightweightLiquidGlass(
     shape: CornerBasedShape,
     fallbackColor: Color,
 ): Modifier {
+    if (LocalGlassMode.current == GlassMode.OFF) {
+        return background(fallbackColor, shape)
+    }
     val useGlass = LocalLiquidGlassEnabled.current && isGlassSupported()
     val glassTint = if (MaterialTheme.colorScheme.surface.luminance() > 0.5f) {
         Color(0xFFFAFAFA)
@@ -339,6 +470,46 @@ fun Modifier.liquidGlassRim(shape: CornerBasedShape): Modifier {
             highlight = { Highlight.Default },
         ),
     )
+}
+
+/**
+ * Botón circular de vidrio real (v1.11.0, punto 7): para la flecha
+ * de regresar y los botones redondos de las pantallas de detalle /
+ * artista. Muestrea lo que tiene directamente debajo — el backdrop
+ * de la pantalla que lo contiene, no la página de atrás — con la
+ * misma resolución que [menuFrost]: [backdrop] explícito, si no
+ * [LocalMenuBackdrop], si no [LocalAppBackdrop]. Sin backdrop
+ * (ShareOverlayActivity) cae a [lightweightLiquidGlass]; con el
+ * vidrio en OFF cae al sólido de [liquidGlass]. Solo es el fondo:
+ * el tamaño y el clic los pone quien lo usa:
+ *
+ * ```
+ * Box(
+ *     modifier = Modifier
+ *         .size(40.dp)
+ *         .glassCircleButton()
+ *         .clickable { onBack() },
+ *     contentAlignment = Alignment.Center
+ * ) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Atrás") }
+ * ```
+ *
+ * La forma es [RoundedCornerShape](percent = 50), nunca CircleShape:
+ * la lente no acepta otra forma (ver [liquidGlass]).
+ */
+@Composable
+fun Modifier.glassCircleButton(
+    /** Layer que se muestrea; nulo = LocalMenuBackdrop, si no app. */
+    backdrop: Backdrop? = null,
+    /** Relleno si no hay backdrop que muestrear. */
+    fallbackColor: Color = MaterialTheme.colorScheme.surfaceContainerHigh,
+): Modifier {
+    val shape = remember { RoundedCornerShape(percent = 50) }
+    val sampledBackdrop = backdrop ?: LocalMenuBackdrop.current ?: LocalAppBackdrop.current
+    return if (sampledBackdrop != null) {
+        liquidGlass(shape = shape, backdrop = sampledBackdrop)
+    } else {
+        lightweightLiquidGlass(shape, fallbackColor)
+    }
 }
 
 /**

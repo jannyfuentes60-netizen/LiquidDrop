@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,7 +24,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -44,10 +44,22 @@ import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.model.MediaItem
 import com.example.model.formatDuration
+import com.example.ui.components.glassCard
+import com.example.ui.components.glassCircleButton
 
-// Pantalla de una playlist/álbum/artista de YouTube Music: portada
-// grande, nombre, botón Reproducir y la lista de rolas para elegir.
-// Picarle a una rola la suena con las siguientes en cola.
+// Pantalla de una playlist/álbum de YouTube Music: portada grande,
+// nombre, botón Reproducir y la lista de rolas para elegir. Picarle
+// a una rola la suena con las siguientes en cola.
+//
+// Rediseño v1.11.0 (punto 11) inspirado en el ReleaseHeader del
+// DetailScreen de BitChord
+// (app/src/main/java/com/music/bitchord/ui/screens/DetailScreen.kt):
+// la portada centrada como en Apple Music, el título, el crédito y
+// el meta debajo, y la fila de acciones con el botón Reproducir.
+// El crédito (artista del álbum/lista) y el artista de cada rola
+// son enlaces clicables por separado (ArtistNamesText, punto 6).
+// La flecha de regresar y el botón Reproducir llevan vidrio
+// (punto 7): glassCircleButton / glassCard de Glass.kt.
 @Composable
 fun ListDetailScreen(
     list: MediaItem,
@@ -62,8 +74,20 @@ fun ListDetailScreen(
     // mini-pastilla tapaba las últimas rolas; ahora viene del mismo
     // padding central que las otras 4 pantallas (MainActivity).
     bottomContentPadding: PaddingValues = PaddingValues(bottom = 176.dp),
+    // Artistas resueltos a su browseId (clave = nombre plegado) y
+    // resolución por nombre (v1.11.0, punto 6).
+    resolvedArtists: Map<String, String> = emptyMap(),
+    onResolveArtists: (List<String>) -> Unit = {},
+    onArtistClick: (browseId: String, name: String) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
 ) {
+    // Los artistas de la lista y de sus rolas se resuelven a su
+    // browseId para volverlos clicables; el que no resuelve queda
+    // como texto plano.
+    LaunchedEffect(tracks, list) {
+        onResolveArtists(tracks.map { it.channel } + listOf(list.channel))
+    }
+
     Surface(
         color = MaterialTheme.colorScheme.background,
         modifier = modifier.fillMaxSize()
@@ -93,9 +117,13 @@ fun ListDetailScreen(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    IconButton(
-                        onClick = onClose,
-                        modifier = Modifier.testTag("list_back_button")
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .glassCircleButton()
+                            .clickable { onClose() }
+                            .testTag("list_back_button"),
+                        contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
@@ -143,13 +171,10 @@ fun ListDetailScreen(
                         textAlign = TextAlign.Center
                     )
                     if (list.channel.isNotBlank()) {
-                        Text(
-                            text = list.channel,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            textAlign = TextAlign.Center
+                        ArtistNamesText(
+                            channel = list.channel,
+                            resolvedArtists = resolvedArtists,
+                            onArtistClick = onArtistClick
                         )
                     }
                     if (!isLoading) {
@@ -164,27 +189,34 @@ fun ListDetailScreen(
             }
 
             item {
-                Button(
-                    onClick = onPlayAll,
-                    enabled = !isLoading && tracks.isNotEmpty(),
-                    shape = RoundedCornerShape(24.dp),
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(top = 16.dp, bottom = 8.dp)
                         .height(52.dp)
-                        .testTag("list_play_all_button")
+                        .glassCard(
+                            shape = RoundedCornerShape(24.dp),
+                            fallbackColor = MaterialTheme.colorScheme.surfaceContainerHigh
+                        )
+                        .clickable(enabled = !isLoading && tracks.isNotEmpty()) { onPlayAll() }
+                        .testTag("list_play_all_button"),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.PlayArrow,
-                        contentDescription = null,
-                        modifier = Modifier.size(22.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = "Reproducir",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.PlayArrow,
+                            contentDescription = null,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Text(
+                            text = "Reproducir",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
                 }
             }
 
@@ -248,12 +280,10 @@ fun ListDetailScreen(
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 if (track.channel.isNotBlank()) {
-                                    Text(
-                                        text = track.channel,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
+                                    ArtistNamesText(
+                                        channel = track.channel,
+                                        resolvedArtists = resolvedArtists,
+                                        onArtistClick = onArtistClick
                                     )
                                 }
                             }

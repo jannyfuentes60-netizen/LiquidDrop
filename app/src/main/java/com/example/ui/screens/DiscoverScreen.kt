@@ -80,6 +80,8 @@ fun DiscoverScreen(
     state: DiscoverUiState,
     onCardClick: (MediaItem, List<MediaItem>) -> Unit,
     onVideoClick: (MediaItem, List<MediaItem>) -> Unit,
+    onArtistClick: (String, String) -> Unit = { _, _ -> },
+    onResolveArtists: (List<String>) -> Unit = {},
     onRefreshHome: () -> Unit = {},
     onScrollingChanged: (Boolean) -> Unit = {},
     bottomContentPadding: PaddingValues = PaddingValues(bottom = 104.dp),
@@ -103,6 +105,12 @@ fun DiscoverScreen(
         val listState = rememberLazyListState()
         LaunchedEffect(listState.isScrollInProgress) {
             onScrollingChanged(listState.isScrollInProgress)
+        }
+
+        // Nombres de artista clicables (v1.11.0, punto 6): resuelve los
+        // canales visibles a su browseId de artista.
+        LaunchedEffect(state.homeSections) {
+            onResolveArtists(state.homeSections.flatMap { it.items }.map { it.channel })
         }
 
         // Pull-to-refresh (v1.10): jalar para abajo vuelve a pedir las
@@ -175,7 +183,9 @@ fun DiscoverScreen(
                                 item {
                                     VideoHomeSection(
                                         section = section,
-                                        onVideoClick = onVideoClick
+                                        onVideoClick = onVideoClick,
+                                        resolvedArtists = state.resolvedArtists,
+                                        onArtistClick = onArtistClick
                                     )
                                 }
                             }
@@ -185,7 +195,9 @@ fun DiscoverScreen(
                                         section = section,
                                         columnWidth = listColumnWidth,
                                         onCardClick = onCardClick,
-                                        playingId = playingId
+                                        playingId = playingId,
+                                        resolvedArtists = state.resolvedArtists,
+                                        onArtistClick = onArtistClick
                                     )
                                 }
                             }
@@ -193,7 +205,9 @@ fun DiscoverScreen(
                                 item {
                                     MusicHomeSection(
                                         section = section,
-                                        onCardClick = onCardClick
+                                        onCardClick = onCardClick,
+                                        resolvedArtists = state.resolvedArtists,
+                                        onArtistClick = onArtistClick
                                     )
                                 }
                             }
@@ -260,6 +274,8 @@ private fun ListHomeSection(
     columnWidth: Dp,
     onCardClick: (MediaItem, List<MediaItem>) -> Unit,
     playingId: String?,
+    resolvedArtists: Map<String, String> = emptyMap(),
+    onArtistClick: (String, String) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
 ) {
     val rowState = rememberLazyListState()
@@ -281,7 +297,9 @@ private fun ListHomeSection(
                         CompactTrackRow(
                             item = item,
                             isPlaying = item.id == playingId,
-                            onClick = { onCardClick(item, section.items) }
+                            onClick = { onCardClick(item, section.items) },
+                            resolvedArtists = resolvedArtists,
+                            onArtistClick = onArtistClick
                         )
                     }
                 }
@@ -299,6 +317,8 @@ private fun ListHomeSection(
 @Composable
 private fun CompactTrackRow(
     item: MediaItem,
+    resolvedArtists: Map<String, String> = emptyMap(),
+    onArtistClick: (String, String) -> Unit = { _, _ -> },
     isPlaying: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
@@ -354,12 +374,12 @@ private fun CompactTrackRow(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                Text(
-                    text = item.channel,
+                ArtistNamesText(
+                    channel = item.channel,
+                    resolvedArtists = resolvedArtists,
+                    onArtistClick = onArtistClick,
                     style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
         }
@@ -406,6 +426,8 @@ private fun EqualizerBars(modifier: Modifier = Modifier) {
 private fun VideoHomeSection(
     section: HomeSection,
     onVideoClick: (MediaItem, List<MediaItem>) -> Unit,
+    resolvedArtists: Map<String, String> = emptyMap(),
+    onArtistClick: (String, String) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
 ) {
     val rowState = rememberLazyListState()
@@ -420,7 +442,9 @@ private fun VideoHomeSection(
             items(section.items, key = { "video_${section.title}_${it.id}" }) { item ->
                 VideoCard(
                     item = item,
-                    onClick = { onVideoClick(item, section.items) }
+                    onClick = { onVideoClick(item, section.items) },
+                    resolvedArtists = resolvedArtists,
+                    onArtistClick = onArtistClick
                 )
             }
         }
@@ -430,6 +454,8 @@ private fun VideoHomeSection(
 @Composable
 private fun VideoCard(
     item: MediaItem,
+    resolvedArtists: Map<String, String> = emptyMap(),
+    onArtistClick: (String, String) -> Unit = { _, _ -> },
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -471,12 +497,12 @@ private fun VideoCard(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                Text(
-                    text = item.channel,
+                ArtistNamesText(
+                    channel = item.channel,
+                    resolvedArtists = resolvedArtists,
+                    onArtistClick = onArtistClick,
                     style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
         }
@@ -492,6 +518,8 @@ private fun VideoCard(
 private fun MusicHomeSection(
     section: HomeSection,
     onCardClick: (MediaItem, List<MediaItem>) -> Unit,
+    resolvedArtists: Map<String, String> = emptyMap(),
+    onArtistClick: (String, String) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
 ) {
     val rowState = rememberLazyListState()
@@ -506,7 +534,9 @@ private fun MusicHomeSection(
             items(section.items, key = { "home_${section.title}_${it.id}" }) { item ->
                 MusicCard(
                     item = item,
-                    onClick = { onCardClick(item, section.items) }
+                    onClick = { onCardClick(item, section.items) },
+                    resolvedArtists = resolvedArtists,
+                    onArtistClick = onArtistClick
                 )
             }
         }
@@ -516,6 +546,8 @@ private fun MusicHomeSection(
 @Composable
 private fun MusicCard(
     item: MediaItem,
+    resolvedArtists: Map<String, String> = emptyMap(),
+    onArtistClick: (String, String) -> Unit = { _, _ -> },
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -561,12 +593,12 @@ private fun MusicCard(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                Text(
-                    text = item.channel,
+                ArtistNamesText(
+                    channel = item.channel,
+                    resolvedArtists = resolvedArtists,
+                    onArtistClick = onArtistClick,
                     style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
         }

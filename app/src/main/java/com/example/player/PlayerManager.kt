@@ -119,6 +119,17 @@ class PlayerManager(private val context: Context) {
     private var lyricsTickerJob: Job? = null
     private var originalQueue: List<PlayerTrack> = emptyList()
 
+    // Autoplay (v1.11.0): avisos para que el ViewModel rellene la
+    // cola con el autoplay real de YouTube Music antes de que se
+    // acabe. onQueueRunningLow se dispara cuando la rola que
+    // empieza a sonar es la última de la cola (ya no queda ninguna
+    // después): el ViewModel pide el next del video actual y agrega
+    // las similares. onPlaybackEnded se dispara cuando el
+    // reproductor se quedó sin rolas (STATE_ENDED): último intento
+    // de rellenar y seguir. Las pone el ViewModel en su init.
+    var onQueueRunningLow: ((PlayerTrack) -> Unit)? = null
+    var onPlaybackEnded: (() -> Unit)? = null
+
     init {
         player.addListener(object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -136,6 +147,12 @@ class PlayerManager(private val context: Context) {
                         isSeeking = if (playbackState == Player.STATE_READY) false else it.isSeeking
                     )
                 }
+                // Autoplay (v1.11.0): sin rolas que seguir, avisar
+                // para un último intento de rellenar con el autoplay
+                // real y seguir sonando.
+                if (playbackState == Player.STATE_ENDED) {
+                    onPlaybackEnded?.invoke()
+                }
                 updatePosition()
             }
 
@@ -149,6 +166,13 @@ class PlayerManager(private val context: Context) {
                             currentIndex = index,
                             isLiked = isLiked(queue[index])
                         )
+                    }
+                    // Autoplay (v1.11.0): la rola que empieza es la
+                    // última de la cola: avisar para rellenar con
+                    // similares del autoplay real antes de que se
+                    // acabe la música.
+                    if (index == queue.size - 1) {
+                        onQueueRunningLow?.invoke(queue[index])
                     }
                 }
                 updatePosition()
@@ -255,7 +279,18 @@ class PlayerManager(private val context: Context) {
         val index = queue.size - 1
         originalQueue = originalQueue + track
         _state.update { it.copy(queue = queue) }
-        runCatching { player.addMediaItem(track.toMediaItem(index.toString())) }
+        runCatching {
+            player.addMediaItem(track.toMediaItem(index.toString()))
+            // Autoplay (v1.11.0): si el reproductor ya se había
+            // quedado sin rolas (STATE_ENDED) y acaba de llegar una
+            // nueva, seguir con ella en vez de quedarse parado con
+            // cola nueva.
+            if (player.playbackState == Player.STATE_ENDED && player.hasNextMediaItem()) {
+                player.seekToNextMediaItem()
+                player.prepare()
+                player.play()
+            }
+        }
     }
 
     fun togglePlay() {

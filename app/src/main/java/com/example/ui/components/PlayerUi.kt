@@ -4,6 +4,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.AnimationVector1D
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateDpAsState
@@ -26,6 +27,7 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.awaitHorizontalDragOrCancellation
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -77,6 +79,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
@@ -103,6 +106,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.painter.ColorPainter
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -141,8 +145,11 @@ import com.example.R
 import com.example.data.ytdlp.YoutubeDlRepository.LyricLine
 import com.example.model.formatDuration
 import com.example.player.PlayerState
+import com.example.player.PlayerTrack
 import com.example.player.RepeatMode
+import com.example.ui.screens.ArtistNamesText
 import com.example.ui.viewmodel.LyricsUiState
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
@@ -157,9 +164,21 @@ fun MiniPlayerBar(
     onPrevious: () -> Unit,
     onClick: () -> Unit,
     onControlsInteracted: () -> Unit = {},
+    // Nombres de artista clicables (v1.11.0, punto 6): el mapa lo
+    // puebla el ViewModel (MainActivity pasa discoverState
+    // .resolvedArtists + viewModel::resolveArtistNames +
+    // viewModel::openArtistById); sin él, los nombres quedan como
+    // texto plano, sin romper nada.
+    resolvedArtists: Map<String, String> = emptyMap(),
+    onResolveArtists: (List<String>) -> Unit = {},
+    onArtistClick: (browseId: String, name: String) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
 ) {
     val current = state.current ?: return
+    // Al cambiar la rola se piden los browseId de sus artistas.
+    LaunchedEffect(current) {
+        onResolveArtists(listOf(current.channel))
+    }
     val density = LocalDensity.current
     val swipeThresholdPx = with(density) { 72.dp.toPx() }
     var totalDrag by remember { mutableFloatStateOf(0f) }
@@ -170,6 +189,16 @@ fun MiniPlayerBar(
     // siguiente de 25dp. Deslizar a la izquierda = siguiente, a la
     // derecha = anterior (umbral 72dp, se decide una sola vez por
     // gesto); sin barra de progreso abajo.
+    // (v1.11.0, punto 9): el clic exterior SIN ripple — el
+    // clickable por defecto dibuja el ripple encima del vidrio y
+    // mientras el dedo está apoyado la pastilla se ve plana y sin
+    // reflejo; al soltar, el vidrio "vuelve". Es la convención de
+    // este archivo (todos los clicables sobre vidrio llevan
+    // indication = null); la pastilla era la única que no lo tenía.
+    // El vidrio también se reconstruye (RenderEffect) cada vez que
+    // la pastilla se recompone — eso vive en Glass.kt, no aquí
+    // (ver el reporte) — pero el ripple era la pérdida visible
+    // durante el arrastre.
     Box(
         modifier = modifier
             .fillMaxWidth()
@@ -187,7 +216,11 @@ fun MiniPlayerBar(
                     }
                 )
             }
-            .clickable { onClick() }
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onClick
+            )
     ) {
         Row(
             modifier = Modifier
@@ -219,12 +252,15 @@ fun MiniPlayerBar(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                Text(
-                    text = current.channel,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                // (v1.11.0, punto 6): cada artista su propio enlace;
+                // el no resuelto queda como texto plano. Sin marquee:
+                // la FlowRow envuelve los nombres si no caben en una
+                // línea (una rola de un solo artista se ve igual que
+                // antes).
+                ArtistNamesText(
+                    channel = current.channel,
+                    resolvedArtists = resolvedArtists,
+                    onArtistClick = onArtistClick
                 )
             }
             if (state.isBuffering || state.isLoadingStream) {
@@ -302,9 +338,37 @@ fun FullPlayerScreen(
     onDownloadCurrent: () -> Unit = {},
     canDownload: Boolean = false,
     lyricsState: LyricsUiState = LyricsUiState.Idle,
+    // Nombres de artista clicables (v1.11.0, punto 6): mismo cableado
+    // que en MiniPlayerBar (MainActivity pasa discoverState
+    // .resolvedArtists + viewModel::resolveArtistNames +
+    // viewModel::openArtistById).
+    resolvedArtists: Map<String, String> = emptyMap(),
+    onResolveArtists: (List<String>) -> Unit = {},
+    onArtistClick: (browseId: String, name: String) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
 ) {
     val current = state.current ?: return
+    // Al cambiar la rola se piden los browseId de sus artistas, y
+    // también los de la cola (para que los nombres de "A
+    // continuación" sean enlaces). resolveArtistNames solo busca los
+    // que faltan, así que repetir la llamada no cuesta nada.
+    LaunchedEffect(current) {
+        onResolveArtists(listOf(current.channel))
+    }
+    LaunchedEffect(state.queue) {
+        if (state.queue.isNotEmpty()) {
+            onResolveArtists(state.queue.map { it.channel })
+        }
+    }
+    // El clic en un artista abre su pantalla, que vive DEBAJO del
+    // reproductor expandido (MainActivity la compone antes): al
+    // picarle se baja el reproductor para que se vea la pantalla
+    // del artista. En la pastilla no hace falta (la pastilla queda
+    // encima de todo por el punto 10).
+    val onArtistClickInPlayer: (String, String) -> Unit = { browseId, name ->
+        onArtistClick(browseId, name)
+        onClose()
+    }
     var isScrubbing by remember(current) { mutableStateOf(false) }
     // Letra y cola (v1.10, como BitChord/Apple Music): la letra es un
     // panel a pantalla completa y la cola ("A continuación") vive dentro
@@ -372,13 +436,19 @@ fun FullPlayerScreen(
     val dismissOffsetY = remember { Animatable(0f) }
     val dismissThresholdPx = with(density) { 200.dp.toPx() }
     val scrollState = rememberScrollState()
+    // Apaisado (v1.11.0, punto 4): los controles van en su propia
+    // columna con scroll; su estado es aparte del vertical.
+    val landscapeScrollState = rememberScrollState()
     val nestedScrollConnection = remember {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
                 // Hacia abajo (available.y > 0) estando arriba del todo
                 // (o ya deslizando): el gesto baja el reproductor en vez
                 // de desplazar el contenido. Hacia arriba con offset, lo recoge.
-                if (available.y > 0f && (dismissOffsetY.value > 0f || scrollState.value == 0)) {
+                // En apaisado manda el scroll de la columna de controles.
+                if (available.y > 0f && (dismissOffsetY.value > 0f ||
+                        (scrollState.value == 0 && landscapeScrollState.value == 0))
+                ) {
                     scope.launch {
                         dismissOffsetY.snapTo(
                             (dismissOffsetY.value + available.y).coerceAtLeast(0f)
@@ -407,17 +477,22 @@ fun FullPlayerScreen(
         }
     }
 
-    // Swipe-down para quitar el PANEL (v1.10.4, punto 2 del agregado):
-    // como el dismiss del reproductor, pero cierra la letra o "A
-    // continuación", no el reproductor. El arrastre hacia abajo que la
-    // lista no consume (está arriba del todo) baja el panel con el
-    // dedo; al soltar, si pasó 200dp o va con velocidad, el panel se
-    // desliza fuera con animación y se cierra; si no, vuelve con
-    // muelle. La lista sigue desplazándose normal: el panel solo roba
-    // el arrastre que sobra (onPostScroll) o el que continúa un
-    // deslizamiento ya empezado (onPreScroll).
+    // Swipe-down para BAJAR EL REPRODUCTOR desde la letra o "A
+    // continuación" (v1.11.0, punto 3): el mismo gesto que en la
+    // carátula, con el mismo resultado — minimiza el reproductor
+    // (onClose), no solo el panel. Antes (v1.10.4) este gesto
+    // cerraba el panel, pero en la práctica no se llegaba a usar:
+    // el auto-scroll deja la lista a mitad y el arrastre hacia
+    // abajo lo consume la lista, así que el panel nunca se movía.
+    // Por eso el dismiss tiene DOS entradas: (a) esta conexión de
+    // nested scroll, que roba el arrastre que la lista no consume
+    // (está arriba del todo, onPostScroll) o el que continúa un
+    // deslizamiento ya empezado (onPreScroll); (b) el arrastre
+    // directo sobre el tirador + encabezado (panelHeaderDismissDrag
+    // en la columna del panel), que no depende de la lista. Volver
+    // a la portada sin minimizar sigue siendo Atrás, picar el
+    // encabezado o los botones de letra/cola.
     val panelDismissOffsetY = remember { Animatable(0f) }
-    var panelHeightPx by remember { mutableFloatStateOf(0f) }
     val panelNestedScrollConnection = remember {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
@@ -456,16 +531,13 @@ fun FullPlayerScreen(
             override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
                 if (panelDismissOffsetY.value > 0f) {
                     if (panelDismissOffsetY.value > dismissThresholdPx || available.y > 1000f) {
-                        // Salida animada: el panel baja fuera de pantalla
-                        // y luego se cierra (vuelve la portada con su
-                        // entrada viva). El offset se resetea al cerrar.
-                        panelDismissOffsetY.animateTo(
-                            targetValue = panelHeightPx.takeIf { it > 0f } ?: 1200f,
-                            animationSpec = tween(250)
-                        )
-                        showLyrics = false
-                        showUpNext = false
-                        panelDismissOffsetY.snapTo(0f)
+                        // (v1.11.0, punto 3): el gesto baja el
+                        // REPRODUCTOR (onClose), no el panel. La
+                        // salida la anima MainActivity (slide + fade
+                        // del reproductor); el offset del panel se
+                        // queda como está durante la salida y se
+                        // pierde con la composición al cerrarse.
+                        onClose()
                     } else {
                         panelDismissOffsetY.animateTo(0f)
                     }
@@ -475,15 +547,37 @@ fun FullPlayerScreen(
         }
     }
     // Al cerrarse el panel el offset vuelve a 0 (por si el cierre fue
-    // por Atrás o por el encabezado, no por el swipe).
+    // por Atrás o por el encabezado, no por el swipe). Con 300 ms de
+    // espera: la salida animada del panel (v1.11.0, punto 5) dura
+    // 250 ms y el offset forma parte de ella; resetearlo al instante
+    // pegaría un salto a mitad de la animación.
     LaunchedEffect(showLyrics, showUpNext) {
-        if (!showLyrics && !showUpNext) panelDismissOffsetY.snapTo(0f)
+        if (!showLyrics && !showUpNext) {
+            delay(300L)
+            panelDismissOffsetY.snapTo(0f)
+        }
     }
 
     // Reproductor completo como BitChord (v1.8): fondo mesh con la
     // paleta de la portada a sangre completa y texto blanco encima, en
     // vez del esmerilado sobre el inicio. El mesh es estático por rola.
-    Box(
+    //
+    // Backdrop propio de la pantalla (v1.11.0, punto 8b): el menú ⋯
+    // muestrea ESTE contenido (mesh + portada + controles) y no la
+    // página de atrás. Regla de Glass.kt: lo que el menú debe
+    // reflejar va en el Box con localBackdrop; el scrim y el menú
+    // van como hermanos DESPUÉS de ese Box y DENTRO del provider —
+    // nunca dentro de la grabación (se muestrearían a sí mismos)
+    // ni fuera del provider (caerían al backdrop de app). La hoja
+    // de descarga NO sigue esta regla a propósito: refleja la página
+    // de atrás y sigue en el backdrop de app.
+    //
+    // Modo horizontal (v1.11.0, punto 4): BoxWithConstraints mide
+    // la pantalla; apaisado = ancho mayor que alto. La portada y la
+    // letra pasan a dos columnas (ver las ramas de abajo).
+    val screenBackdrop = rememberLocalBackdrop()
+    CompositionLocalProvider(LocalMenuBackdrop provides screenBackdrop) {
+    BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
             // (v1.10.4, punto 1 del agregado): el reproductor consume
@@ -504,12 +598,18 @@ fun FullPlayerScreen(
             }
             .onGloballyPositioned { meshTopY = it.positionInWindow().y }
     ) {
+        val isLandscape = maxWidth > maxHeight
+        val panelOpen = showLyrics || showUpNext
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .localBackdrop(screenBackdrop)
+        ) {
         ArtworkMeshBackdrop(
             mesh = mesh,
             seamY = seamY,
             modifier = Modifier.fillMaxSize()
         )
-        if (showLyrics || showUpNext) {
             // Panel de letra o de cola (v1.10.1, como BitChord): la
             // portada colapsa a una miniatura de 54dp arriba y el panel
             // ocupa el espacio; el medio reproductor sigue visible
@@ -522,8 +622,17 @@ fun FullPlayerScreen(
             // muelle con rebote suave (dampingRatio 0.75, stiffness
             // 400) y se suma una escala 0.96 -> 1 desde arriba; los
             // grupos internos entran escalonados (StaggeredEntrance).
+            // (v1.11.0, punto 5): el panel ya no se intercambia con
+            // la portada con un `if` (corte seco al cerrar) — es un
+            // AnimatedVisibility siempre compuesto, con SALIDA
+            // animada: baja deslizando + fade 250 ms, espejo de la
+            // entrada. La portada tiene su propio AnimatedVisibility
+            // con su salida (rama de abajo); se declara después, así
+            // que en la transición dibuja ENCIMA del panel que entra
+            // (fundido cruzado: la portada se desvanece mientras el
+            // panel sube debajo de ella).
             AnimatedVisibility(
-                visible = true,
+                visible = panelOpen,
                 enter = slideInVertically(
                     animationSpec = spring(dampingRatio = 0.75f, stiffness = 400f)
                 ) { it / 4 } + fadeIn(animationSpec = tween(300)) +
@@ -532,8 +641,136 @@ fun FullPlayerScreen(
                         initialScale = 0.96f,
                         transformOrigin = TransformOrigin(0.5f, 0f)
                     ),
+                exit = slideOutVertically(
+                    animationSpec = tween(250, easing = FastOutSlowInEasing)
+                ) { it } + fadeOut(animationSpec = tween(250)),
                 modifier = Modifier.align(Alignment.TopCenter)
             ) {
+        if (isLandscape) {
+            // (v1.11.0, punto 4b/4c): apaisado — a la izquierda la
+            // portada con su nombre y artista, a la derecha la letra
+            // o la cola. El medio reproductor sigue abajo, igual que
+            // en vertical. El tirador baja el reproductor (punto 3).
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = { controlsVisible = true }
+                    )
+                    .nestedScroll(panelNestedScrollConnection)
+                    .graphicsLayer {
+                        translationY = panelDismissOffsetY.value
+                        alpha = (1f - (panelDismissOffsetY.value / 1200f)).coerceIn(0f, 1f)
+                    }
+                    .statusBarsPadding()
+                    .padding(horizontal = 30.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .dismissDrag(
+                            dismissOffsetY = panelDismissOffsetY,
+                            thresholdPx = dismissThresholdPx,
+                            scope = scope,
+                            onDismiss = onClose
+                        )
+                ) {
+                    DragHandle()
+                }
+                Row(
+                    modifier = Modifier.weight(1f),
+                    horizontalArrangement = Arrangement.spacedBy(24.dp)
+                ) {
+                    Column(
+                        modifier = Modifier.weight(0.42f),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        BoxWithConstraints(
+                            modifier = Modifier.weight(1f).fillMaxWidth()
+                        ) {
+                            val artSize = minOf(maxWidth, maxHeight)
+                            Box(
+                                modifier = Modifier.fillMaxSize(),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                ArtworkArea(
+                                    current = current,
+                                    player = player,
+                                    artScale = artScale,
+                                    onArtBottomY = { artBottomY = it },
+                                    modifier = Modifier.size(artSize)
+                                )
+                            }
+                        }
+                        TitleArtistBlock(
+                            current = current,
+                            resolvedArtists = resolvedArtists,
+                            onArtistClick = onArtistClickInPlayer
+                        )
+                    }
+                    PanelListContent(
+                        showLyrics = showLyrics,
+                        state = state,
+                        playingShown = playingShown,
+                        lyricsState = lyricsState,
+                        lyricsPositionMs = lyricsPositionMs,
+                        resolvedArtists = resolvedArtists,
+                        onArtistClick = onArtistClickInPlayer,
+                        onSeek = {
+                            controlsVisible = true
+                            onSeek(it)
+                        },
+                        onCloseLyrics = { showLyrics = false },
+                        onPlayTrack = {
+                            onPlayTrack(it)
+                            showUpNext = false
+                        },
+                        modifier = Modifier.weight(0.58f).fillMaxSize()
+                    )
+                }
+                AnimatedVisibility(
+                    visible = controlsVisible,
+                    enter = slideInVertically(
+                        animationSpec = tween(420, easing = FastOutSlowInEasing)
+                    ) { it } + fadeIn(animationSpec = tween(420)),
+                    exit = slideOutVertically(
+                        animationSpec = tween(420, easing = FastOutSlowInEasing)
+                    ) { it } + fadeOut(animationSpec = tween(420))
+                ) {
+                PlayerBottomCluster(
+                    state = state,
+                    positionMs = positionMs,
+                    playingShown = playingShown,
+                    lyricsState = lyricsState,
+                    onScrubbingChange = { isScrubbing = it },
+                    onTogglePlay = onTogglePlay,
+                    onNext = onNext,
+                    onPrevious = onPrevious,
+                    onSeek = {
+                        controlsVisible = true
+                        onSeek(it)
+                    },
+                    onCycleRepeat = onCycleRepeat,
+                    onToggleShuffle = onToggleShuffle,
+                    onVolumeChange = onVolumeChange,
+                    showLyrics = showLyrics,
+                    onToggleLyrics = {
+                        showLyrics = !showLyrics
+                        if (showLyrics) showUpNext = false
+                    },
+                    showUpNext = showUpNext,
+                    onToggleUpNext = {
+                        showUpNext = !showUpNext
+                        if (showUpNext) showLyrics = false
+                    },
+                    onControlsInteracted = { controlsVisible = true }
+                )
+                }
+            }
+        } else {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
@@ -557,22 +794,43 @@ fun FullPlayerScreen(
                         translationY = panelDismissOffsetY.value
                         alpha = (1f - (panelDismissOffsetY.value / 1200f)).coerceIn(0f, 1f)
                     }
-                    .onGloballyPositioned { panelHeightPx = it.size.height.toFloat() }
                     .statusBarsPadding()
                     .padding(horizontal = 30.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
-                StaggeredEntrance(delayMs = 0, modifier = Modifier.fillMaxWidth()) {
-                    DragHandle()
-                }
-                StaggeredEntrance(delayMs = 50, modifier = Modifier.fillMaxWidth()) {
-                    CollapsedPlayerHeader(
-                        state = state,
-                        onClosePanel = {
-                            showLyrics = false
-                            showUpNext = false
+                // (v1.11.0, punto 3): la zona fija del panel (tirador
+                // + encabezado) baja el REPRODUCTOR con el dedo, sin
+                // depender de la lista: el auto-scroll deja la lista a
+                // mitad y ahí el arrastre lo consume ella, así que
+                // solo esta zona garantiza el gesto siempre. El toque
+                // (sin arrastre) sigue siendo clic: el encabezado
+                // vuelve a la portada y el tirador no hace nada.
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .dismissDrag(
+                            dismissOffsetY = panelDismissOffsetY,
+                            thresholdPx = dismissThresholdPx,
+                            scope = scope,
+                            onDismiss = onClose
+                        )
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                        StaggeredEntrance(delayMs = 0, modifier = Modifier.fillMaxWidth()) {
+                            DragHandle()
                         }
-                    )
+                        StaggeredEntrance(delayMs = 50, modifier = Modifier.fillMaxWidth()) {
+                            CollapsedPlayerHeader(
+                                state = state,
+                                resolvedArtists = resolvedArtists,
+                                onArtistClick = onArtistClickInPlayer,
+                                onClosePanel = {
+                                    showLyrics = false
+                                    showUpNext = false
+                                }
+                            )
+                        }
+                    }
                 }
                 // Cambio letra <-> cola también con entrada viva.
                 StaggeredEntrance(
@@ -581,43 +839,25 @@ fun FullPlayerScreen(
                     initialScale = 0.97f,
                     offsetY = 20.dp
                 ) {
-                Box(modifier = Modifier.fillMaxSize()) {
-                    AnimatedContent(
-                        targetState = showLyrics,
-                        transitionSpec = {
-                            (slideInVertically(
-                                animationSpec = spring(dampingRatio = 0.75f, stiffness = 400f)
-                            ) { it / 4 } + fadeIn(animationSpec = tween(300))) togetherWith
-                                (slideOutVertically(
-                                    animationSpec = tween(420, easing = FastOutSlowInEasing)
-                                ) { -it / 4 } + fadeOut(animationSpec = tween(420)))
-                        },
-                        label = "panelLyricsUpNext"
-                    ) { lyricsOpen ->
-                        if (lyricsOpen) {
-                            LyricsFullPanel(
-                                lyricsState = lyricsState,
-                                lyricsPositionMs = lyricsPositionMs,
-                                onSeek = {
-                                    controlsVisible = true
-                                    onSeek(it)
-                                },
-                                onClose = { showLyrics = false },
-                                modifier = Modifier.fillMaxSize()
-                            )
-                        } else {
-                            UpNextPanel(
-                                state = state,
-                                playingShown = playingShown,
-                                onPlayTrack = {
-                                    onPlayTrack(it)
-                                    showUpNext = false
-                                },
-                                modifier = Modifier.fillMaxSize()
-                            )
-                        }
-                    }
-                }
+                PanelListContent(
+                    showLyrics = showLyrics,
+                    state = state,
+                    playingShown = playingShown,
+                    lyricsState = lyricsState,
+                    lyricsPositionMs = lyricsPositionMs,
+                    resolvedArtists = resolvedArtists,
+                    onArtistClick = onArtistClickInPlayer,
+                    onSeek = {
+                        controlsVisible = true
+                        onSeek(it)
+                    },
+                    onCloseLyrics = { showLyrics = false },
+                    onPlayTrack = {
+                        onPlayTrack(it)
+                        showUpNext = false
+                    },
+                    modifier = Modifier.fillMaxSize()
+                )
                 }
                 // Controles que se ocultan a los 7 s (punto 6): al
                 // esconderse, el panel de letra/cola crece y ocupa su
@@ -665,15 +905,18 @@ fun FullPlayerScreen(
                 }
             }
             }
-        } else {
+            }
         // Entrada animada (v1.10.2, punto 11): al volver de la letra
         // o la cola a la portada, también con slide + fade 420ms.
         // (v1.10.3, agregado): mismo muelle con rebote suave que la
         // entrada del panel (dampingRatio 0.75, stiffness 400) +
         // escala 0.96 desde arriba, para que el ir y venir se sienta
         // igual de vivo.
+        // (v1.11.0, punto 5): salida animada — la portada sube un
+        // cuarto de alto + fade 250 ms cuando se abre el panel
+        // (espejo de su entrada, que baja desde it / 4).
         AnimatedVisibility(
-            visible = true,
+            visible = !panelOpen,
             enter = slideInVertically(
                 animationSpec = spring(dampingRatio = 0.75f, stiffness = 400f)
             ) { it / 4 } + fadeIn(animationSpec = tween(300)) +
@@ -682,8 +925,107 @@ fun FullPlayerScreen(
                     initialScale = 0.96f,
                     transformOrigin = TransformOrigin(0.5f, 0f)
                 ),
+            exit = slideOutVertically(
+                animationSpec = tween(250, easing = FastOutSlowInEasing)
+            ) { -it / 4 } + fadeOut(animationSpec = tween(250)),
             modifier = Modifier.align(Alignment.TopCenter)
         ) {
+        if (isLandscape) {
+            // (v1.11.0, punto 4a): apaisado — a la izquierda la
+            // portada con su nombre y artista, a la derecha los
+            // controles. Los controles van en su propia columna con
+            // scroll (en apaisado no caben en el alto) y con el mismo
+            // nested scroll de dismiss que la portada vertical. El
+            // tirador baja el reproductor con arrastre directo: en
+            // apaisado no está dentro de ninguna lista.
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .padding(horizontal = 30.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .dismissDrag(
+                            dismissOffsetY = dismissOffsetY,
+                            thresholdPx = dismissThresholdPx,
+                            scope = scope,
+                            onDismiss = onClose
+                        )
+                ) {
+                    DragHandle()
+                }
+                Row(
+                    modifier = Modifier.weight(1f),
+                    horizontalArrangement = Arrangement.spacedBy(24.dp)
+                ) {
+                    Column(
+                        modifier = Modifier.weight(0.45f),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        BoxWithConstraints(
+                            modifier = Modifier.weight(1f).fillMaxWidth()
+                        ) {
+                            val artSize = minOf(maxWidth, maxHeight)
+                            Box(
+                                modifier = Modifier.fillMaxSize(),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                ArtworkArea(
+                                    current = current,
+                                    player = player,
+                                    artScale = artScale,
+                                    onArtBottomY = { artBottomY = it },
+                                    modifier = Modifier.size(artSize)
+                                )
+                            }
+                        }
+                        CreditsRow(
+                            state = state,
+                            resolvedArtists = resolvedArtists,
+                            onArtistClick = onArtistClickInPlayer,
+                            onToggleLike = onToggleLike,
+                            onShowTrackMenu = { showTrackMenu = true },
+                            onMenuAnchor = { menuAnchor = it }
+                        )
+                    }
+                    Column(
+                        modifier = Modifier
+                            .weight(0.55f)
+                            .nestedScroll(nestedScrollConnection)
+                            .verticalScroll(landscapeScrollState),
+                        verticalArrangement = Arrangement.spacedBy(16.dp)
+                    ) {
+                        PlayerBottomCluster(
+                            state = state,
+                            positionMs = positionMs,
+                            playingShown = playingShown,
+                            lyricsState = lyricsState,
+                            onScrubbingChange = { isScrubbing = it },
+                            onTogglePlay = onTogglePlay,
+                            onNext = onNext,
+                            onPrevious = onPrevious,
+                            onSeek = onSeek,
+                            onCycleRepeat = onCycleRepeat,
+                            onToggleShuffle = onToggleShuffle,
+                            onVolumeChange = onVolumeChange,
+                            showLyrics = showLyrics,
+                            onToggleLyrics = {
+                                showLyrics = !showLyrics
+                                if (showLyrics) showUpNext = false
+                            },
+                            showUpNext = showUpNext,
+                            onToggleUpNext = {
+                                showUpNext = !showUpNext
+                                if (showUpNext) showLyrics = false
+                            }
+                        )
+                    }
+                }
+            }
+        } else {
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -701,130 +1043,26 @@ fun FullPlayerScreen(
 
             // La letra ya no va aquí (v1.10.1): es un panel a pantalla
             // completa (rama de arriba), no un recuadro en la portada.
-            if (current.isVideo) {
-                AndroidView(
-                    factory = { ctx ->
-                        PlayerView(ctx).apply {
-                            this.player = player
-                            useController = false
-                            resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
-                        }
-                    },
-                    onRelease = { it.player = null },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .aspectRatio(16f / 9f)
-                        .graphicsLayer {
-                            scaleX = artScale
-                            scaleY = artScale
-                        }
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(Color.Black)
-                        .onGloballyPositioned {
-                            artBottomY = it.positionInWindow().y + it.size.height
-                        }
-                )
-            } else {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .aspectRatio(1f)
-                        .graphicsLayer {
-                            scaleX = artScale
-                            scaleY = artScale
-                        }
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(Color.Black.copy(alpha = 0.2f))
-                        .onGloballyPositioned {
-                            artBottomY = it.positionInWindow().y + it.size.height
-                        },
-                    contentAlignment = Alignment.Center
-                ) {
-                    AsyncImage(
-                        model = current.thumbnailUrl,
-                        contentDescription = current.title,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                }
-            }
+            ArtworkArea(
+                current = current,
+                player = player,
+                artScale = artScale,
+                onArtBottomY = { artBottomY = it },
+                modifier = Modifier.fillMaxWidth()
+            )
 
-            // Créditos como BitChord (v1.10.1): título con marquee a
-            // 20sp, artista en W500 20sp al 55% de blanco (también con
-            // marquee), y a la derecha la ESTRELLA de like y el ⋯ en dos
-            // discos de vidrio de 34dp (icono 19dp, relleno 0.18 / 0.34
-            // activo, borde 1dp degradado) con 8dp entre ellos. El ⋯
-            // abre el menú de la rola (descargar, velocidad). El botón
-            // de letra ya no va aquí: está en la fila inferior.
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(60.dp)
-                    .padding(top = 4.dp)
-            ) {
-                Column(
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Text(
-                        text = current.title,
-                        style = MaterialTheme.typography.titleLarge.copy(fontSize = 20.sp),
-                        color = Color.White,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.basicMarquee()
-                    )
-                    Text(
-                        text = current.channel,
-                        style = MaterialTheme.typography.titleLarge.copy(
-                            fontWeight = FontWeight.W500,
-                            fontSize = 20.sp
-                        ),
-                        color = Color.White.copy(alpha = 0.55f),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.basicMarquee()
-                    )
-                }
-                GlassDiscButton(
-                    active = state.isLiked,
-                    onClick = onToggleLike
-                ) {
-                    Icon(
-                        imageVector = if (state.isLiked) {
-                            Icons.Rounded.Star
-                        } else {
-                            Icons.Rounded.StarBorder
-                        },
-                        contentDescription = null,
-                        tint = Color.White,
-                        modifier = Modifier.size(19.dp)
-                    )
-                }
-                // El menú de vidrio se ancla a este botón (punto 9):
-                // su posición en ventana se guarda para dibujar el
-                // panel encima de él, en la misma ventana (así el
-                // liquidGlass muestrea el fondo de verdad).
-                Box(
-                    modifier = Modifier.onGloballyPositioned {
-                        menuAnchor = it.positionInWindow()
-                    }
-                ) {
-                    GlassDiscButton(
-                        active = false,
-                        onClick = { showTrackMenu = true }
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.MoreHoriz,
-                            contentDescription = "Opciones",
-                            tint = Color.White,
-                            modifier = Modifier.size(19.dp)
-                        )
-                    }
-                }
-            }
+            // Créditos (v1.10.1): título + artista a la izquierda y
+            // la ESTRELLA de like y el ⋯ a la derecha. El artista va
+            // con ArtistNamesText (v1.11.0, punto 6): cada nombre su
+            // propio enlace.
+            CreditsRow(
+                state = state,
+                resolvedArtists = resolvedArtists,
+                onArtistClick = onArtistClickInPlayer,
+                onToggleLike = onToggleLike,
+                onShowTrackMenu = { showTrackMenu = true },
+                onMenuAnchor = { menuAnchor = it }
+            )
 
             PlayerBottomCluster(
                 state = state,
@@ -853,6 +1091,9 @@ fun FullPlayerScreen(
         }
         }
         }
+        } // Fin del Box con localBackdrop: solo el contenido grabado.
+        // El scrim y el menú ⋯ van AQUÍ, hermanos del contenido
+        // grabado y dentro del provider (v1.11.0, punto 8b).
 
         // Menú ⋯ con frost de menú (v1.10.3, punto 6, como el
         // IosMenuPopover de BitChord): panel de 256dp anclado a la
@@ -950,6 +1191,271 @@ fun FullPlayerScreen(
                         }
                     )
                 }
+            }
+        }
+    }
+    }
+}
+
+// Arrastre vertical para bajar el reproductor (v1.11.0, punto 3):
+// sobre una zona fija (tirador, encabezado) el dedo baja el panel
+// con él (mismo Animatable y umbral que el nested scroll de
+// dismiss); al soltar, si pasó el umbral se minimiza el reproductor
+// (onDismiss), si no vuelve con animación. No roba el scroll de las
+// listas: solo se pone sobre zonas que no desplazan.
+private fun Modifier.dismissDrag(
+    dismissOffsetY: Animatable<Float, AnimationVector1D>,
+    thresholdPx: Float,
+    scope: CoroutineScope,
+    onDismiss: () -> Unit
+): Modifier = pointerInput(dismissOffsetY, thresholdPx, onDismiss) {
+    detectVerticalDragGestures(
+        onVerticalDrag = { _, dragAmount ->
+            scope.launch {
+                dismissOffsetY.snapTo(
+                    (dismissOffsetY.value + dragAmount).coerceAtLeast(0f)
+                )
+            }
+        },
+        onDragEnd = {
+            if (dismissOffsetY.value > thresholdPx) onDismiss()
+            else scope.launch { dismissOffsetY.animateTo(0f) }
+        },
+        onDragCancel = {
+            scope.launch { dismissOffsetY.animateTo(0f) }
+        }
+    )
+}
+
+// Portada o vídeo de la rola (v1.11.0, punto 4): la misma área en
+// la portada vertical y en la columna izquierda apaisada (portada y
+// letra). El llamador da el tamaño (fillMaxWidth en vertical,
+// cuadrada en apaisado); la proporción la pone cada rama (1:1 la
+// imagen, 16:9 el vídeo). La costura del mesh se mide aquí
+// (onArtBottomY).
+//
+// (v1.11.0, punto 2): placeholder inmediato — la imagen de Coil
+// tarda en llegar y mientras tanto el hueco NO se queda vacío: el
+// fondo oscuro ya estaba, y el placeholder/error de Coil lo cubre
+// con el mismo tono. La carga sigue siendo asíncrona (Coil
+// decodifica fuera del hilo principal) y ningún botón espera a la
+// imagen: en este archivo no hay ninguna condición que bloquee la
+// entrada mientras carga (verificado por lectura: ni el mesh ni los
+// AsyncImage suspenden la composición).
+@Composable
+private fun ArtworkArea(
+    current: PlayerTrack,
+    player: ExoPlayer,
+    artScale: Float,
+    onArtBottomY: (Float) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    if (current.isVideo) {
+        AndroidView(
+            factory = { ctx ->
+                PlayerView(ctx).apply {
+                    this.player = player
+                    useController = false
+                    resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                }
+            },
+            onRelease = { it.player = null },
+            modifier = modifier
+                .aspectRatio(16f / 9f)
+                .graphicsLayer {
+                    scaleX = artScale
+                    scaleY = artScale
+                }
+                .clip(RoundedCornerShape(8.dp))
+                .background(Color.Black)
+                .onGloballyPositioned {
+                    onArtBottomY(it.positionInWindow().y + it.size.height)
+                }
+        )
+    } else {
+        Box(
+            modifier = modifier
+                .aspectRatio(1f)
+                .graphicsLayer {
+                    scaleX = artScale
+                    scaleY = artScale
+                }
+                .clip(RoundedCornerShape(8.dp))
+                .background(Color.Black.copy(alpha = 0.2f))
+                .onGloballyPositioned {
+                    onArtBottomY(it.positionInWindow().y + it.size.height)
+                },
+            contentAlignment = Alignment.Center
+        ) {
+            AsyncImage(
+                model = current.thumbnailUrl,
+                contentDescription = current.title,
+                contentScale = ContentScale.Crop,
+                placeholder = ColorPainter(Color.Black.copy(alpha = 0.2f)),
+                error = ColorPainter(Color.Black.copy(alpha = 0.2f)),
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+    }
+}
+
+// Título + artista (v1.11.0, punto 6): el título con marquee a 20sp;
+// el artista con ArtistNamesText (cada nombre su propio enlace, el
+// no resuelto texto plano en blanco 55%). Se usa en la fila de
+// créditos de la portada y en la columna izquierda apaisada del
+// panel. Sin marquee en el artista: ArtistNamesText envuelve los
+// nombres en FlowRow, así que con varios artistas la fila crece en
+// vez de recortarlos (la fila de créditos ya no tiene altura fija
+// de 60dp por eso mismo).
+@Composable
+private fun TitleArtistBlock(
+    current: PlayerTrack,
+    resolvedArtists: Map<String, String>,
+    onArtistClick: (browseId: String, name: String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+        modifier = modifier
+    ) {
+        Text(
+            text = current.title,
+            style = MaterialTheme.typography.titleLarge.copy(fontSize = 20.sp),
+            color = Color.White,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.basicMarquee()
+        )
+        ArtistNamesText(
+            channel = current.channel,
+            resolvedArtists = resolvedArtists,
+            onArtistClick = onArtistClick,
+            style = MaterialTheme.typography.titleLarge.copy(
+                fontWeight = FontWeight.W500,
+                fontSize = 20.sp
+            ),
+            color = Color.White.copy(alpha = 0.55f)
+        )
+    }
+}
+
+// Fila de créditos (v1.10.1): título + artista a la izquierda y la
+// ESTRELLA de like y el ⋯ a la derecha en dos discos de vidrio de
+// 34dp (icono 19dp, relleno 0.18 / 0.34 activo, borde 1dp
+// degradado) con 8dp entre ellos. El ⋯ abre el menú de la rola
+// (descargar, velocidad). El botón de letra ya no va aquí: está en
+// la fila inferior.
+@Composable
+private fun CreditsRow(
+    state: PlayerState,
+    resolvedArtists: Map<String, String>,
+    onArtistClick: (browseId: String, name: String) -> Unit,
+    onToggleLike: () -> Unit,
+    onShowTrackMenu: () -> Unit,
+    onMenuAnchor: (Offset) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val current = state.current ?: return
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(top = 4.dp)
+    ) {
+        TitleArtistBlock(
+            current = current,
+            resolvedArtists = resolvedArtists,
+            onArtistClick = onArtistClick,
+            modifier = Modifier.weight(1f)
+        )
+        GlassDiscButton(
+            active = state.isLiked,
+            onClick = onToggleLike
+        ) {
+            Icon(
+                imageVector = if (state.isLiked) {
+                    Icons.Rounded.Star
+                } else {
+                    Icons.Rounded.StarBorder
+                },
+                contentDescription = null,
+                tint = Color.White,
+                modifier = Modifier.size(19.dp)
+            )
+        }
+        // El menú de vidrio se ancla a este botón (punto 9): su
+        // posición en ventana se guarda para dibujar el panel encima
+        // de él, en la misma ventana (así el liquidGlass muestrea el
+        // fondo de verdad).
+        Box(
+            modifier = Modifier.onGloballyPositioned {
+                onMenuAnchor(it.positionInWindow())
+            }
+        ) {
+            GlassDiscButton(
+                active = false,
+                onClick = onShowTrackMenu
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.MoreHoriz,
+                    contentDescription = "Opciones",
+                    tint = Color.White,
+                    modifier = Modifier.size(19.dp)
+                )
+            }
+        }
+    }
+}
+
+// Contenido del panel de letra / "A continuación" (v1.11.0, punto
+// 4): el cambio letra <-> cola con su transición viva, compartido
+// por la rama vertical y la apaisada (en apaisado va en la columna
+// derecha, con la portada a la izquierda).
+@Composable
+private fun PanelListContent(
+    showLyrics: Boolean,
+    state: PlayerState,
+    playingShown: Boolean,
+    lyricsState: LyricsUiState,
+    lyricsPositionMs: StateFlow<Long>,
+    resolvedArtists: Map<String, String>,
+    onArtistClick: (browseId: String, name: String) -> Unit,
+    onSeek: (Long) -> Unit,
+    onCloseLyrics: () -> Unit,
+    onPlayTrack: (Int) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Box(modifier = modifier.fillMaxSize()) {
+        AnimatedContent(
+            targetState = showLyrics,
+            transitionSpec = {
+                (slideInVertically(
+                    animationSpec = spring(dampingRatio = 0.75f, stiffness = 400f)
+                ) { it / 4 } + fadeIn(animationSpec = tween(300))) togetherWith
+                    (slideOutVertically(
+                        animationSpec = tween(420, easing = FastOutSlowInEasing)
+                    ) { -it / 4 } + fadeOut(animationSpec = tween(420)))
+            },
+            label = "panelLyricsUpNext"
+        ) { lyricsOpen ->
+            if (lyricsOpen) {
+                LyricsFullPanel(
+                    lyricsState = lyricsState,
+                    lyricsPositionMs = lyricsPositionMs,
+                    onSeek = onSeek,
+                    onClose = onCloseLyrics,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                UpNextPanel(
+                    state = state,
+                    playingShown = playingShown,
+                    resolvedArtists = resolvedArtists,
+                    onArtistClick = onArtistClick,
+                    onPlayTrack = onPlayTrack,
+                    modifier = Modifier.fillMaxSize()
+                )
             }
         }
     }
@@ -1114,6 +1620,8 @@ private fun GlassDiscButton(
 @Composable
 private fun CollapsedPlayerHeader(
     state: PlayerState,
+    resolvedArtists: Map<String, String> = emptyMap(),
+    onArtistClick: (browseId: String, name: String) -> Unit = { _, _ -> },
     onClosePanel: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -1156,16 +1664,16 @@ private fun CollapsedPlayerHeader(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.basicMarquee()
             )
-            Text(
-                text = current.channel,
+            // (v1.11.0, punto 6): cada artista su propio enlace.
+            ArtistNamesText(
+                channel = current.channel,
+                resolvedArtists = resolvedArtists,
+                onArtistClick = onArtistClick,
                 style = MaterialTheme.typography.titleLarge.copy(
                     fontWeight = FontWeight.W500,
                     fontSize = 20.sp
                 ),
-                color = Color.White.copy(alpha = 0.55f),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.basicMarquee()
+                color = Color.White.copy(alpha = 0.55f)
             )
         }
     }
@@ -1179,6 +1687,8 @@ private fun UpNextPanel(
     state: PlayerState,
     playingShown: Boolean,
     onPlayTrack: (Int) -> Unit,
+    resolvedArtists: Map<String, String> = emptyMap(),
+    onArtistClick: (browseId: String, name: String) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
 ) {
     Column(modifier = modifier) {
@@ -1246,12 +1756,15 @@ private fun UpNextPanel(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
-                        Text(
-                            text = track.channel,
+                        // (v1.11.0, punto 6): cada artista su propio
+                        // enlace; picar el nombre abre el artista,
+                        // picar el resto de la fila suena la rola.
+                        ArtistNamesText(
+                            channel = track.channel,
+                            resolvedArtists = resolvedArtists,
+                            onArtistClick = onArtistClick,
                             style = MaterialTheme.typography.bodyMedium,
-                            color = Color.White.copy(alpha = 0.55f),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            color = Color.White.copy(alpha = 0.55f)
                         )
                     }
                     if (isCurrent) {
@@ -1888,14 +2401,21 @@ private fun LyricsFullPanel(
 
 // Fin de una línea de letra (v1.10.3, punto 1): el endMs que trae el
 // proveedor; si no trae, el inicio de la siguiente línea; en la última,
-// el fin de su última palabra + 2 s. Con esto cada línea tiene un
-// intervalo [startMs, endMs) y solo UNA puede contener la posición.
+// el fin de su última palabra según el proveedor. Con esto cada línea
+// tiene un intervalo [startMs, endMs) y solo UNA puede contener la
+// posición.
+// (v1.11.0, punto 1): antes la última línea sumaba +2 s inventados
+// al fin de su última palabra; ahora el fin ES el fin de la última
+// palabra del proveedor, sin cola. OJO: normalizeLyricLines (en
+// YoutubeDlRepository, fuera de este archivo) todavía mete ese +2000L
+// antes de entregar las líneas, así que este cambio solo se nota
+// cuando ese archivo se alinee con lo mismo.
 private fun lyricLineEndMs(lines: List<LyricLine>, index: Int): Long {
     val line = lines[index]
     line.endMs?.let { if (it > line.startMs) return it }
     lines.getOrNull(index + 1)?.startMs?.let { if (it > line.startMs) return it }
     val lastWordEnd = line.words.maxOfOrNull { it.endMs }
-    if (lastWordEnd != null && lastWordEnd > line.startMs) return lastWordEnd + 2000L
+    if (lastWordEnd != null && lastWordEnd > line.startMs) return lastWordEnd
     return Long.MAX_VALUE
 }
 

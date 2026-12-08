@@ -12,7 +12,10 @@ import com.example.LiquidDropApp
 import com.example.data.local.DownloadEntity
 import com.example.data.local.SearchHistoryEntity
 import com.example.data.local.UserDownloadPreferences
+import com.example.data.ytdlp.YoutubeDlRepository.ArtistPage
 import com.example.data.ytdlp.YoutubeDlRepository.HomeSection
+import com.example.data.ytdlp.normalizedArtistName
+import com.example.data.ytdlp.splitArtistNames
 import com.example.model.AudioFormatOption
 import com.example.model.DownloadConfig
 import com.example.model.DownloadMode
@@ -22,6 +25,7 @@ import com.example.model.MediaItem
 import com.example.model.VideoFormatOption
 import com.example.player.PlayerState
 import com.example.player.PlayerTrack
+import com.example.player.RepeatMode
 import com.example.util.AppLog
 import androidx.media3.exoplayer.ExoPlayer
 import kotlinx.coroutines.Dispatchers
@@ -66,11 +70,22 @@ data class DiscoverUiState(
     val resolvingTitle: String? = null,
     val selectedMediaForMenu: MediaItem? = null,
     val isLoadingMenuMetadata: Boolean = false,
-    // Lista abierta (playlist/álbum/artista de YT Music): su portada,
+    // Lista abierta (playlist/álbum de YT Music): su portada,
     // su nombre y sus rolas para elegir. Null = ninguna abierta.
     val selectedList: MediaItem? = null,
     val listTracks: List<MediaItem> = emptyList(),
-    val isLoadingList: Boolean = false
+    val isLoadingList: Boolean = false,
+    // Artista abierto (v1.11.0, punto 6): su página real de YT
+    // Music (más escuchadas, sencillos/EP, álbumes). artistItem es
+    // el ítem que se abrió (título/portada mientras carga);
+    // selectedArtist llega con el browse. Null = ninguno abierto.
+    val artistItem: MediaItem? = null,
+    val selectedArtist: ArtistPage? = null,
+    val isLoadingArtist: Boolean = false,
+    // Nombres de artista resueltos a browseId (clave = nombre
+    // plegado): solo los resueltos son clicables en las tarjetas,
+    // el reproductor y el detalle.
+    val resolvedArtists: Map<String, String> = emptyMap()
 )
 
 // Letra de la rola que suena (v1.10, transcript de YouTube Music
@@ -97,8 +112,8 @@ sealed interface LyricsUiState {
 // respaldo de la cola solo vale si el contexto ES una lista real
 // (sección de Explorar, playlist). En BÚSQUEDA los resultados NO
 // son la cola: ahí el respaldo es solo el radio (o nada hasta que
-// llegue). La página de artista no pasa por aquí: va por openList
-// y su cola ya es la lista del artista (playListTrack).
+// llegue). La página de artista no pasa por aquí: va por openArtist
+// y su cola ya es la lista del artista (playArtistTrack).
 enum class QueueOrigin { SECTION, SEARCH }
 
 class MainViewModel(private val container: AppContainer) : ViewModel() {
@@ -224,19 +239,23 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
                 isVideo = record.mode == DownloadMode.VIDEO.name
             )
         }
+        resetAutoplay()
         container.playerManager.playQueue(tracks, index)
     }
 
     // Reproduce por STREAM (sin descargar nada): resuelve la URL directa
     // con yt-dlp y la pasa al ExoPlayer que ya existe. Canción = solo
     // sonido con la imagen; video = video en el reproductor completo.
-    // La cola es la rola + el radio de YouTube Music para esa rola
-    // (rolas similares aleatorias, v1.10); queueContext solo queda
-    // como respaldo si el radio falla — y solo cuando el contexto es
-    // una lista real (SECTION). En SEARCH el respaldo es vacío: la
-    // cola NO es los resultados de la búsqueda. La siguiente rola se
-    // resuelve PRIMERO (antes que el resto) para que esté lista cuanto
-    // antes.
+    // La cola es la rola + el autoplay REAL de YouTube Music para esa
+    // rola (next "A continuación", rolas similares en su orden,
+    // v1.11.0); si el autoplay falla, el radio RDAMVM (v1.10), y
+    // queueContext solo queda como respaldo si el radio falla — y
+    // solo cuando el contexto es una lista real (SECTION). En SEARCH
+    // el respaldo es vacío: la cola NO es los resultados de la
+    // búsqueda. La siguiente rola se resuelve PRIMERO (antes que el
+    // resto) para que esté lista cuanto antes. Cuando la cola se
+    // acaba, el autoplay se vuelve a pedir para la rola actual
+    // (refillAutoplay), así la música no se agota nunca.
     private var streamJob: Job? = null
 
     fun playStream(
@@ -246,12 +265,15 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
         queueOrigin: QueueOrigin = QueueOrigin.SECTION
     ) {
         // Una playlist/álbum/artista de YT Music no es una rola: se abre
-        // su pantalla de lista para elegir qué escuchar, no suena sola.
+        // su pantalla para elegir qué escuchar, no suena sola. El
+        // artista va a su página propia (openArtist), lo demás a la
+        // lista genérica (openList).
         if (item.browseId != null) {
-            openList(item)
+            if (isArtistItem(item)) openArtist(item) else openList(item)
             return
         }
         streamJob?.cancel()
+        resetAutoplay()
         // Cola de respaldo: la rola tocada + las siguientes canciones
         // de su lista (máx. 10). Las playlists dentro de la lista se
         // saltan: no son una rola suelta y se abren por su propio
@@ -288,18 +310,26 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
                         isVideo,
                         item.id
                     )
-                    // Cola (v1.10): NO solo el mix diario de la sección.
-                    // La cola es la rola + rolas SIMILARES aleatorias de
-                    // todo YouTube (el radio/next de YouTube Music para
-                    // esa rola, mezcladas), que es el aleatorio propio
-                    // de YouTube. Si el radio falla o viene vacío, se
-                    // usa el resto de la lista de donde salió la rola.
-                    val recommendations =
+                    // Cola (v1.11.0, punto 13): primero el autoplay
+                    // REAL de YouTube Music para esa rola (next "A
+                    // continuación", en su orden, NO barajado). Si el
+                    // autoplay falla o viene vacío, el radio RDAMVM
+                    // (v1.10, barajado como siempre). Si eso también
+                    // falla, el resto de la lista de donde salió la
+                    // rola. La cola ya no se agota en la sección:
+                    // cuando se acabe, refillAutoplay pide el autoplay
+                    // de la rola que suene en ese momento.
+                    val autoplay =
+                        container.youtubeDlRepository.fetchAutoplay(item.id, 15)
+                    val recommendations = if (autoplay.isEmpty()) {
                         container.youtubeDlRepository.fetchRecommendations(item.id, 15)
-                    val tail = if (recommendations.isNotEmpty()) {
-                        recommendations.shuffled()
                     } else {
-                        queueItems.drop(1)
+                        emptyList<MediaItem>()
+                    }
+                    val tail = when {
+                        autoplay.isNotEmpty() -> autoplay
+                        recommendations.isNotEmpty() -> recommendations.shuffled()
+                        else -> queueItems.drop(1)
                     }
                     resolveAndAppendTail(tail, isVideo)
                 },
@@ -363,6 +393,89 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
                     }
                 }
             }.awaitAll()
+        }
+    }
+
+    // Autoplay real (v1.11.0, punto 13): la cola ya no se agota en
+    // la sección original. El PlayerManager avisa cuando la rola
+    // que empieza es la última de la cola (onQueueRunningLow) o
+    // cuando el reproductor se quedó sin rolas (onPlaybackEnded):
+    // aquí se pide el autoplay REAL de YouTube Music para la rola
+    // que suena en ese momento (next "A continuación", rolas
+    // similares en el orden de YouTube) y se agrega a "A
+    // continuación" con el mismo prefetch de siempre. Si el
+    // autoplay falla o viene vacío, cae en el radio RDAMVM (v1.10);
+    // si eso también falla, la cola queda como está. La forma del
+    // estado de la cola NO cambia: siguen siendo PlayerTrack en
+    // PlayerState.queue, como siempre (PlayerUi.kt no se toca).
+    private var autoplayJob: Job? = null
+    private var lastAutoplaySeed: String? = null
+
+    private fun connectAutoplayRefill() {
+        container.playerManager.onQueueRunningLow = {
+            refillAutoplay()
+        }
+        container.playerManager.onPlaybackEnded = {
+            refillAutoplay()
+        }
+    }
+
+    // Nueva sesión de escucha: se cancela cualquier relleno de
+    // autoplay pendiente de la sesión anterior (sus rolas no deben
+    // caer en la cola nueva) y se olvida para qué rola se rellenó.
+    private fun resetAutoplay() {
+        autoplayJob?.cancel()
+        autoplayJob = null
+        lastAutoplaySeed = null
+    }
+
+    // Rellena la cola con el autoplay real de la rola que suena
+    // (se lee el estado al ejecutar, no al dispararse el aviso: el
+    // usuario pudo haber cambiado de rola mientras se pedía). Solo
+    // si no es local (videoId vacío), no hay repetición (con
+    // repetidor la cola no se agota) y no se rellenó ya para esta
+    // misma rola. Si el usuario cambia de rola mientras se pide el
+    // autoplay, se descarta: la rola nueva dispara su propio
+    // relleno cuando llegue al final de la cola.
+    private fun refillAutoplay() {
+        autoplayJob?.cancel()
+        autoplayJob = viewModelScope.launch {
+            val state = container.playerManager.state.value
+            val seed = state.current?.takeIf { it.videoId.isNotBlank() }
+                ?: return@launch
+            if (state.repeatMode != RepeatMode.OFF) return@launch
+            if (lastAutoplaySeed == seed.videoId) return@launch
+            val before = state.queue.size
+            val autoplay = container.youtubeDlRepository
+                .fetchAutoplay(seed.videoId, 15)
+            val tail = if (autoplay.isNotEmpty()) {
+                autoplay
+            } else {
+                container.youtubeDlRepository
+                    .fetchRecommendations(seed.videoId, 15).shuffled()
+            }
+            if (tail.isEmpty()) return@launch
+            // La cola puede haber crecido mientras llegaba el
+            // autoplay: si ya quedan más de 1 después de la actual,
+            // no hace falta.
+            val freshState = container.playerManager.state.value
+            val freshCurrent = freshState.current ?: return@launch
+            if (freshCurrent.videoId != seed.videoId) return@launch
+            if (freshState.queue.size - 1 - freshState.currentIndex > 1) return@launch
+            // Sin duplicados con lo que ya hay en cola ni con la
+            // rola que suena.
+            val queuedIds = freshState.queue.map { it.videoId }.toSet()
+            val fresh = tail.filter { it.id != seed.videoId && it.id !in queuedIds }
+            if (fresh.isEmpty()) return@launch
+            resolveAndAppendTail(fresh, seed.isVideo)
+            if (container.playerManager.state.value.queue.size > before) {
+                lastAutoplaySeed = seed.videoId
+                AppLog.logAction(
+                    container.application,
+                    "autoplay: cola rellenada con ${fresh.size} similares " +
+                        "de ${seed.title}"
+                )
+            }
         }
     }
 
@@ -430,6 +543,7 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
         if (tracks.isEmpty()) return
         val first = tracks.first()
         streamJob?.cancel()
+        resetAutoplay()
         container.playerManager.showLoadingTrack(
             first.title, first.channel, first.thumbnailUrl, isVideo = false, first.id
         )
@@ -463,10 +577,32 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
     // Picarle a una rola de la lista abierta: suena con las siguientes
     // de esa lista en cola.
     fun playListTrack(index: Int) {
-        val tracks = _discoverState.value.listTracks
+        playTracksAt(_discoverState.value.listTracks, index)
+    }
+
+    // Picarle a una rola de las más escuchadas del artista: suena
+    // con las siguientes de esa lista en cola.
+    fun playArtistTrack(index: Int) {
+        val tracks = _discoverState.value.selectedArtist?.topSongs ?: return
+        playTracksAt(tracks, index)
+    }
+
+    // Botón "Reproducir" del artista (v1.11.0, punto 6): suena
+    // ALEATORIA (las más escuchadas barajadas) aunque el botón solo
+    // diga "Reproducir", como el shuffle del detalle de BitChord.
+    fun playArtistShuffle() {
+        val tracks = _discoverState.value.selectedArtist?.topSongs ?: return
+        if (tracks.isEmpty()) return
+        playTracksAt(tracks.shuffled(), 0)
+    }
+
+    // Suena la rola [index] de [tracks] con las siguientes en cola
+    // (el cuerpo que antes vivía en playListTrack).
+    private fun playTracksAt(tracks: List<MediaItem>, index: Int) {
         if (index !in tracks.indices) return
         val item = tracks[index]
         streamJob?.cancel()
+        resetAutoplay()
         container.playerManager.showLoadingTrack(
             item.title, item.channel, item.thumbnailUrl, isVideo = false, item.id
         )
@@ -495,6 +631,133 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
         }
     }
 
+    private var artistJob: Job? = null
+    private var artistResolveJob: Job? = null
+
+    // Abre la pantalla de un artista de YT Music (v1.11.0, punto 6):
+    // su foto, sus más escuchadas, sencillos/EP y álbumes reales.
+    // Si no se puede abrir, se avisa (nunca silencioso).
+    fun openArtist(item: MediaItem) {
+        val browseId = item.browseId ?: return
+        streamJob?.cancel()
+        artistJob?.cancel()
+        _discoverState.update {
+            it.copy(
+                artistItem = item,
+                selectedArtist = null,
+                isLoadingArtist = true,
+                searchError = null
+            )
+        }
+        artistJob = viewModelScope.launch {
+            val page = container.youtubeDlRepository.fetchArtistPage(browseId).getOrNull()
+            if (page == null || (page.topSongs.isEmpty() && page.sections.isEmpty())) {
+                _discoverState.update {
+                    it.copy(artistItem = null, selectedArtist = null, isLoadingArtist = false)
+                }
+                Toast.makeText(
+                    container.application,
+                    "No se pudo abrir el artista, inténtalo de nuevo",
+                    Toast.LENGTH_LONG
+                ).show()
+                AppLog.logAction(container.application, "artista FALLO (${item.title}): vacío")
+            } else {
+                _discoverState.update {
+                    it.copy(selectedArtist = page, isLoadingArtist = false)
+                }
+            }
+        }
+    }
+
+    fun closeArtist() {
+        artistJob?.cancel()
+        _discoverState.update {
+            it.copy(artistItem = null, selectedArtist = null, isLoadingArtist = false)
+        }
+    }
+
+    // Abre un artista por su browseId (desde un nombre clicable).
+    fun openArtistById(browseId: String, name: String) {
+        openArtist(
+            MediaItem(
+                id = browseId,
+                title = name,
+                channel = "Artista",
+                durationSeconds = 0L,
+                thumbnailUrl = "",
+                webpageUrl = "https://music.youtube.com/channel/$browseId",
+                browseId = browseId
+            )
+        )
+    }
+
+    // Abre un artista por su NOMBRE (v1.11.0, punto 6): se resuelve
+    // a su browseId y solo se abre si el nombre es exacto (misma
+    // regla que BitChord); si no se encuentra, se avisa.
+    fun openArtistByName(name: String) {
+        viewModelScope.launch {
+            val browseId = container.youtubeDlRepository.findArtistPageId(name).getOrNull()
+            if (browseId.isNullOrBlank()) {
+                Toast.makeText(
+                    container.application,
+                    "No se encontró al artista $name",
+                    Toast.LENGTH_SHORT
+                ).show()
+            } else {
+                openArtistById(browseId, name)
+            }
+        }
+    }
+
+    // Resuelve nombres de artista a su browseId para volverlos
+    // clicables (v1.11.0, punto 6): en paralelo, solo los que
+    // faltan; el que no resuelve queda sin enlace, sin romper nada.
+    fun resolveArtistNames(channels: List<String>) {
+        val names = channels.flatMap { splitArtistNames(it) }.distinct()
+            .filter { normalizedArtistName(it).isNotEmpty() }
+            .filter { normalizedArtistName(it) !in _discoverState.value.resolvedArtists }
+        if (names.isEmpty()) return
+        artistResolveJob?.cancel()
+        artistResolveJob = viewModelScope.launch {
+            val found = mutableMapOf<String, String>()
+            coroutineScope {
+                names.map { name ->
+                    async {
+                        val id = container.youtubeDlRepository
+                            .findArtistPageId(name).getOrNull()
+                        if (!id.isNullOrBlank()) {
+                            synchronized(found) { found[normalizedArtistName(name)] = id }
+                        }
+                    }
+                }.awaitAll()
+            }
+            if (found.isNotEmpty()) {
+                _discoverState.update { it.copy(resolvedArtists = it.resolvedArtists + found) }
+            }
+        }
+    }
+
+    // Tap en un ítem de una sección del artista (álbum, sencillo,
+    // video): si trae browseId abre su detalle (artista o lista);
+    // si es rola suelta, suena.
+    fun openSection(item: MediaItem) {
+        if (item.browseId != null) {
+            if (isArtistItem(item)) openArtist(item) else openList(item)
+            return
+        }
+        playStream(item, isVideo = false)
+    }
+
+    // ¿Es este ítem un artista? En búsqueda el canal dice
+    // "Artista"; si no, el browseId de canal (UC...). Los perfiles
+    // de usuario también son UC, así que los de canal "@..." no.
+    private fun isArtistItem(item: MediaItem): Boolean {
+        val browseId = item.browseId ?: return false
+        return item.channel == "Artista" ||
+            (container.youtubeDlRepository.isArtistBrowseId(browseId) &&
+                !item.channel.startsWith("@"))
+    }
+
     private var homeSectionsJob: Job? = null
     private var menuMetadataJob: Job? = null
 
@@ -502,6 +765,7 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
         loadHomeSections()
         warmUpEngine()
         restoreLibraryIfEmpty()
+        connectAutoplayRefill()
     }
 
     // Biblioteca tras la última desinstalación: la DB interna (Room) se

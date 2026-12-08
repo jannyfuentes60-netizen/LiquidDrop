@@ -20,8 +20,8 @@ android {
     applicationId = "com.aistudio.liquiddrop.vrmxkp"
     minSdk = 24
     targetSdk = 36
-    versionCode = 21
-    versionName = "1.10.5"
+    versionCode = 22
+    versionName = "1.11.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     ndk {

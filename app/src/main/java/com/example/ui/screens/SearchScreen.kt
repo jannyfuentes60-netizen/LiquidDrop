@@ -94,6 +94,8 @@ fun SearchScreen(
     onCardClick: (MediaItem, List<MediaItem>) -> Unit,
     onVideoClick: (MediaItem, List<MediaItem>) -> Unit,
     onDownloadClick: (MediaItem) -> Unit,
+    onArtistClick: (String, String) -> Unit = { _, _ -> },
+    onResolveArtists: (List<String>) -> Unit = {},
     onScrollingChanged: (Boolean) -> Unit = {},
     bottomContentPadding: PaddingValues = PaddingValues(bottom = 104.dp),
     modifier: Modifier = Modifier
@@ -124,6 +126,17 @@ fun SearchScreen(
         val gridState = rememberLazyGridState()
         LaunchedEffect(gridState.isScrollInProgress) {
             onScrollingChanged(gridState.isScrollInProgress)
+        }
+
+        // Nombres de artista clicables (v1.11.0, punto 6).
+        LaunchedEffect(
+            state.searchSongs, state.searchVideos, state.searchLists,
+            state.searchResults, state.searchRecommendations
+        ) {
+            onResolveArtists(
+                (state.searchSongs + state.searchVideos + state.searchLists +
+                    state.searchResults + state.searchRecommendations).map { it.channel }
+            )
         }
 
         Column(modifier = Modifier.fillMaxSize()) {
@@ -268,7 +281,9 @@ fun SearchScreen(
                                 TopResultCard(
                                     item = topSong,
                                     onPlayClick = { onCardClick(topSong, state.searchSongs) },
-                                    onDownloadClick = { onDownloadClick(topSong) }
+                                    onDownloadClick = { onDownloadClick(topSong) },
+                                    resolvedArtists = state.resolvedArtists,
+                                    onArtistClick = onArtistClick
                                 )
                             }
                         }
@@ -285,7 +300,9 @@ fun SearchScreen(
                                     item = item,
                                     onClick = { onCardClick(item, state.searchSongs) },
                                     onVideoClick = { onVideoClick(item, state.searchSongs) },
-                                    onDownloadClick = { onDownloadClick(item) }
+                                    onDownloadClick = { onDownloadClick(item) },
+                                    resolvedArtists = state.resolvedArtists,
+                                    onArtistClick = onArtistClick
                                 )
                             }
                         }
@@ -303,7 +320,9 @@ fun SearchScreen(
                                     items(state.searchLists, key = { "list_${it.id}" }) { item ->
                                         ListSearchCard(
                                             item = item,
-                                            onClick = { onCardClick(item, state.searchLists) }
+                                            onClick = { onCardClick(item, state.searchLists) },
+                                            resolvedArtists = state.resolvedArtists,
+                                            onArtistClick = onArtistClick
                                         )
                                     }
                                 }
@@ -322,7 +341,9 @@ fun SearchScreen(
                                 VideoSearchCard(
                                     item = item,
                                     onClick = { onVideoClick(item, state.searchVideos) },
-                                    onDownloadClick = { onDownloadClick(item) }
+                                    onDownloadClick = { onDownloadClick(item) },
+                                    resolvedArtists = state.resolvedArtists,
+                                    onArtistClick = onArtistClick
                                 )
                             }
                         }
@@ -348,7 +369,9 @@ fun SearchScreen(
                                                     item,
                                                     state.searchRecommendations
                                                 )
-                                            }
+                                            },
+                                            resolvedArtists = state.resolvedArtists,
+                                            onArtistClick = onArtistClick
                                         )
                                     }
                                 }
@@ -368,7 +391,9 @@ fun SearchScreen(
                                     item = item,
                                     onClick = { onCardClick(item, state.searchResults) },
                                     onVideoClick = { onVideoClick(item, state.searchResults) },
-                                    onDownloadClick = { onDownloadClick(item) }
+                                    onDownloadClick = { onDownloadClick(item) },
+                                    resolvedArtists = state.resolvedArtists,
+                                    onArtistClick = onArtistClick
                                 )
                             }
                         }
@@ -395,6 +420,8 @@ fun SquareSongCard(
     onClick: () -> Unit,
     onVideoClick: () -> Unit = {},
     onDownloadClick: () -> Unit = {},
+    resolvedArtists: Map<String, String> = emptyMap(),
+    onArtistClick: (String, String) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
 ) {
     Surface(
@@ -433,12 +460,12 @@ fun SquareSongCard(
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
-                Text(
-                    text = item.channel,
+                ArtistNamesText(
+                    channel = item.channel,
+                    resolvedArtists = resolvedArtists,
+                    onArtistClick = onArtistClick,
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(2.dp),
@@ -473,6 +500,8 @@ fun VideoSearchCard(
     item: MediaItem,
     onClick: () -> Unit,
     onDownloadClick: () -> Unit = {},
+    resolvedArtists: Map<String, String> = emptyMap(),
+    onArtistClick: (String, String) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
 ) {
     Surface(
@@ -511,12 +540,12 @@ fun VideoSearchCard(
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
-                Text(
-                    text = item.channel,
+                ArtistNamesText(
+                    channel = item.channel,
+                    resolvedArtists = resolvedArtists,
+                    onArtistClick = onArtistClick,
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(2.dp),
@@ -545,6 +574,8 @@ fun VideoSearchCard(
 fun ListSearchCard(
     item: MediaItem,
     onClick: () -> Unit,
+    resolvedArtists: Map<String, String> = emptyMap(),
+    onArtistClick: (String, String) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
 ) {
     Surface(
@@ -588,12 +619,12 @@ fun ListSearchCard(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                Text(
-                    text = item.channel,
+                ArtistNamesText(
+                    channel = item.channel,
+                    resolvedArtists = resolvedArtists,
+                    onArtistClick = onArtistClick,
                     style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
         }
@@ -851,6 +882,8 @@ private fun TopResultCard(
     item: MediaItem,
     onPlayClick: () -> Unit,
     onDownloadClick: () -> Unit,
+    resolvedArtists: Map<String, String> = emptyMap(),
+    onArtistClick: (String, String) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
 ) {
     Column(modifier = modifier.fillMaxWidth()) {
@@ -889,12 +922,12 @@ private fun TopResultCard(
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
-                Text(
-                    text = item.channel,
+                ArtistNamesText(
+                    channel = item.channel,
+                    resolvedArtists = resolvedArtists,
+                    onArtistClick = onArtistClick,
                     style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
