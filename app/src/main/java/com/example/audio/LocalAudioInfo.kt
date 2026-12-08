@@ -183,7 +183,7 @@ fun loadLocalAudioInfo(context: Context, uri: String): LocalAudioInfo? {
     val spatialOn = if (Build.VERSION.SDK_INT >= 32) {
         runCatching {
             val spatializer = context.getSystemService(Spatializer::class.java)
-            spatializer?.isSpatializerEnabled == true
+            spatializer?.isEnabled == true
         }.getOrNull() ?: false
     } else false
     val maxVolume = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
