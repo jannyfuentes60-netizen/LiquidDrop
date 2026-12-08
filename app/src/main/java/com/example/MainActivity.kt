@@ -1,7 +1,9 @@
 package com.example
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -13,6 +15,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -21,6 +24,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -31,28 +35,27 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Download
-import androidx.compose.material.icons.outlined.Explore
+import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.rounded.Download
-import androidx.compose.material.icons.rounded.Explore
+import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.Badge
@@ -77,11 +80,19 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
@@ -90,10 +101,14 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
+import coil.compose.AsyncImage
+import kotlinx.coroutines.flow.first
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavDestination.Companion.hasRoute
 import androidx.navigation.NavGraph.Companion.findStartDestination
@@ -101,13 +116,18 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import com.example.audio.AudioOutputManager
 import com.example.model.DownloadConfig
 import com.example.model.MediaItem
 import com.example.ui.backdrop.backdrops.layerBackdrop
 import com.example.ui.backdrop.backdrops.rememberLayerBackdrop
+import com.example.ui.components.AudioOutputSheet
 import com.example.ui.components.ExpressiveFormatMenuOverlay
 import com.example.ui.components.FullPlayerScreen
 import com.example.ui.components.GlassMode
+import com.example.ui.components.MornyeMotion
+import com.example.ui.components.glassCircleButton
+import com.example.ui.components.mornyePress
 import com.example.ui.components.LocalAppBackdrop
 import com.example.ui.components.LocalGlassExport
 import com.example.ui.components.LocalGlassMode
@@ -123,14 +143,14 @@ import com.example.ui.screens.ListDetailScreen
 import com.example.ui.screens.SearchScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.theme.LiquidDropTheme
+import com.example.ui.viewmodel.LyricsUiState
 import com.example.ui.viewmodel.MainViewModel
 import com.example.ui.viewmodel.QueueOrigin
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
+import java.io.File
 import kotlin.math.abs
+import kotlin.math.pow
 import kotlin.math.roundToInt
 
 @Serializable
@@ -144,13 +164,6 @@ data object DownloadsRoute
 
 @Serializable
 data object SettingsRoute
-
-// Descargas externas (v1.12.0): downloadExternalTrack espera hasta
-// que la descarga termina; si se lanzara en el scope de la pantalla,
-// al salir de la app se cancelaría la descarga. Este scope vive lo
-// que el proceso para que la descarga sobreviva como las de YouTube.
-private val externalDownloadScope =
-    CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
 private data class NavDestinationItem<T : Any>(
     val route: T,
@@ -171,14 +184,20 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         setContent {
             LiquidDropTheme {
-                LiquidDropMainApp(viewModel = viewModel)
+                LiquidDropMainApp(
+                    viewModel = viewModel,
+                    audioOutputManager = (application as LiquidDropApp).container.audioOutputManager
+                )
             }
         }
     }
 }
 
 @Composable
-private fun LiquidDropMainApp(viewModel: MainViewModel) {
+private fun LiquidDropMainApp(
+    viewModel: MainViewModel,
+    audioOutputManager: AudioOutputManager
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -201,16 +220,54 @@ private fun LiquidDropMainApp(viewModel: MainViewModel) {
     val playerState by viewModel.playerState.collectAsStateWithLifecycle()
     val isPlayerExpanded by viewModel.isPlayerExpanded.collectAsStateWithLifecycle()
     val lyricsState by viewModel.lyricsState.collectAsStateWithLifecycle()
+    val playerPanel by viewModel.playerPanel.collectAsStateWithLifecycle()
+    val recentlyPlayed by viewModel.recentlyPlayed.collectAsStateWithLifecycle()
+    val homeLayout by viewModel.homeLayoutEntries.collectAsStateWithLifecycle()
+    val outputRoute by audioOutputManager.route.collectAsStateWithLifecycle()
+    val remoteSink by audioOutputManager.remoteSinkFlow.collectAsStateWithLifecycle()
+    val density = LocalDensity.current
+    var showAudioOutputSheet by remember { mutableStateOf(false) }
 
-    // Fuentes externas (v1.12.0): fuente activa, resultados del
-    // catálogo de Spotify/Deezer y si Spotify ya tiene credenciales.
-    val searchSource by viewModel.searchSource.collectAsStateWithLifecycle()
-    val externalSearchState by viewModel.externalSearchState.collectAsStateWithLifecycle()
-    val spotifyConfigured by viewModel.spotifyConfigured.collectAsStateWithLifecycle()
+    // Último estado con rola (para que la pastilla no parpadee al
+    // cambiar de rola): se actualiza solo cuando hay rola.
+    val lastPlayerState = remember { mutableStateOf(playerState) }
+    if (playerState.current != null) lastPlayerState.value = playerState
 
-    // Ir a Ajustes en la sección Spotify (v1.12.0): cada aviso de
-    // "faltan credenciales" sube el nonce y Ajustes se filtra.
-    var spotifySettingsNonce by remember { mutableStateOf(0) }
+    // Barra inferior con dos estados (v1.12.0, Mornye §6): fold 0 =
+    // abierta (pastilla completa + barra), 1 = compacta (casa + mini
+    // + lupa). Se colapsa al bajar 28 dp y se reabre al subir 28 dp
+    // (umbrales simétricos; Mornye solo reabre arriba del todo, el
+    // usuario describe reabrir al subir).
+    val foldAnim = remember { Animatable(0f) }
+    val fold by foldAnim.asState()
+    var foldAccum by remember { mutableFloatStateOf(0f) }
+
+    // Morph de minimizar (v1.12.0, Mornye §9.4): la portada vuela
+    // sola hasta la pastilla y rebota al encajar; el resto del
+    // contenido se desvanece con la salida del reproductor.
+    var lastCoverRect by remember { mutableStateOf<Rect?>(null) }
+    var miniCoverRect by remember { mutableStateOf<Rect?>(null) }
+    var miniPillRect by remember { mutableStateOf<Rect?>(null) }
+    var flyingCover by remember { mutableStateOf<FlyingCover?>(null) }
+    val flyingProgress = remember { Animatable(0f) }
+    val pillDip = remember { Animatable(0f) }
+
+    // Morph de apertura: el reproductor crece desde la pastilla.
+    val openProgress = remember { Animatable(1f) }
+    LaunchedEffect(isPlayerExpanded) {
+        if (isPlayerExpanded) {
+            openProgress.snapTo(0f)
+            openProgress.animateTo(1f, MornyeMotion.slowSpring)
+        }
+    }
+
+    // Salida remota (v1.12.0, Mornye §10): espejar el sink al
+    // PlayerManager; al desconectar, reanudar en local con la
+    // posición que tenía el receptor.
+    LaunchedEffect(remoteSink) {
+        viewModel.setRemoteSink(remoteSink)
+        if (remoteSink == null) viewModel.resumeLocalAfterCast()
+    }
 
     // Letra de la rola que suena (v1.10): se pide cuando cambia el
     // videoId de la rola actual; en locales (sin videoId) se limpia.
@@ -310,21 +367,117 @@ private fun LiquidDropMainApp(viewModel: MainViewModel) {
         )
     }
 
+    // Compartir la rola que suena (menú ⋯ del reproductor, v1.12.0):
+    // streaming = enlace a YouTube Music; local = el archivo por
+    // FileProvider (el provider ya existe en el manifiesto).
+    fun shareTrack() {
+        val track = playerState.current ?: return
+        if (track.videoId.isBlank()) {
+            val uri = when {
+                track.uri.startsWith("content://") -> Uri.parse(track.uri)
+                track.uri.isNotBlank() -> runCatching {
+                    FileProvider.getUriForFile(
+                        context, "${context.packageName}.fileprovider", File(track.uri)
+                    )
+                }.getOrNull()
+                else -> null
+            } ?: return
+            val intent = Intent(Intent.ACTION_SEND).apply {
+                type = "audio/*"
+                putExtra(Intent.EXTRA_STREAM, uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            context.startActivity(Intent.createChooser(intent, "Compartir ${track.title}"))
+        } else {
+            val intent = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(
+                    Intent.EXTRA_TEXT,
+                    "Escucha ${track.title} de ${track.channel}: " +
+                        "https://music.youtube.com/watch?v=${track.videoId}"
+                )
+            }
+            context.startActivity(Intent.createChooser(intent, "Compartir"))
+        }
+    }
+
+    // Compartir la letra que suena (menú ⋯ / menú de la letra).
+    fun shareLyrics() {
+        val track = playerState.current ?: return
+        val ready = lyricsState as? LyricsUiState.Ready ?: return
+        val text = buildString {
+            appendLine("${track.title} — ${track.channel}")
+            appendLine()
+            ready.lines.forEach { appendLine(it.text) }
+        }
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TEXT, text)
+        }
+        context.startActivity(Intent.createChooser(intent, "Compartir letra"))
+    }
+
+    // Abrir la rola en otra app (menú ⋯): YouTube Music si es
+    // streaming; el archivo local con un reproductor externo.
+    fun openExternal() {
+        val track = playerState.current ?: return
+        val uri = if (track.videoId.isNotBlank()) {
+            Uri.parse("https://music.youtube.com/watch?v=${track.videoId}")
+        } else if (track.uri.startsWith("content://")) {
+            Uri.parse(track.uri)
+        } else if (track.uri.isNotBlank()) {
+            runCatching {
+                FileProvider.getUriForFile(
+                    context, "${context.packageName}.fileprovider", File(track.uri)
+                )
+            }.getOrNull()
+        } else null
+        if (uri == null) return
+        val intent = Intent(Intent.ACTION_VIEW, uri).apply {
+            if (track.videoId.isBlank()) {
+                setDataAndType(uri, "audio/*")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+        }
+        runCatching { context.startActivity(intent) }
+    }
+
+    // Minimizar con morph (v1.12.0, Mornye §9.4): baja el
+    // reproductor y la portada vuela sola desde su rect hasta la
+    // portada de la pastilla, con rebote al aterrizar (landingSpring
+    // 500 ms, 0.22) y un dip de la pastilla al encajar (~95% del
+    // vuelo). Sin rects (primera vez sin pastilla medida) solo baja.
+    fun minimizePlayer(dragOffsetY: Float) {
+        val track = playerState.current
+        val start = lastCoverRect?.translate(0f, dragOffsetY)
+        val end = miniCoverRect
+        viewModel.collapsePlayer()
+        if (track != null && start != null && end != null &&
+            track.thumbnailUrl.isNotBlank()
+        ) {
+            val flight = FlyingCover(track.thumbnailUrl, start, end)
+            flyingCover = flight
+            scope.launch {
+                flyingProgress.snapTo(0f)
+                flyingProgress.animateTo(1f, MornyeMotion.landingSpring)
+                if (flyingCover == flight) flyingCover = null
+            }
+            scope.launch {
+                snapshotFlow { flyingProgress.value }.first { it >= 0.95f }
+                pillDip.animateTo(9f, spring(stiffness = 500f, dampingRatio = 0.6f))
+                pillDip.animateTo(0f, spring(stiffness = 500f, dampingRatio = 0.6f))
+            }
+        }
+    }
+
     val destinations = remember {
         listOf(
             NavDestinationItem(
                 route = DiscoverRoute,
                 labelRes = R.string.nav_discover,
-                selectedIcon = Icons.Rounded.Explore,
-                unselectedIcon = Icons.Outlined.Explore,
+                selectedIcon = Icons.Rounded.Home,
+                unselectedIcon = Icons.Outlined.Home,
                 testTag = "nav_discover"
-            ),
-            NavDestinationItem(
-                route = SearchRoute,
-                labelRes = R.string.nav_search,
-                selectedIcon = Icons.Rounded.Search,
-                unselectedIcon = Icons.Outlined.Search,
-                testTag = "nav_search"
             ),
             NavDestinationItem(
                 route = DownloadsRoute,
@@ -332,6 +485,13 @@ private fun LiquidDropMainApp(viewModel: MainViewModel) {
                 selectedIcon = Icons.Rounded.Download,
                 unselectedIcon = Icons.Outlined.Download,
                 testTag = "nav_downloads"
+            ),
+            NavDestinationItem(
+                route = SearchRoute,
+                labelRes = R.string.nav_search,
+                selectedIcon = Icons.Rounded.Search,
+                unselectedIcon = Icons.Outlined.Search,
+                testTag = "nav_search"
             ),
             NavDestinationItem(
                 route = SettingsRoute,
@@ -346,8 +506,12 @@ private fun LiquidDropMainApp(viewModel: MainViewModel) {
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentDestination = backStackEntry?.destination
 
-    // Al cambiar de pestaña, ninguna lista está desplazándose.
-    LaunchedEffect(currentDestination) { isScrolling = false }
+    // Al cambiar de pestaña, ninguna lista está desplazándose y la
+    // barra inferior se reabre.
+    LaunchedEffect(currentDestination) {
+        isScrolling = false
+        scope.launch { foldAnim.animateTo(0f, MornyeMotion.glassMorphSpring) }
+    }
 
     Surface(
         modifier = Modifier.fillMaxSize(),
@@ -359,6 +523,42 @@ private fun LiquidDropMainApp(viewModel: MainViewModel) {
         ) {
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
             val isExpandedWidth = maxWidth >= 840.dp
+
+            // Conexión de colapso de la barra (v1.12.0, Mornye §6):
+            // acumular 28 dp bajando → colapsar; 28 dp subiendo →
+            // reabrir. Ignora el scroll con el reproductor abierto
+            // (ahí el dismiss lo maneja el reproductor) y en ancho
+            // expandido (no hay barra).
+            val foldThresholdPx = with(density) { 28.dp.toPx() }
+            val foldConnection = remember(isPlayerExpanded, isExpandedWidth) {
+                object : NestedScrollConnection {
+                    override fun onPostScroll(
+                        consumed: Offset,
+                        available: Offset,
+                        source: NestedScrollSource
+                    ): Offset {
+                        if (isPlayerExpanded || isExpandedWidth) return Offset.Zero
+                        val dy = consumed.y
+                        if (dy == 0f) return Offset.Zero
+                        if ((dy > 0f && foldAccum < 0f) ||
+                            (dy < 0f && foldAccum > 0f)
+                        ) foldAccum = 0f
+                        foldAccum += dy
+                        if (foldAccum >= foldThresholdPx) {
+                            foldAccum = 0f
+                            scope.launch {
+                                foldAnim.animateTo(1f, MornyeMotion.glassMorphSpring)
+                            }
+                        } else if (foldAccum <= -foldThresholdPx) {
+                            foldAccum = 0f
+                            scope.launch {
+                                foldAnim.animateTo(0f, MornyeMotion.glassMorphSpring)
+                            }
+                        }
+                        return Offset.Zero
+                    }
+                }
+            }
 
             // Pastilla (v1.10.2, punto 1): la mini ocupa 92dp de margen
             // + 56dp de alto (+ barras de navegación) desde abajo, así
@@ -372,7 +572,9 @@ private fun LiquidDropMainApp(viewModel: MainViewModel) {
                 else 104.dp
 
             Scaffold(
-                modifier = Modifier.layerBackdrop(appBackdrop),
+                modifier = Modifier
+                    .layerBackdrop(appBackdrop)
+                    .nestedScroll(foldConnection),
                 containerColor = MaterialTheme.colorScheme.background,
                 snackbarHost = {
                     SnackbarHost(
@@ -429,6 +631,10 @@ private fun LiquidDropMainApp(viewModel: MainViewModel) {
                         NavHost(
                             navController = navController,
                             startDestination = DiscoverRoute,
+                            enterTransition = { fadeIn(animationSpec = tween(150)) },
+                            exitTransition = { fadeOut(animationSpec = tween(150)) },
+                            popEnterTransition = { fadeIn(animationSpec = tween(150)) },
+                            popExitTransition = { fadeOut(animationSpec = tween(150)) },
                             modifier = Modifier
                                 .fillMaxSize()
                                 .widthIn(max = 920.dp)
@@ -448,7 +654,35 @@ private fun LiquidDropMainApp(viewModel: MainViewModel) {
                                     // (v1.10.5): la fila compacta de
                                     // Explorar muestra el ecualizador
                                     // sobre el arte de la rola que suena.
-                                    playingId = if (playerState.isPlaying) playerState.current?.videoId else null
+                                    playingId = if (playerState.isPlaying) playerState.current?.videoId else null,
+                                    // Datos reales del inicio Mornye
+                                    // (v1.12.0): historial, descargas y
+                                    // layout editable (Edit Home).
+                                    recentlyPlayed = recentlyPlayed,
+                                    downloads = downloads,
+                                    homeLayout = homeLayout,
+                                    onLocalClick = viewModel::playDownload,
+                                    onProfileClick = {
+                                        navController.navigate(SettingsRoute) {
+                                            popUpTo(navController.graph.findStartDestination().id) {
+                                                saveState = true
+                                            }
+                                            launchSingleTop = true
+                                            restoreState = true
+                                        }
+                                    },
+                                    onGoSearch = {
+                                        navController.navigate(SearchRoute) {
+                                            popUpTo(navController.graph.findStartDestination().id) {
+                                                saveState = true
+                                            }
+                                            launchSingleTop = true
+                                            restoreState = true
+                                        }
+                                    },
+                                    onMoveHomeSection = viewModel::moveHomeSection,
+                                    onToggleHomeSection = viewModel::toggleHomeSection,
+                                    onResetHomeLayout = viewModel::resetHomeLayout
                                 )
                             }
 
@@ -465,54 +699,6 @@ private fun LiquidDropMainApp(viewModel: MainViewModel) {
                                     onArtistClick = viewModel::openArtistById,
                                     onResolveArtists = viewModel::resolveArtistNames,
                                     onScrollingChanged = { isScrolling = it },
-                                    // Fuentes externas (v1.12.0).
-                                    searchSource = searchSource,
-                                    externalSearchState = externalSearchState,
-                                    userPreferences = userPrefs,
-                                    onSearchSourceChange = viewModel::setSearchSource,
-                                    onSubmitExternalQuery = viewModel::submitExternalQuery,
-                                    onResolveExternalLink = viewModel::resolveExternalLink,
-                                    onPlayExternalTrack = viewModel::playExternalTrack,
-                                    onDownloadExternalTrack = { track, mode, videoFormat, audioFormat, selectedQuality ->
-                                        externalDownloadScope.launch {
-                                            var announced = false
-                                            val result = viewModel.downloadExternalTrack(
-                                                track, mode, videoFormat, audioFormat,
-                                                selectedQuality
-                                            ) { _, _, _ ->
-                                                if (!announced) {
-                                                    announced = true
-                                                    externalDownloadScope.launch {
-                                                        snackbarHostState.showSnackbar(
-                                                            "Descarga iniciada: ${track.title}"
-                                                        )
-                                                    }
-                                                }
-                                            }
-                                            // Sin fold: sus lambdas no son suspend y
-                                            // showSnackbar sí lo es.
-                                            if (result.isSuccess) {
-                                                snackbarHostState.showSnackbar(
-                                                    "Descarga terminada: ${track.title}"
-                                                )
-                                            } else {
-                                                snackbarHostState.showSnackbar(
-                                                    result.exceptionOrNull()?.message
-                                                        ?: "Falló la descarga"
-                                                )
-                                            }
-                                        }
-                                    },
-                                    onOpenSpotifySettings = {
-                                        spotifySettingsNonce++
-                                        navController.navigate(SettingsRoute) {
-                                            popUpTo(navController.graph.findStartDestination().id) {
-                                                saveState = true
-                                            }
-                                            launchSingleTop = true
-                                            restoreState = true
-                                        }
-                                    },
                                     bottomContentPadding = PaddingValues(
                                         bottom = bottomContentPad
                                     )
@@ -546,14 +732,6 @@ private fun LiquidDropMainApp(viewModel: MainViewModel) {
                                     onEmbedMetadataChange = viewModel::updateEmbedMetadata,
                                     onIncludeSubtitlesChange = viewModel::updateIncludeSubtitles,
                                     onGlassEnabledChange = viewModel::updateGlassEnabled,
-                                    // Credenciales de Spotify (v1.12.0).
-                                    spotifyClientId = userPrefs.spotifyClientId,
-                                    spotifyClientSecret = userPrefs.spotifyClientSecret,
-                                    spotifyConfigured = spotifyConfigured,
-                                    onSpotifyClientIdChange = viewModel::setSpotifyClientId,
-                                    onSpotifyClientSecretChange = viewModel::setSpotifyClientSecret,
-                                    onTestSpotifyCredentials = viewModel::testSpotifyCredentials,
-                                    spotifySectionNonce = spotifySettingsNonce,
                                     onScrollingChanged = { isScrolling = it },
                                     bottomContentPadding = PaddingValues(
                                         bottom = bottomContentPad
@@ -635,20 +813,150 @@ private fun LiquidDropMainApp(viewModel: MainViewModel) {
             // el Box se dibujan por encima de esas pantallas (antes
             // iban antes y la lista las tapaba). El reproductor
             // completo sigue después y las cubre cuando está abierto.
+            // Croma inferior con dos estados (v1.12.0, Mornye §6):
+            // UNA sola columna — fila mini + barra de navegación —
+            // que colapsa a compacta al bajar (fold 0 → 1) y se reabre
+            // al subir. Los círculos (casa/lupa) entran por los lados
+            // con fold^0.6 y la barra se encoge en altura y alfa.
             if (!isExpandedWidth) {
-                // Barra inferior FLOTANTE de vidrio, modelo exacto de
-                // BitChord (FloatingBottomBar.kt): píldora
-                // RoundedCornerShape(50) sobre el contenido, con una
-                // pastilla de selección que VIAJA animada a la pestaña
-                // activa y se ESTIRA (16%) y se APLASTA (8%) en el camino.
-                val density = LocalDensity.current
+                var navBarHeight by remember { mutableStateOf(66.dp) }
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .navigationBarsPadding()
+                        .padding(start = 16.dp, end = 16.dp, bottom = 6.dp)
+                        .fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    // Fila mini: pastilla completa arriba cuando está
+                    // abierta; compacta (casa + mini + lupa) al bajar.
+                    AnimatedVisibility(
+                        visible = playerState.current != null && !isPlayerExpanded,
+                        enter = slideInVertically { it } + fadeIn(),
+                        exit = slideOutVertically { it } + fadeOut()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .graphicsLayer { translationY = pillDip.value },
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp * fold)
+                        ) {
+                            // Círculo casa (Mornye §6): en abierto no
+                            // ocupa nada; al colapsar entra desde la
+                            // izquierda (fold^0.6). Picarlo reabre la
+                            // barra y va a Inicio.
+                            val homeSource = remember { MutableInteractionSource() }
+                            Box(
+                                modifier = Modifier
+                                    .size(width = 52.dp * fold, height = 52.dp)
+                                    .clip(RoundedCornerShape(percent = 50))
+                                    .graphicsLayer {
+                                        alpha = fold
+                                        val s = fold.toDouble().pow(0.6).toFloat()
+                                        scaleX = s
+                                        scaleY = s
+                                        translationX = (1f - fold) * -24.dp.toPx()
+                                    }
+                                    .glassCircleButton()
+                                    .mornyePress(homeSource)
+                                    .clickable(
+                                        interactionSource = homeSource,
+                                        indication = null,
+                                        onClick = {
+                                            scope.launch { foldAnim.animateTo(0f, MornyeMotion.glassMorphSpring) }
+                                            navController.navigate(DiscoverRoute) {
+                                                popUpTo(navController.graph.findStartDestination().id) {
+                                                    saveState = true
+                                                }
+                                                launchSingleTop = true
+                                                restoreState = true
+                                            }
+                                        }
+                                    ),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Home,
+                                    contentDescription = stringResource(R.string.nav_discover),
+                                    tint = glassContentColor(),
+                                    modifier = Modifier.size(26.dp)
+                                )
+                            }
+                            MiniPlayerBar(
+                                state = lastPlayerState.value,
+                                onTogglePlay = viewModel::togglePlay,
+                                onNext = viewModel::playNext,
+                                onPrevious = viewModel::playPrevious,
+                                onClick = viewModel::expandPlayer,
+                                compact = fold > 0.5f,
+                                onCoverBounds = { miniCoverRect = it },
+                                onPillBounds = { miniPillRect = it },
+                                resolvedArtists = discoverState.resolvedArtists,
+                                onResolveArtists = viewModel::resolveArtistNames,
+                                onArtistClick = viewModel::openArtistById,
+                                modifier = Modifier.weight(1f)
+                            )
+                            // Círculo lupa: espejo del de casa, va a Buscar.
+                            val searchSource = remember { MutableInteractionSource() }
+                            Box(
+                                modifier = Modifier
+                                    .size(width = 52.dp * fold, height = 52.dp)
+                                    .clip(RoundedCornerShape(percent = 50))
+                                    .graphicsLayer {
+                                        alpha = fold
+                                        val s = fold.toDouble().pow(0.6).toFloat()
+                                        scaleX = s
+                                        scaleY = s
+                                        translationX = (1f - fold) * 24.dp.toPx()
+                                    }
+                                    .glassCircleButton()
+                                    .mornyePress(searchSource)
+                                    .clickable(
+                                        interactionSource = searchSource,
+                                        indication = null,
+                                        onClick = {
+                                            scope.launch { foldAnim.animateTo(0f, MornyeMotion.glassMorphSpring) }
+                                            navController.navigate(SearchRoute) {
+                                                popUpTo(navController.graph.findStartDestination().id) {
+                                                    saveState = true
+                                                }
+                                                launchSingleTop = true
+                                                restoreState = true
+                                            }
+                                        }
+                                    ),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Search,
+                                    contentDescription = stringResource(R.string.nav_search),
+                                    tint = glassContentColor(),
+                                    modifier = Modifier.size(26.dp)
+                                )
+                            }
+                        }
+                    }
+                    // Barra de navegación: se encoge en altura y se
+                    // apaga (alfa) con fold; a fold 1 no ocupa nada.
+                    // La altura se mide en abierto (fold < 0.05).
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height((navBarHeight * (1f - fold)).coerceAtLeast(0.dp))
+                            .clip(RoundedCornerShape(percent = 50))
+                            .graphicsLayer {
+                                alpha = (1f - fold / 0.45f).coerceIn(0f, 1f)
+                            }
+                            .onSizeChanged {
+                                if (fold < 0.05f && it.height > 0) {
+                                    navBarHeight = with(density) { it.height.toDp() }
+                                }
+                            }
+                    ) {
                 val haptics = LocalHapticFeedback.current
                 val glassSpec = remember { spring<Float>(dampingRatio = 0.72f, stiffness = 320f) }
                 val pillShape = remember { RoundedCornerShape(percent = 50) }
-                val navBarInsets = WindowInsets.navigationBars
-                val floatingBarInsets = remember(navBarInsets) {
-                    navBarInsets.union(WindowInsets(bottom = 15.dp))
-                }
                 // La barra exporta su vidrio para que la pastilla lo
                 // refracte; la fila de pestañas se graba aparte para lo
                 // mismo. (Glass.kt)
@@ -711,9 +1019,6 @@ private fun LiquidDropMainApp(viewModel: MainViewModel) {
                 CompositionLocalProvider(LocalGlassExport provides barGlass) {
                     Box(
                         modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .windowInsetsPadding(floatingBarInsets)
-                            .padding(start = 19.dp, end = 19.dp, bottom = 6.dp)
                             .fillMaxWidth()
                             .liquidGlass(shape = pillShape)
                             .padding(horizontal = 4.dp, vertical = 4.dp)
@@ -827,44 +1132,42 @@ private fun LiquidDropMainApp(viewModel: MainViewModel) {
                                 )
                         )
                     }
+                }                    }
                 }
-            }
-
-            val lastPlayerState = remember { mutableStateOf(playerState) }
-            if (playerState.current != null) lastPlayerState.value = playerState
-            AnimatedVisibility(
-                visible = playerState.current != null && !isPlayerExpanded,
-                enter = slideInVertically { it } + fadeIn(),
-                exit = slideOutVertically { it } + fadeOut(),
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .navigationBarsPadding()
-                    .padding(
-                        start = 16.dp,
-                        end = 16.dp,
-                        bottom = if (isExpandedWidth) 16.dp else 92.dp
-                    )
-            ) {
-                MiniPlayerBar(
-                    state = lastPlayerState.value,
-                    onTogglePlay = viewModel::togglePlay,
-                    onNext = viewModel::playNext,
-                    onPrevious = viewModel::playPrevious,
-                    onClick = viewModel::expandPlayer,
-                    resolvedArtists = discoverState.resolvedArtists,
-                    onResolveArtists = viewModel::resolveArtistNames,
-                    onArtistClick = viewModel::openArtistById
-                )
             }
 
             AnimatedVisibility(
                 visible = isPlayerExpanded,
-                enter = slideInVertically { it } + fadeIn(),
-                exit = slideOutVertically { it } + fadeOut()
+                enter = fadeIn(animationSpec = tween(150)),
+                exit = fadeOut(animationSpec = tween(150)) +
+                    slideOutVertically(animationSpec = tween(300)) { it }
             ) {
                 BackHandler {
-                    viewModel.collapsePlayer()
+                    minimizePlayer(0f)
                 }
+                // Morph de apertura (v1.12.0, Mornye §9.4): el
+                // reproductor crece desde la pastilla (radio 32 → 0);
+                // sólido al 20%, contenido visible al 25%.
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            val p = openProgress.value
+                            val pill = miniPillRect
+                            if (pill != null && p < 1f) {
+                                val w = size.width
+                                val h = size.height
+                                scaleX = ((pill.width / w) + (1f - pill.width / w) * p)
+                                    .coerceIn(0f, 1f)
+                                scaleY = ((pill.height / h) + (1f - pill.height / h) * p)
+                                    .coerceIn(0f, 1f)
+                                translationX = (pill.center.x - w / 2f) * (1f - p)
+                                translationY = (pill.center.y - h / 2f) * (1f - p)
+                                alpha = if (p < 0.25f) 0f
+                                else ((p - 0.25f) / 0.75f).coerceIn(0f, 1f)
+                            }
+                        }
+                ) {
                 FullPlayerScreen(
                     state = playerState,
                     positionMs = viewModel.playerPositionMs,
@@ -884,10 +1187,20 @@ private fun LiquidDropMainApp(viewModel: MainViewModel) {
                     onDownloadCurrent = ::downloadCurrentTrack,
                     canDownload = playerState.current?.videoId?.isNotBlank() == true,
                     lyricsState = lyricsState,
+                    panel = playerPanel,
+                    onPanelChange = viewModel::setPlayerPanel,
+                    outputRoute = outputRoute,
+                    onAudioOutputClick = { showAudioOutputSheet = true },
+                    onShareTrack = ::shareTrack,
+                    onShareLyrics = ::shareLyrics,
+                    onOpenExternal = ::openExternal,
+                    onMinimize = ::minimizePlayer,
+                    onCoverBounds = { lastCoverRect = it },
                     resolvedArtists = discoverState.resolvedArtists,
                     onResolveArtists = viewModel::resolveArtistNames,
                     onArtistClick = viewModel::openArtistById
                 )
+                }
             }
 
             // El menú de descarga va AL FINAL (v1.10): en Compose los
@@ -926,6 +1239,51 @@ private fun LiquidDropMainApp(viewModel: MainViewModel) {
                         initialPreferences = userPrefs,
                         onDismiss = viewModel::dismissFormatMenu,
                         onDownloadConfirmed = { cfg -> triggerDownloadWithPermissionCheck(cfg) }
+                    )
+                }
+            }
+
+            // Hoja "Salida de audio" (v1.12.0, Mornye §10): la
+            // animación la pone el llamador (la hoja no tiene
+            // AnimatedVisibility interno).
+            AnimatedVisibility(
+                visible = showAudioOutputSheet,
+                enter = fadeIn(animationSpec = tween(220)) +
+                    slideInVertically(animationSpec = MornyeMotion.slowSpringOffset) { it },
+                exit = fadeOut(animationSpec = tween(180)) +
+                    slideOutVertically(animationSpec = tween(180)) { it }
+            ) {
+                BackHandler { showAudioOutputSheet = false }
+                AudioOutputSheet(
+                    manager = audioOutputManager,
+                    onDismiss = { showAudioOutputSheet = false }
+                )
+            }
+
+            // Portada voladora del morph de minimizar (v1.12.0,
+            // Mornye §9.4): va al final para quedar encima de todo.
+            // El progreso viene del landingSpring, así que el
+            // sobrepaso > 1 es el rebote al encajar en la pastilla.
+            flyingCover?.let { flight ->
+                val p = flyingProgress.value
+                val left = flight.start.left + (flight.end.left - flight.start.left) * p
+                val top = flight.start.top + (flight.end.top - flight.start.top) * p
+                val w = flight.start.width + (flight.end.width - flight.start.width) * p
+                val h = flight.start.height + (flight.end.height - flight.start.height) * p
+                Box(
+                    modifier = Modifier
+                        .offset { IntOffset(left.roundToInt(), top.roundToInt()) }
+                        .size(
+                            width = with(density) { w.toDp() },
+                            height = with(density) { h.toDp() }
+                        )
+                        .clip(RoundedCornerShape((12f + (8f - 12f) * p).dp))
+                ) {
+                    AsyncImage(
+                        model = flight.thumbnailUrl,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
                     )
                 }
             }
@@ -1005,3 +1363,12 @@ private fun FloatingNavToolbarTab(
         )
     }
 }
+
+/** Portada voladora del morph de minimizar (v1.12.0, Mornye §9.4):
+ * rect de inicio (portada grande) y rect de destino (portada de la
+ * pastilla), ambos en ventana. */
+private data class FlyingCover(
+    val thumbnailUrl: String,
+    val start: Rect,
+    val end: Rect
+)

@@ -40,13 +40,8 @@ import androidx.compose.material.icons.rounded.HighQuality
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.Subtitles
 import androidx.compose.material.icons.rounded.Tag
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -73,11 +68,14 @@ import com.example.model.DownloadConfig
 import com.example.model.DownloadMode
 import com.example.model.MediaItem
 import com.example.model.VideoFormatOption
+import com.example.model.estimateFlacSizeBytes
+import com.example.model.formatBytes
 import com.example.model.formatDuration
 
 /**
- * Flat Material 3 Expressive floating format & quality selector menu.
- * Shared across MainActivity and ShareOverlayActivity (YouTube Share intent).
+ * Menú flotante de formato y calidad estilo iOS 27 (v1.12.0, sin
+ * Material 3). Compartido por MainActivity y ShareOverlayActivity
+ * (intent de compartir de YouTube).
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -93,6 +91,10 @@ fun ExpressiveFormatMenuOverlay(
     var selectedMode by remember(media.id) { mutableStateOf(initialPreferences.defaultMode) }
     var selectedVideoFormat by remember(media.id) { mutableStateOf(initialPreferences.defaultVideoFormat) }
     var selectedAudioFormat by remember(media.id) { mutableStateOf(initialPreferences.defaultAudioFormat) }
+    // Profundidad de bits FLAC (v1.12.0): 16, 24 o 32.
+    var selectedFlacBitDepth by remember(media.id) { mutableStateOf(16) }
+    val isFlac = selectedMode == DownloadMode.AUDIO &&
+        selectedAudioFormat == AudioFormatOption.FLAC
 
     val qualities = if (selectedMode == DownloadMode.VIDEO) {
         media.availableVideoQualities
@@ -218,12 +220,12 @@ fun ExpressiveFormatMenuOverlay(
                             modifier = Modifier.fillMaxSize()
                         )
                         if (media.durationSeconds > 0) {
-                            Surface(
-                                shape = RoundedCornerShape(6.dp),
-                                color = Color.Black.copy(alpha = 0.78f),
+                            Box(
                                 modifier = Modifier
                                     .align(Alignment.BottomEnd)
                                     .padding(4.dp)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(Color.Black.copy(alpha = 0.78f))
                             ) {
                                 Text(
                                     text = formatDuration(media.durationSeconds),
@@ -264,9 +266,9 @@ fun ExpressiveFormatMenuOverlay(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                CircularProgressIndicator(
+                                IosSpinner(
                                     modifier = Modifier.size(14.dp),
-                                    strokeWidth = 2.dp
+                                    size = 14.dp
                                 )
                                 Text(
                                     text = stringResource(R.string.fetching_video_info),
@@ -277,14 +279,30 @@ fun ExpressiveFormatMenuOverlay(
                         }
                     }
 
-                    FilledTonalIconButton(
-                        onClick = onDismiss,
-                        modifier = Modifier.testTag("close_format_menu_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Close,
-                            contentDescription = stringResource(R.string.label_cancel)
-                        )
+                    // (v1.12.0, iOS 27): círculo de vidrio con press,
+                    // sin FilledTonalIconButton de Material 3.
+                    run {
+                        val closeSource = remember { MutableInteractionSource() }
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .glassCircleButton()
+                                .mornyePress(closeSource)
+                                .clickable(
+                                    interactionSource = closeSource,
+                                    indication = null,
+                                    onClick = onDismiss
+                                )
+                                .testTag("close_format_menu_button"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = stringResource(R.string.label_cancel),
+                                tint = glassContentColor(),
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
                     }
                 }
                 }
@@ -382,13 +400,62 @@ fun ExpressiveFormatMenuOverlay(
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         qualities.forEach { quality ->
+                            // (v1.12.0): en FLAC se muestra el tamaño
+                            // en MB (el bitrate no aplica, es sin
+                            // pérdida); en los demás formatos, el
+                            // bitrate en kbps. En video, el tamaño.
+                            val sub = when {
+                                selectedMode == DownloadMode.VIDEO ->
+                                    quality.estimatedSizeLabel
+                                isFlac -> "~" + formatBytes(
+                                    estimateFlacSizeBytes(
+                                        media.durationSeconds,
+                                        selectedFlacBitDepth
+                                    )
+                                )
+                                else -> quality.audioBitrate?.let {
+                                    "${it.trimEnd('K', 'k')} kbps"
+                                }
+                            }
                             ExpressiveSelectableChip(
                                 label = quality.shortBadge,
-                                subLabel = quality.estimatedSizeLabel,
+                                subLabel = sub,
                                 selected = selectedQuality.id == quality.id,
                                 onClick = { selectedQuality = quality },
                                 modifier = Modifier.testTag("quality_chip_${quality.id}")
                             )
+                        }
+                    }
+                    // Selector de profundidad de bits (v1.12.0): solo
+                    // en FLAC. Cada opción muestra su tamaño estimado
+                    // en MB para esa profundidad.
+                    AnimatedVisibility(
+                        visible = isFlac,
+                        enter = fadeIn() + expandVertically(),
+                        exit = fadeOut() + shrinkVertically()
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                text = stringResource(R.string.label_bit_depth),
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                listOf(16, 24, 32).forEach { bits ->
+                                    ExpressiveSelectableChip(
+                                        label = "$bits bit",
+                                        subLabel = "~" + formatBytes(
+                                            estimateFlacSizeBytes(
+                                                media.durationSeconds,
+                                                bits
+                                            )
+                                        ),
+                                        selected = selectedFlacBitDepth == bits,
+                                        onClick = { selectedFlacBitDepth = bits },
+                                        modifier = Modifier.testTag("flac_bitdepth_$bits")
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -403,11 +470,15 @@ fun ExpressiveFormatMenuOverlay(
                     initialScale = 0.97f,
                     offsetY = 16.dp
                 ) {
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant,
-                    tonalElevation = 0.dp,
-                    modifier = Modifier.fillMaxWidth()
+                // (v1.12.0, iOS 27): grupo estilo lista agrupada de
+                // iOS, sin Surface de Material 3.
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(
+                            MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
+                        )
                 ) {
                     Column(
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
@@ -438,13 +509,23 @@ fun ExpressiveFormatMenuOverlay(
                 }
                 }
 
-                // Summary & primary flat M3 Expressive button
+                // Summary & primary button (v1.12.0, iOS 27)
                 val selectedExt = if (selectedMode == DownloadMode.VIDEO) {
                     selectedVideoFormat.label
+                } else if (isFlac) {
+                    "FLAC · ${selectedFlacBitDepth}-bit"
                 } else {
                     selectedAudioFormat.label
                 }
-                val sizeText = selectedQuality.estimatedSizeLabel?.let { " • ~$it" } ?: ""
+                val qualityLabelText = if (isFlac) "Sin pérdida" else selectedQuality.label
+                val sizeText = when {
+                    isFlac -> " • ~" + formatBytes(
+                        estimateFlacSizeBytes(media.durationSeconds, selectedFlacBitDepth)
+                    )
+                    selectedQuality.estimatedSizeLabel != null ->
+                        " • ~${selectedQuality.estimatedSizeLabel}"
+                    else -> ""
+                }
 
                 StaggeredEntrance(
                     delayMs = 240,
@@ -457,13 +538,15 @@ fun ExpressiveFormatMenuOverlay(
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     Text(
-                        text = "${selectedMode.label} • $selectedExt • ${selectedQuality.label}$sizeText",
+                        text = "${selectedMode.label} • $selectedExt • $qualityLabelText$sizeText",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.primary,
                         fontWeight = FontWeight.SemiBold
                     )
 
-                    Button(
+                    IosGlassButton(
+                        text = stringResource(R.string.label_download_now),
+                        icon = Icons.Rounded.Download,
                         onClick = {
                             onDownloadConfirmed(
                                 DownloadConfig(
@@ -473,32 +556,13 @@ fun ExpressiveFormatMenuOverlay(
                                     audioFormat = selectedAudioFormat,
                                     selectedQuality = selectedQuality,
                                     embedMetadata = embedMetadata,
-                                    includeSubtitles = includeSubtitles
+                                    includeSubtitles = includeSubtitles,
+                                    flacBitDepth = selectedFlacBitDepth
                                 )
                             )
                         },
-                        shape = RoundedCornerShape(20.dp),
-                        elevation = ButtonDefaults.buttonElevation(
-                            defaultElevation = 0.dp,
-                            pressedElevation = 0.dp
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(56.dp)
-                            .testTag("confirm_download_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Download,
-                            contentDescription = null,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = stringResource(R.string.label_download_now),
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
+                        modifier = Modifier.testTag("confirm_download_button")
+                    )
                 }
                 }
             }

@@ -3,11 +3,13 @@ package com.example.ui.screens
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.FlowRowOverflow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -53,6 +55,7 @@ import coil.compose.AsyncImage
 import com.example.data.ytdlp.YoutubeDlRepository.ArtistPage
 import com.example.data.ytdlp.normalizedArtistName
 import com.example.data.ytdlp.splitArtistNames
+import com.example.ui.components.mornyePress
 import com.example.model.MediaItem
 import com.example.model.formatDuration
 import com.example.ui.components.LocalMenuBackdrop
@@ -229,6 +232,7 @@ fun ArtistScreen(
                             // un solo botón "Reproducir" que suena
                             // aleatoria (ver playArtistShuffle).
                             item {
+                                val playSource = remember { MutableInteractionSource() }
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -238,7 +242,10 @@ fun ArtistScreen(
                                             shape = RoundedCornerShape(24.dp),
                                             fallbackColor = MaterialTheme.colorScheme.surfaceContainerHigh
                                         )
+                                        .mornyePress(playSource)
                                         .clickable(
+                                            interactionSource = playSource,
+                                            indication = null,
                                             enabled = !isLoading && artist.topSongs.isNotEmpty()
                                         ) { onPlayShuffle() }
                                         .testTag("artist_play_button"),
@@ -540,6 +547,10 @@ private fun ArtistTrackRow(
 // usa en ListDetailScreen y ArtistScreen; DiscoverScreen,
 // SearchScreen y PlayerUi (archivos de otros agentes) lo pueden
 // importar de aquí.
+//
+// (v1.12.0) singleLine = true: UNA sola línea con "..." si no
+// caben — la pastilla del mini reproductor y el header compacto
+// del reproductor NO crecen por muchos artistas (altura fija).
 @Composable
 fun ArtistNamesText(
     channel: String,
@@ -547,13 +558,16 @@ fun ArtistNamesText(
     onArtistClick: (browseId: String, name: String) -> Unit,
     style: TextStyle = MaterialTheme.typography.bodyMedium,
     color: Color = MaterialTheme.colorScheme.onSurfaceVariant,
+    singleLine: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val names = remember(channel) { splitArtistNames(channel) }
     if (names.isEmpty()) return
     FlowRow(
         modifier = modifier,
-        horizontalArrangement = Arrangement.spacedBy(0.dp)
+        horizontalArrangement = Arrangement.spacedBy(0.dp),
+        maxLines = if (singleLine) 1 else Int.MAX_VALUE,
+        overflow = if (singleLine) FlowRowOverflow.Ellipsis else FlowRowOverflow.Visible
     ) {
         names.forEachIndexed { index, name ->
             if (index > 0) {

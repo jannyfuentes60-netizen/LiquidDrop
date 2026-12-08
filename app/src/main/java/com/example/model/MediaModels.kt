@@ -53,10 +53,8 @@ data class DownloadConfig(
     val selectedQuality: QualityOption,
     val embedMetadata: Boolean,
     val includeSubtitles: Boolean,
-    // Título de archivo forzado (v1.12.0): cuando viene, el -o usa
-    // este título saneado en vez de %(title).80s. Lo usan las
-    // descargas de Spotify/Deezer (nombre de la fuente externa).
-    val titleOverride: String? = null
+    // Profundidad de bits para FLAC (v1.12.0): 16, 24 o 32.
+    val flacBitDepth: Int = 16
 )
 
 enum class DownloadStatus(val value: String) {
@@ -110,6 +108,19 @@ fun formatDuration(seconds: Long): String {
     } else {
         String.format("%d:%02d", mins, secs)
     }
+}
+
+/**
+ * Tamaño estimado de un FLAC (v1.12.0): FLAC comprime el PCM a ~60%.
+ * El bitrate elegido NO aplica (sin pérdida); lo que manda es la
+ * profundidad de bits y la duración. Estimación, no promesa: la
+ * fuente de YouTube es con pérdida y el FLAC guarda eso tal cual.
+ */
+fun estimateFlacSizeBytes(durationSeconds: Long, bitDepth: Int): Long {
+    if (durationSeconds <= 0L) return 0L
+    val bytesPerSample = (bitDepth / 8).coerceIn(2, 4)
+    val pcmBytesPerSec = 44100L * bytesPerSample * 2
+    return (durationSeconds * pcmBytesPerSec * 0.6).toLong()
 }
 
 fun formatBytes(bytes: Long): String {

@@ -3,6 +3,7 @@ package com.example.player
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
@@ -15,6 +16,7 @@ import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.TransferListener
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import com.example.audio.RemoteSink
 import com.example.data.ytdlp.VISIONOS_USER_AGENT
 import com.example.data.ytdlp.streamClientHeaders
 import com.example.util.AppLog
@@ -79,8 +81,23 @@ class PlayerManager(private val context: Context) {
 
     // Wake lock parcial: la CPU no se duerme a mitad de una rola local en
     // segundo plano; sin esto la reproducción se corta al apagar la pantalla.
+    // Audio focus (v1.12.0): contenido música / uso media y
+    // handleAudioFocus = true — ExoPlayer pide el foco al sonar y lo
+    // suelta al parar. Si otra app suena (llamada, video, otro
+    // reproductor), la pérdida de foco PAUSA nuestra música; la
+    // pérdida transitoria pausa y reanuda sola al recuperar el foco;
+    // "can duck" solo baja el volumen mientras dura. La MediaSession
+    // de PlaybackService no necesita nada más: el foco vive en el
+    // reproductor que la sesión envuelve.
     val player: ExoPlayer = ExoPlayer.Builder(context)
         .setWakeMode(C.WAKE_MODE_LOCAL)
+        .setAudioAttributes(
+            AudioAttributes.Builder()
+                .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+                .setUsage(C.USAGE_MEDIA)
+                .build(),
+            true
+        )
         .setMediaSourceFactory(
             DefaultMediaSourceFactory(context)
                 .setDataSourceFactory(
@@ -118,6 +135,52 @@ class PlayerManager(private val context: Context) {
     private var tickerJob: Job? = null
     private var lyricsTickerJob: Job? = null
     private var originalQueue: List<PlayerTrack> = emptyList()
+
+    // Salida de audio remota (v1.12.0, Mornye §10): mientras hay un
+    // sink activo (Cast/DLNA/FCast), la reproducción va por él y NO
+    // por el ExoPlayer. El tempo/pitch NO se aplica al castear: el
+    // receptor suena normal. El refill de autoplay no corre mientras
+    // se castea (los avisos onQueueRunningLow/onPlaybackEnded solo
+    // los dispara el ExoPlayer, que está parado). Al desconectar,
+    // resumeLocalAfterCast vuelve al ExoPlayer en la posición del sink.
+    var remoteSink: RemoteSink? = null
+
+    /** Traduce un uri de la app a URL servible por el receptor
+     * (remota tal cual, local por el servidor HTTP embebido). */
+    var remoteUrlResolver: ((String) -> String?)? = null
+
+    private val isCasting: Boolean get() = remoteSink?.isCasting == true
+
+    private fun remoteUrlFor(track: PlayerTrack): String? =
+        remoteUrlResolver?.invoke(track.uri) ?: track.uri
+
+    /** Carga una rola en el receptor (si se puede servir su URL) y
+     * actualiza el estado visible. Devuelve false si no se pudo. */
+    private fun loadRemote(track: PlayerTrack): Boolean {
+        val sink = remoteSink ?: return false
+        val url = remoteUrlFor(track) ?: return false
+        sink.load(url, track)
+        startTicker()
+        return true
+    }
+
+    /** Vuelve al ExoPlayer tras desconectar el receptor: misma cola,
+     * misma rola, posición del sink; suena si sonaba. Si la rola
+     * actual es el placeholder de carga (uri vacía), no se toca el
+     * ExoPlayer: la resolución pendiente la pondrá al llegar. */
+    fun resumeLocalAfterCast(positionMs: Long, wasPlaying: Boolean) {
+        remoteSink = null
+        stopTicker()
+        val tracks = _state.value.queue
+        val index = _state.value.currentIndex
+        if (tracks.isEmpty() || index !in tracks.indices) return
+        val track = tracks[index]
+        if (track.uri.isBlank()) return
+        applyToPlayer(tracks, index, positionMs)
+        player.prepare()
+        if (wasPlaying) player.play() else player.pause()
+        updatePosition()
+    }
 
     // Autoplay (v1.11.0): avisos para que el ViewModel rellene la
     // cola con el autoplay real de YouTube Music antes de que se
@@ -215,6 +278,12 @@ class PlayerManager(private val context: Context) {
                 isLiked = isLiked(tracks[index])
             )
         }
+        if (isCasting) {
+            loadRemote(tracks[index])
+            _state.update { it.copy(isPlaying = true) }
+            startPlaybackService()
+            return
+        }
         applyToPlayer(tracks, index, 0L)
         player.prepare()
         player.play()
@@ -244,6 +313,12 @@ class PlayerManager(private val context: Context) {
         )
         originalQueue = listOf(track)
         _state.update { it.copy(queue = listOf(track), current = track, currentIndex = 0, shuffle = false, isLoadingStream = false) }
+        if (isCasting) {
+            loadRemote(track)
+            _state.update { it.copy(isPlaying = true) }
+            startPlaybackService()
+            return
+        }
         player.setMediaItem(track.toMediaItem("0"))
         player.prepare()
         player.play()
@@ -279,6 +354,7 @@ class PlayerManager(private val context: Context) {
         val index = queue.size - 1
         originalQueue = originalQueue + track
         _state.update { it.copy(queue = queue) }
+        if (isCasting) return
         runCatching {
             player.addMediaItem(track.toMediaItem(index.toString()))
             // Autoplay (v1.11.0): si el reproductor ya se había
@@ -295,10 +371,23 @@ class PlayerManager(private val context: Context) {
 
     fun togglePlay() {
         if (_state.value.current == null) return
+        if (isCasting) {
+            val sink = remoteSink ?: return
+            val playing = _state.value.isPlaying
+            if (playing) sink.pause() else sink.play()
+            _state.update { it.copy(isPlaying = !playing) }
+            if (playing) stopTicker() else startTicker()
+            return
+        }
         if (player.isPlaying) player.pause() else player.play()
     }
 
     fun seekTo(ms: Long) {
+        if (isCasting) {
+            remoteSink?.seekTo(ms.coerceAtLeast(0L))
+            updatePosition()
+            return
+        }
         // Adelanto sin pausa (v1.10): si estaba sonando, el seek NO
         // pausa el reproductor — solo queda cargando (isSeeking) hasta
         // que ExoPlayer llega a READY en la posición nueva. El
@@ -311,10 +400,28 @@ class PlayerManager(private val context: Context) {
     }
 
     fun next() {
+        if (isCasting) {
+            val state = _state.value
+            val nextIndex = state.currentIndex + 1
+            if (nextIndex !in state.queue.indices) return
+            val track = state.queue[nextIndex]
+            _state.update { it.copy(current = track, currentIndex = nextIndex, isLiked = isLiked(track)) }
+            loadRemote(track)
+            return
+        }
         if (player.hasNextMediaItem()) player.seekToNextMediaItem()
     }
 
     fun previous() {
+        if (isCasting) {
+            val state = _state.value
+            val prevIndex = state.currentIndex - 1
+            if (prevIndex !in state.queue.indices) return
+            val track = state.queue[prevIndex]
+            _state.update { it.copy(current = track, currentIndex = prevIndex, isLiked = isLiked(track)) }
+            loadRemote(track)
+            return
+        }
         if (player.hasPreviousMediaItem()) player.seekToPreviousMediaItem()
     }
 
@@ -339,6 +446,19 @@ class PlayerManager(private val context: Context) {
             _state.update { it.copy(shuffle = !it.shuffle) }
             return
         }
+        if (isCasting) {
+            // Solo se reordena el estado: el receptor sigue con la
+            // rola actual y next/previous usan el orden nuevo.
+            if (!state.shuffle) {
+                val rest = state.queue.filterIndexed { i, _ -> i != state.currentIndex }.shuffled()
+                _state.update { it.copy(queue = listOf(current) + rest, currentIndex = 0, shuffle = true) }
+            } else {
+                val restored = originalQueue
+                val index = restored.indexOfFirst { it == current }.takeIf { it >= 0 } ?: 0
+                _state.update { it.copy(queue = restored, currentIndex = index, shuffle = false) }
+            }
+            return
+        }
         val position = player.currentPosition
         val wasPlaying = player.isPlaying
         if (!state.shuffle) {
@@ -358,13 +478,18 @@ class PlayerManager(private val context: Context) {
 
     fun setPlaybackSpeed(speed: Float) {
         _state.update { it.copy(playbackSpeed = speed) }
-        player.setPlaybackSpeed(speed)
+        // Al castear el tempo se ignora: el receptor suena normal.
+        if (!isCasting) player.setPlaybackSpeed(speed)
     }
 
     fun setVolume(volume: Float) {
         val clamped = volume.coerceIn(0f, 1f)
         _state.update { it.copy(volume = clamped) }
-        player.volume = clamped
+        if (isCasting) {
+            remoteSink?.setVolume(clamped)
+        } else {
+            player.volume = clamped
+        }
     }
 
     fun toggleLike() {
@@ -381,6 +506,12 @@ class PlayerManager(private val context: Context) {
     fun playAt(index: Int) {
         val queue = _state.value.queue
         if (index !in queue.indices) return
+        if (isCasting) {
+            val track = queue[index]
+            _state.update { it.copy(current = track, currentIndex = index, isLiked = isLiked(track)) }
+            loadRemote(track)
+            return
+        }
         player.seekTo(index, 0L)
         player.prepare()
         player.play()
@@ -389,6 +520,7 @@ class PlayerManager(private val context: Context) {
     fun stop() {
         AppLog.logAction(context, "player stop")
         stopTicker()
+        if (isCasting) remoteSink?.stop()
         player.stop()
         originalQueue = emptyList()
         _positionMs.value = 0L
@@ -422,7 +554,13 @@ class PlayerManager(private val context: Context) {
         lyricsTickerJob = scope.launch {
             while (true) {
                 runCatching {
-                    _lyricsPositionMs.value = player.currentPosition.coerceAtLeast(0L)
+                    // Mientras se castea, la posición viene del receptor.
+                    val sink = remoteSink
+                    _lyricsPositionMs.value = if (sink != null && sink.isCasting) {
+                        sink.positionMs.coerceAtLeast(0L)
+                    } else {
+                        player.currentPosition.coerceAtLeast(0L)
+                    }
                 }
                 delay(16)
             }
@@ -437,6 +575,21 @@ class PlayerManager(private val context: Context) {
     }
 
     private fun updatePosition() {
+        // Mientras se castea, la posición/duración/estado vienen del
+        // receptor, no del ExoPlayer (que está parado).
+        val sink = remoteSink
+        if (sink != null && sink.isCasting) {
+            _positionMs.value = sink.positionMs.coerceAtLeast(0L)
+            _lyricsPositionMs.value = _positionMs.value
+            val duration = sink.durationMs.coerceAtLeast(0L)
+            _state.update {
+                it.copy(
+                    durationMs = if (duration != it.durationMs) duration else it.durationMs,
+                    isPlaying = sink.isPlaying
+                )
+            }
+            return
+        }
         // Tras release() el player ya no admite consultas: no dejar que un
         // ticker tardío tumbe la app con IllegalStateException. La
         // posición va a su propio flujo (el slider la lee solo); la

@@ -9,14 +9,10 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.AppContainer
 import com.example.LiquidDropApp
+import com.example.audio.RemoteSink
 import com.example.data.local.DownloadEntity
 import com.example.data.local.SearchHistoryEntity
 import com.example.data.local.UserDownloadPreferences
-import com.example.data.external.ExternalSearchUiState
-import com.example.data.external.ExternalTrack
-import com.example.data.external.SearchSource
-import com.example.data.external.SpotifyDeezerRepository
-import com.example.data.ytdlp.DownloadedFileResult
 import com.example.data.ytdlp.YoutubeDlRepository.ArtistPage
 import com.example.data.ytdlp.YoutubeDlRepository.HomeSection
 import com.example.data.ytdlp.normalizedArtistName
@@ -25,31 +21,27 @@ import com.example.model.AudioFormatOption
 import com.example.model.DownloadConfig
 import com.example.model.DownloadMode
 import com.example.model.DownloadStatus
-import com.example.model.QualityOption
 import com.example.model.EngineInitState
 import com.example.model.MediaItem
 import com.example.model.VideoFormatOption
-import com.example.model.defaultAudioQualities
-import com.example.model.defaultVideoQualities
 import com.example.player.PlayerState
 import com.example.player.PlayerTrack
 import com.example.player.RepeatMode
 import com.example.util.AppLog
 import androidx.media3.exoplayer.ExoPlayer
-import kotlinx.coroutines.CancellationException
+import com.example.ui.components.HomeSectionIds
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -127,6 +119,16 @@ sealed interface LyricsUiState {
 // y su cola ya es la lista del artista (playArtistTrack).
 enum class QueueOrigin { SECTION, SEARCH }
 
+// Página del reproductor (v1.12.0, Mornye §9.1): portada, letra o
+// A continuación. Vive en el ViewModel (no en remember del
+// reproductor) para que SOBREVIVA a la rotación: al voltear el
+// celular en la letra se mantiene en la letra, y en horizontal no
+// se regresa a la portada ni a vertical.
+enum class PlayerPanel { COVER, LYRICS, UP_NEXT }
+
+/** Una sección del inicio con su visibilidad (Edit Home, Mornye §3.4). */
+data class HomeLayoutEntry(val id: String, val visible: Boolean)
+
 class MainViewModel(private val container: AppContainer) : ViewModel() {
 
     private val _discoverState = MutableStateFlow(DiscoverUiState())
@@ -159,272 +161,6 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
     // la vista de letra la lee en fase de dibujo, sin recomponer.
     val playerLyricsPositionMs: StateFlow<Long> =
         container.playerManager.lyricsPositionMs
-
-    // --- Fuentes externas: Spotify y Deezer (v1.12.0) ---
-    // Catálogo por API pública; el audio se empareja con YouTube
-    // Music y se descarga/reproduce con el flujo de siempre. El
-    // repositorio se construye aquí porque AppContainer no se toca
-    // en este batch (el coordinador lo mueve ahí si lo prefiere).
-    private val externalRepository = SpotifyDeezerRepository(
-        container.application,
-        container.preferencesRepository,
-        container.youtubeDlRepository
-    )
-
-    private val _searchSource = MutableStateFlow(SearchSource.YOUTUBE)
-    val searchSource: StateFlow<SearchSource> = _searchSource.asStateFlow()
-
-    fun setSearchSource(source: SearchSource) {
-        _searchSource.value = source
-        if (source != SearchSource.YOUTUBE) {
-            _externalSearchState.value = ExternalSearchUiState.Idle
-        }
-    }
-
-    private val _externalSearchState =
-        MutableStateFlow<ExternalSearchUiState>(ExternalSearchUiState.Idle)
-    val externalSearchState: StateFlow<ExternalSearchUiState> =
-        _externalSearchState.asStateFlow()
-
-    // Spotify configurado = Client ID y Secret no vacíos en DataStore.
-    val spotifyConfigured: StateFlow<Boolean> = userPreferences
-        .map {
-            it.spotifyClientId.isNotBlank() && it.spotifyClientSecret.isNotBlank()
-        }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
-
-    fun setSpotifyClientId(id: String) = viewModelScope.launch {
-        container.preferencesRepository.setSpotifyClientId(id.trim())
-    }
-
-    fun setSpotifyClientSecret(secret: String) = viewModelScope.launch {
-        container.preferencesRepository.setSpotifyClientSecret(secret.trim())
-    }
-
-    // Pide un token con las credenciales guardadas: "OK" o el error.
-    suspend fun testSpotifyCredentials(): Result<String> =
-        externalRepository.testSpotifyCredentials()
-
-    private var externalSearchJob: Job? = null
-
-    // Búsqueda en la fuente activa (Spotify/Deezer). Si la query es
-    // un enlace de Spotify/Deezer, se resuelve como tal; si la
-    // fuente es YouTube, es la búsqueda normal de siempre.
-    fun submitExternalQuery(query: String) {
-        val trimmed = query.trim()
-        if (trimmed.isEmpty()) return
-        if (_searchSource.value == SearchSource.YOUTUBE) {
-            submitQuery(trimmed)
-            return
-        }
-        if (externalRepository.parseExternalLink(trimmed) != null) {
-            resolveExternalLink(trimmed)
-            return
-        }
-        if (_searchSource.value == SearchSource.SPOTIFY && !spotifyConfigured.value) {
-            _externalSearchState.value = ExternalSearchUiState.NeedsSpotifyCredentials
-            return
-        }
-        externalSearchJob?.cancel()
-        _externalSearchState.value = ExternalSearchUiState.Loading
-        externalSearchJob = viewModelScope.launch {
-            val source = _searchSource.value
-            val result = externalRepository.search(source, trimmed)
-            _externalSearchState.value = result.fold(
-                onSuccess = { tracks ->
-                    if (tracks.isEmpty()) {
-                        ExternalSearchUiState.Error("No se encontraron resultados.")
-                    } else {
-                        ExternalSearchUiState.Ready(tracks, source)
-                    }
-                },
-                onFailure = { error ->
-                    externalErrorState(error.message ?: "Error al buscar.")
-                }
-            )
-        }
-    }
-
-    // Resuelve un enlace de Spotify/Deezer: rola suelta -> Ready de
-    // 1; álbum/playlist/artista -> Ready con sus rolas y el título
-    // de la colección.
-    fun resolveExternalLink(url: String) {
-        val trimmed = url.trim()
-        if (trimmed.isEmpty()) return
-        externalSearchJob?.cancel()
-        _externalSearchState.value = ExternalSearchUiState.Loading
-        externalSearchJob = viewModelScope.launch {
-            val result = externalRepository.resolveLink(trimmed)
-            _externalSearchState.value = result.fold(
-                onSuccess = { resolved ->
-                    if (resolved.tracks.isEmpty()) {
-                        ExternalSearchUiState.Error("Ese enlace no trae rolas.")
-                    } else {
-                        ExternalSearchUiState.Ready(
-                            resolved.tracks,
-                            resolved.source,
-                            resolved.title
-                        )
-                    }
-                },
-                onFailure = { error ->
-                    externalErrorState(error.message ?: "No se pudo abrir ese enlace.")
-                }
-            )
-        }
-    }
-
-    // Sin credenciales de Spotify -> NeedsSpotifyCredentials (para
-    // que la UI abra Ajustes); cualquier otro fallo -> Error.
-    private fun externalErrorState(message: String): ExternalSearchUiState =
-        if (message.contains("Faltan las credenciales de Spotify")) {
-            ExternalSearchUiState.NeedsSpotifyCredentials
-        } else {
-            ExternalSearchUiState.Error(message)
-        }
-
-    // Descarga una rola externa: se empareja con YouTube Music y se
-    // encola en el MISMO DownloadManager que las descargas de
-    // YouTube (misma entidad en Room, mismo servicio en primer
-    // plano, mismo executeDownload con titleOverride = título de la
-    // fuente, mismo publishToDeviceLibrary). El progreso llega por
-    // onProgress desde la entidad y el Result trae el archivo
-    // guardado cuando la descarga termina. Si se cancela la espera,
-    // se cancela también la descarga.
-    suspend fun downloadExternalTrack(
-        track: ExternalTrack,
-        mode: DownloadMode,
-        videoFormat: VideoFormatOption? = null,
-        audioFormat: AudioFormatOption? = null,
-        selectedQuality: QualityOption? = null,
-        onProgress: (Float, Long, String) -> Unit
-    ): Result<DownloadedFileResult> {
-        val matched = externalRepository.matchToYtm(track)
-            ?: return Result.failure(
-                IllegalStateException(
-                    "No se encontró audio en YouTube Music para esta rola"
-                )
-            )
-        val prefs = userPreferences.value
-        // Formato/calidad: los que el usuario eligió en el menú; si
-        // vienen null (p. ej. desde Compartir sin menú), las prefs.
-        val resolvedVideoFormat = videoFormat ?: prefs.defaultVideoFormat
-        val resolvedAudioFormat = audioFormat ?: prefs.defaultAudioFormat
-        val resolvedQuality = selectedQuality ?: defaultQualityFor(mode, prefs)
-        val config = DownloadConfig(
-            media = matched.copy(
-                title = track.title,
-                channel = track.artists.joinToString(", ")
-                    .ifBlank { matched.channel },
-                thumbnailUrl = track.coverUrl.ifBlank { matched.thumbnailUrl }
-            ),
-            mode = mode,
-            videoFormat = resolvedVideoFormat,
-            audioFormat = resolvedAudioFormat,
-            selectedQuality = resolvedQuality,
-            embedMetadata = prefs.embedMetadata,
-            includeSubtitles = false,
-            titleOverride = track.title
-        )
-        val downloadId = container.downloadManager.enqueueDownload(config)
-        return try {
-            coroutineScope {
-                val progressJob = launch {
-                    container.downloadManager.allDownloads.collect { list ->
-                        val entity = list.firstOrNull { it.id == downloadId }
-                            ?: return@collect
-                        onProgress(entity.progress, entity.etaSeconds, entity.statusLine)
-                    }
-                }
-                try {
-                    val terminal = container.downloadManager.allDownloads.first { list ->
-                        val entity = list.firstOrNull { it.id == downloadId }
-                        entity != null && entity.status in setOf(
-                            DownloadStatus.COMPLETED.value,
-                            DownloadStatus.FAILED.value,
-                            DownloadStatus.CANCELLED.value
-                        )
-                    }.first { it.id == downloadId }
-                    when (terminal.status) {
-                        DownloadStatus.COMPLETED.value -> Result.success(
-                            DownloadedFileResult(
-                                uri = terminal.fileUri?.let { Uri.parse(it) },
-                                absolutePath = terminal.filePath,
-                                fileSizeBytes = terminal.fileSizeBytes,
-                                fileName = terminal.filePath?.substringAfterLast('/')
-                                    ?: "${track.title}.${
-                                        if (mode == DownloadMode.VIDEO) {
-                                            resolvedVideoFormat.ext
-                                        } else {
-                                            resolvedAudioFormat.ext
-                                        }
-                                    }"
-                            )
-                        )
-                        DownloadStatus.CANCELLED.value -> Result.failure(
-                            CancellationException("Descarga cancelada")
-                        )
-                        else -> Result.failure(
-                            IllegalStateException(
-                                terminal.errorMessage ?: "Falló la descarga"
-                            )
-                        )
-                    }
-                } finally {
-                    progressJob.cancel()
-                }
-            }
-        } catch (e: CancellationException) {
-            container.downloadManager.cancelDownload(downloadId)
-            throw e
-        }
-    }
-
-    // Calidad por defecto según las prefs (igual que el menú de
-    // formato de YouTube): altura para video, bitrate para audio.
-    private fun defaultQualityFor(
-        mode: DownloadMode,
-        prefs: UserDownloadPreferences
-    ): com.example.model.QualityOption {
-        return if (mode == DownloadMode.VIDEO) {
-            defaultVideoQualities()
-                .firstOrNull { it.heightLimit == prefs.defaultVideoHeight }
-                ?: defaultVideoQualities().first()
-        } else {
-            defaultAudioQualities()
-                .firstOrNull { it.audioBitrate == prefs.defaultAudioBitrate }
-                ?: defaultAudioQualities().first()
-        }
-    }
-
-    // Reproduce una rola externa: se empareja con YouTube Music y
-    // suena con el playStream existente (misma cola/autoplay).
-    fun playExternalTrack(track: ExternalTrack) {
-        viewModelScope.launch {
-            val matched = externalRepository.matchToYtm(track)
-            if (matched == null) {
-                Toast.makeText(
-                    container.application,
-                    "No se encontró audio en YouTube Music para esta rola",
-                    Toast.LENGTH_LONG
-                ).show()
-                AppLog.logAction(
-                    container.application,
-                    "externo reproducir FALLO (${track.title}): sin emparejado"
-                )
-                return@launch
-            }
-            playStream(
-                matched.copy(
-                    title = track.title,
-                    channel = track.artists.joinToString(", ")
-                        .ifBlank { matched.channel },
-                    thumbnailUrl = track.coverUrl.ifBlank { matched.thumbnailUrl }
-                ),
-                isVideo = false
-            )
-        }
-    }
 
     val player: ExoPlayer
         get() = container.playerManager.player
@@ -463,6 +199,117 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
     private val _isPlayerExpanded = MutableStateFlow(false)
     val isPlayerExpanded: StateFlow<Boolean> = _isPlayerExpanded.asStateFlow()
 
+    // Página del reproductor (v1.12.0): sobrevive a la rotación.
+    private val _playerPanel = MutableStateFlow(PlayerPanel.COVER)
+    val playerPanel: StateFlow<PlayerPanel> = _playerPanel.asStateFlow()
+
+    fun setPlayerPanel(panel: PlayerPanel) {
+        _playerPanel.value = panel
+    }
+
+    // Historial real de reproducidas (v1.12.0, Recently Played de
+    // Mornye): se reconstruye del DataStore (máx. 10).
+    val recentlyPlayed: StateFlow<List<MediaItem>> =
+        userPreferences.map { prefs ->
+            prefs.recentlyPlayedRaw.lines()
+                .filter { it.isNotBlank() }
+                .mapNotNull { line ->
+                    val parts = line.split("\t")
+                    if (parts.size < 6) null else MediaItem(
+                        id = parts[0],
+                        title = parts[1],
+                        channel = parts[2],
+                        thumbnailUrl = parts[3],
+                        webpageUrl = parts[4],
+                        durationSeconds = parts[5].toLongOrNull() ?: 0L
+                    )
+                }.take(10)
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    // Layout del inicio (v1.12.0, Edit Home de Mornye): orden +
+    // visibilidad de las 5 secciones. Se guarda como ids separados
+    // por coma; los ocultos llevan "-" delante.
+    val homeLayoutEntries: StateFlow<List<HomeLayoutEntry>> =
+        userPreferences.map { prefs -> parseHomeLayout(prefs.homeLayout) }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), parseHomeLayout(emptyList()))
+
+    val homeLayoutVisible: StateFlow<List<String>> =
+        homeLayoutEntries.map { entries ->
+            entries.filter { it.visible }.map { it.id }
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), HomeSectionIds.DEFAULT_ORDER)
+
+    private fun parseHomeLayout(raw: List<String>): List<HomeLayoutEntry> {
+        val known = HomeSectionIds.DEFAULT_ORDER
+        val parsed = raw.mapNotNull { token ->
+            val hidden = token.startsWith("-")
+            val id = token.removePrefix("-")
+            if (id in known) HomeLayoutEntry(id, !hidden) else null
+        }
+        val missing = known.filter { id -> parsed.none { it.id == id } }
+            .map { HomeLayoutEntry(it, true) }
+        return parsed + missing
+    }
+
+    private fun saveHomeLayout(entries: List<HomeLayoutEntry>) {
+        viewModelScope.launch {
+            container.preferencesRepository.setHomeLayout(
+                entries.map { if (it.visible) it.id else "-${it.id}" }
+            )
+        }
+    }
+
+    fun moveHomeSection(id: String, up: Boolean) {
+        val list = homeLayoutEntries.value.toMutableList()
+        val i = list.indexOfFirst { it.id == id }
+        if (i < 0) return
+        val j = if (up) i - 1 else i + 1
+        if (j !in list.indices) return
+        val entry = list.removeAt(i)
+        list.add(j, entry)
+        saveHomeLayout(list)
+    }
+
+    fun toggleHomeSection(id: String, visible: Boolean) {
+        val list = homeLayoutEntries.value.map {
+            if (it.id == id) it.copy(visible = visible) else it
+        }
+        saveHomeLayout(list)
+    }
+
+    fun resetHomeLayout() {
+        saveHomeLayout(HomeSectionIds.DEFAULT_ORDER.map { HomeLayoutEntry(it, true) })
+    }
+
+    // Registra una rola en el historial real (máx. 10, sin duplicados,
+    // la más reciente primero). Las locales se guardan con id
+    // "local:<entityId>" para que el inicio las vuelva a abrir como
+    // archivo local y no como stream.
+    fun recordPlayed(item: MediaItem) {
+        viewModelScope.launch {
+            val current = userPreferences.value.recentlyPlayedRaw
+            val entries = current.lines().filter { it.isNotBlank() }.toMutableList()
+            val clean = { s: String -> s.replace("\t", " ").replace("\n", " ") }
+            val encoded = listOf(
+                item.id, clean(item.title), clean(item.channel),
+                item.thumbnailUrl, item.webpageUrl, item.durationSeconds.toString()
+            ).joinToString("\t")
+            entries.removeAll { it.split("\t").firstOrNull() == item.id }
+            entries.add(0, encoded)
+            container.preferencesRepository.setRecentlyPlayed(
+                entries.take(10).joinToString("\n")
+            )
+        }
+    }
+
+    private fun localMediaItem(entity: DownloadEntity): MediaItem = MediaItem(
+        id = "local:${entity.id}",
+        title = entity.title,
+        channel = entity.channel,
+        thumbnailUrl = entity.thumbnailUrl,
+        webpageUrl = "",
+        durationSeconds = 0L
+    )
+
     fun togglePlay() = container.playerManager.togglePlay()
 
     fun seekTo(ms: Long) = container.playerManager.seekTo(ms)
@@ -493,12 +340,30 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
         _isPlayerExpanded.update { false }
     }
 
+    // Salida remota (v1.12.0, Mornye §10): espejar el sink al
+    // PlayerManager; las URLs locales se sirven por el servidor HTTP
+    // local, las remotas (googlevideo) van directas al receptor.
+    fun setRemoteSink(sink: RemoteSink?) {
+        container.playerManager.remoteSink = sink
+        container.playerManager.remoteUrlResolver =
+            if (sink != null) { uri -> container.audioOutputManager.remoteUrlFor(uri) }
+            else null
+    }
+
+    // Al desconectar el receptor, reanudar en local con la posición
+    // que tenía el sink (si sonaba). Con (0, false) no hace nada.
+    fun resumeLocalAfterCast() {
+        val (positionMs, wasPlaying) = container.audioOutputManager.lastRemoteState()
+        container.playerManager.resumeLocalAfterCast(positionMs, wasPlaying)
+    }
+
     fun stopPlayback() {
         container.playerManager.stop()
         collapsePlayer()
     }
 
     fun playDownload(entity: DownloadEntity) {
+        recordPlayed(localMediaItem(entity))
         val playable = downloads.value.filter { record ->
             DownloadStatus.fromValue(record.status) == DownloadStatus.COMPLETED &&
                 (!record.fileUri.isNullOrBlank() || !record.filePath.isNullOrBlank())
@@ -563,12 +428,16 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
                 .filter { it.browseId == null && it.id != item.id }
                 .take(10)
         }
-        // El reproductor se abre AL INSTANTE con la rola y "Cargando…";
-        // la URL se resuelve en segundo plano y suena cuando llega.
+        // La pastilla sale AL INSTANTE con la rola y "Cargando…"
+        // (v1.12.0): ya NO se abre el reproductor completo solo — la
+        // pastilla aparece en estado cargando y las secciones siguen
+        // usables mientras la URL se resuelve en segundo plano.
+        // Suena cuando llega; el reproductor se abre al picar la
+        // pastilla.
         container.playerManager.showLoadingTrack(
             item.title, item.channel, item.thumbnailUrl, isVideo, item.id
         )
-        expandPlayer()
+        recordPlayed(item)
         streamJob = viewModelScope.launch {
             _discoverState.update {
                 it.copy(isResolvingStream = true, resolvingTitle = item.title, searchError = null)
@@ -824,7 +693,7 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
         container.playerManager.showLoadingTrack(
             first.title, first.channel, first.thumbnailUrl, isVideo = false, first.id
         )
-        expandPlayer()
+        recordPlayed(first)
         streamJob = viewModelScope.launch {
             _discoverState.update {
                 it.copy(isResolvingStream = true, resolvingTitle = first.title, searchError = null)
@@ -883,7 +752,7 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
         container.playerManager.showLoadingTrack(
             item.title, item.channel, item.thumbnailUrl, isVideo = false, item.id
         )
-        expandPlayer()
+        recordPlayed(item)
         streamJob = viewModelScope.launch {
             _discoverState.update {
                 it.copy(isResolvingStream = true, resolvingTitle = item.title, searchError = null)

@@ -38,6 +38,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -57,10 +58,16 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
+import androidx.compose.material.icons.rounded.Cast
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.FormatQuote
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.MoreHoriz
+import androidx.compose.material.icons.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Repeat
@@ -118,9 +125,12 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.buildAnnotatedString
@@ -142,17 +152,24 @@ import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
 import com.example.R
+import com.example.audio.AudioRouteInfo
+import com.example.audio.LocalAudioInfo
+import com.example.audio.loadLocalAudioInfo
 import com.example.data.ytdlp.YoutubeDlRepository.LyricLine
+import com.example.data.ytdlp.splitArtistNames
 import com.example.model.formatDuration
 import com.example.player.PlayerState
 import com.example.player.PlayerTrack
 import com.example.player.RepeatMode
 import com.example.ui.screens.ArtistNamesText
 import com.example.ui.viewmodel.LyricsUiState
+import com.example.ui.viewmodel.PlayerPanel
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -164,6 +181,14 @@ fun MiniPlayerBar(
     onPrevious: () -> Unit,
     onClick: () -> Unit,
     onControlsInteracted: () -> Unit = {},
+    // Estado compacto de la barra inferior (v1.12.0, Mornye §6):
+    // padding 8, gap 8, sin botón de siguiente, portada 38dp. Es el
+    // mismo widget mini en ambos estados de la barra.
+    compact: Boolean = false,
+    // Rects para el morph de minimizar (v1.12.0, Mornye §9.4): la
+    // portada de la pastilla y la pastilla entera, en ventana.
+    onCoverBounds: (Rect) -> Unit = {},
+    onPillBounds: (Rect) -> Unit = {},
     // Nombres de artista clicables (v1.11.0, punto 6): el mapa lo
     // puebla el ViewModel (MainActivity pasa discoverState
     // .resolvedArtists + viewModel::resolveArtistNames +
@@ -202,6 +227,7 @@ fun MiniPlayerBar(
     Box(
         modifier = modifier
             .fillMaxWidth()
+            .onGloballyPositioned { onPillBounds(it.boundsInWindow()) }
             .liquidGlass(shape = RoundedCornerShape(percent = 50))
             .pointerInput(onNext, onPrevious) {
                 detectHorizontalDragGestures(
@@ -225,9 +251,12 @@ fun MiniPlayerBar(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 8.dp),
+                .padding(
+                    horizontal = if (compact) 8.dp else 12.dp,
+                    vertical = if (compact) 4.dp else 8.dp
+                ),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+            horizontalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 10.dp)
         ) {
             AsyncImage(
                 model = current.thumbnailUrl,
@@ -236,10 +265,11 @@ fun MiniPlayerBar(
                 modifier = Modifier
                     .then(
                         if (current.isVideo) Modifier.size(width = 71.dp, height = 40.dp)
-                        else Modifier.size(40.dp)
+                        else Modifier.size(if (compact) 38.dp else 40.dp)
                     )
                     .clip(RoundedCornerShape(8.dp))
                     .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                    .onGloballyPositioned { onCoverBounds(it.boundsInWindow()) }
             )
             Column(
                 modifier = Modifier.weight(1f),
@@ -254,13 +284,13 @@ fun MiniPlayerBar(
                 )
                 // (v1.11.0, punto 6): cada artista su propio enlace;
                 // el no resuelto queda como texto plano. Sin marquee:
-                // la FlowRow envuelve los nombres si no caben en una
-                // línea (una rola de un solo artista se ve igual que
-                // antes).
+                // (v1.12.0) UNA sola línea con "..." — la pastilla
+                // NO crece por muchos artistas (altura fija).
                 ArtistNamesText(
                     channel = current.channel,
                     resolvedArtists = resolvedArtists,
-                    onArtistClick = onArtistClick
+                    onArtistClick = onArtistClick,
+                    singleLine = true
                 )
             }
             if (state.isBuffering || state.isLoadingStream) {
@@ -274,11 +304,13 @@ fun MiniPlayerBar(
                     )
                 }
             } else {
+                val playSource = remember { MutableInteractionSource() }
                 Box(
                     modifier = Modifier
                         .size(40.dp)
+                        .mornyePress(playSource)
                         .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
+                            interactionSource = playSource,
                             indication = null,
                             onClick = onTogglePlay
                         ),
@@ -292,24 +324,29 @@ fun MiniPlayerBar(
                     )
                 }
             }
-            Box(
-                modifier = Modifier
-                    .size(40.dp)
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = { onControlsInteracted(); onNext() }
-                    ),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.SkipNext,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurface,
+            // En compacto no hay botón de siguiente (Mornye §6).
+            if (!compact) {
+                val nextSource = remember { MutableInteractionSource() }
+                Box(
                     modifier = Modifier
-                        .size(25.dp)
-                        .graphicsLayer { scaleY = 0.85f }
-                )
+                        .size(40.dp)
+                        .mornyePress(nextSource)
+                        .clickable(
+                            interactionSource = nextSource,
+                            indication = null,
+                            onClick = { onControlsInteracted(); onNext() }
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.SkipNext,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier
+                            .size(25.dp)
+                            .graphicsLayer { scaleY = 0.85f }
+                    )
+                }
             }
         }
     }
@@ -338,6 +375,26 @@ fun FullPlayerScreen(
     onDownloadCurrent: () -> Unit = {},
     canDownload: Boolean = false,
     lyricsState: LyricsUiState = LyricsUiState.Idle,
+    // (v1.12.0) Página del reproductor en el ViewModel (PlayerPanel):
+    // sobrevive a la rotación; A continuación es una HOJA, no la
+    // página 2 de Mornye (así lo muestra el video del usuario).
+    panel: PlayerPanel = PlayerPanel.COVER,
+    onPanelChange: (PlayerPanel) -> Unit = {},
+    // (v1.12.0) Salida de audio (Mornye §10): ruta actual + botón.
+    outputRoute: AudioRouteInfo = AudioRouteInfo.default(),
+    onAudioOutputClick: () -> Unit = {},
+    // (v1.12.0) Acciones del menú ⋯ ampliado (Mornye §9.6).
+    onShareTrack: () -> Unit = {},
+    onShareLyrics: () -> Unit = {},
+    onOpenExternal: () -> Unit = {},
+    // (v1.12.0, Mornye §9.5): glow de la letra solo en vidrio FULL.
+    lyricsGlowEnabled: Boolean = true,
+    // (v1.12.0) Minimizar con morph: el offset de arrastre al soltar
+    // (0 si se minimiza sin arrastrar, p. ej. al picar un artista).
+    // onClose sigue siendo "minimizar sin offset" para esos casos.
+    onMinimize: (Float) -> Unit = {},
+    // (v1.12.0) Rect de la portada grande en ventana, para el morph.
+    onCoverBounds: (Rect) -> Unit = {},
     // Nombres de artista clicables (v1.11.0, punto 6): mismo cableado
     // que en MiniPlayerBar (MainActivity pasa discoverState
     // .resolvedArtists + viewModel::resolveArtistNames +
@@ -371,13 +428,28 @@ fun FullPlayerScreen(
     }
     var isScrubbing by remember(current) { mutableStateOf(false) }
     // Letra y cola (v1.10, como BitChord/Apple Music): la letra es un
-    // panel a pantalla completa y la cola ("A continuación") vive dentro
-    // del reproductor, no en una hoja aparte. Los dos paneles sobreviven
-    // al cambio de rola (como BitChord) y Atrás cierra el panel antes
-    // que el reproductor.
-    var showLyrics by remember { mutableStateOf(false) }
-    var showUpNext by remember { mutableStateOf(false) }
+    // panel a pantalla completa; "A continuación" es una HOJA que sube
+    // (v1.12.0, video del usuario). La página vive en el ViewModel
+    // (PlayerPanel) y sobrevive al cambio de rola y a la rotación:
+    // al voltear en la letra se mantiene en la letra, y en horizontal
+    // no se regresa a la portada. Atrás cierra el panel antes que el
+    // reproductor.
+    val showLyrics = panel == PlayerPanel.LYRICS
+    val showUpNext = panel == PlayerPanel.UP_NEXT
     var showTrackMenu by remember { mutableStateOf(false) }
+    var showAudioInfo by remember { mutableStateOf(false) }
+    // Audio info local (v1.12.0, Mornye): solo si la rola es un
+    // archivo local (videoId vacío). Se carga en IO al cambiar la
+    // rola; en streaming queda null y no se muestra la pastilla.
+    val context = LocalContext.current
+    var localAudioInfo by remember(current) { mutableStateOf<LocalAudioInfo?>(null) }
+    LaunchedEffect(current) {
+        localAudioInfo = if (current.videoId.isEmpty() && current.uri.isNotBlank()) {
+            withContext(Dispatchers.IO) { loadLocalAudioInfo(context, current.uri) }
+        } else {
+            null
+        }
+    }
     // Posición del botón ⋯ en ventana (v1.10.2, punto 9): el menú de
     // vidrio se dibuja en la misma ventana, anclado a este punto.
     var menuAnchor by remember { mutableStateOf(Offset.Zero) }
@@ -394,8 +466,7 @@ fun FullPlayerScreen(
         }
     }
     BackHandler(enabled = showLyrics || showUpNext) {
-        showLyrics = false
-        showUpNext = false
+        onPanelChange(PlayerPanel.COVER)
     }
 
     // Adelantando (v1.10): mientras se busca la posición el icono se
@@ -403,11 +474,11 @@ fun FullPlayerScreen(
     // play y de vuelta como antes.
     val playingShown = state.isPlaying || state.isSeeking
 
-    // La portada se encoge al pausar (0.86) y al arrastrar el scrubber
-    // (0.94), como BitChord: muelle suave, sin rebote duro.
+    // La portada se encoge al pausar (0.73, Mornye §9.2) y al
+    // arrastrar el scrubber (0.94): muelle suave, sin rebote duro.
     val artScale by animateFloatAsState(
         targetValue = when {
-            !playingShown -> 0.86f
+            !playingShown -> 0.73f
             isScrubbing -> 0.94f
             else -> 1f
         },
@@ -467,7 +538,9 @@ fun FullPlayerScreen(
             override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
                 if (dismissOffsetY.value > 0f) {
                     if (dismissOffsetY.value > dismissThresholdPx || available.y > 1000f) {
-                        onClose()
+                        // (v1.12.0) Minimizar con morph: la portada
+                        // viaja desde donde quedó el arrastre.
+                        onMinimize(dismissOffsetY.value)
                     } else {
                         dismissOffsetY.animateTo(0f)
                     }
@@ -532,12 +605,9 @@ fun FullPlayerScreen(
                 if (panelDismissOffsetY.value > 0f) {
                     if (panelDismissOffsetY.value > dismissThresholdPx || available.y > 1000f) {
                         // (v1.11.0, punto 3): el gesto baja el
-                        // REPRODUCTOR (onClose), no el panel. La
-                        // salida la anima MainActivity (slide + fade
-                        // del reproductor); el offset del panel se
-                        // queda como está durante la salida y se
-                        // pierde con la composición al cerrarse.
-                        onClose()
+                        // REPRODUCTOR, no el panel. (v1.12.0) con
+                        // morph: la portada viaja desde el offset.
+                        onMinimize(panelDismissOffsetY.value)
                     } else {
                         panelDismissOffsetY.animateTo(0f)
                     }
@@ -555,6 +625,66 @@ fun FullPlayerScreen(
         if (!showLyrics && !showUpNext) {
             delay(300L)
             panelDismissOffsetY.snapTo(0f)
+        }
+    }
+
+    // Hoja "A continuación" (v1.12.0, MornyePageSheet): su propio
+    // offset de arrastre. Al soltar con umbral o velocidad, el gesto
+    // MINIMIZA el reproductor (onMinimize), no solo la hoja: es el
+    // mismo swipe-down que desde la portada y la letra. Tocar el
+    // scrim, el botón de cola o Atrás solo cierra la hoja.
+    val sheetDismissOffsetY = remember { Animatable(0f) }
+    val sheetNestedScrollConnection = remember {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (available.y > 0f && sheetDismissOffsetY.value > 0f) {
+                    scope.launch {
+                        sheetDismissOffsetY.snapTo(
+                            (sheetDismissOffsetY.value + available.y).coerceAtLeast(0f)
+                        )
+                    }
+                    return available
+                }
+                if (available.y < 0f && sheetDismissOffsetY.value > 0f) {
+                    val consumed = minOf(-available.y, sheetDismissOffsetY.value)
+                    scope.launch { sheetDismissOffsetY.snapTo(sheetDismissOffsetY.value - consumed) }
+                    return Offset(0f, -consumed)
+                }
+                return Offset.Zero
+            }
+
+            override fun onPostScroll(
+                consumed: Offset,
+                available: Offset,
+                source: NestedScrollSource
+            ): Offset {
+                if (available.y > 0f) {
+                    scope.launch {
+                        sheetDismissOffsetY.snapTo(
+                            (sheetDismissOffsetY.value + available.y).coerceAtLeast(0f)
+                        )
+                    }
+                    return available
+                }
+                return Offset.Zero
+            }
+
+            override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
+                if (sheetDismissOffsetY.value > 0f) {
+                    if (sheetDismissOffsetY.value > dismissThresholdPx || available.y > 1000f) {
+                        onMinimize(sheetDismissOffsetY.value)
+                    } else {
+                        sheetDismissOffsetY.animateTo(0f)
+                    }
+                }
+                return super.onPostFling(consumed, available)
+            }
+        }
+    }
+    LaunchedEffect(showUpNext) {
+        if (!showUpNext) {
+            delay(300L)
+            sheetDismissOffsetY.snapTo(0f)
         }
     }
 
@@ -599,7 +729,9 @@ fun FullPlayerScreen(
             .onGloballyPositioned { meshTopY = it.positionInWindow().y }
     ) {
         val isLandscape = maxWidth > maxHeight
-        val panelOpen = showLyrics || showUpNext
+        // (v1.12.0) Solo la LETRA intercambia la portada: "A
+        // continuación" es una hoja encima de la portada, no un panel.
+        val panelOpen = showLyrics
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -675,7 +807,7 @@ fun FullPlayerScreen(
                             dismissOffsetY = panelDismissOffsetY,
                             thresholdPx = dismissThresholdPx,
                             scope = scope,
-                            onDismiss = onClose
+                            onDismiss = { onMinimize(panelDismissOffsetY.value) }
                         )
                 ) {
                     DragHandle()
@@ -701,6 +833,7 @@ fun FullPlayerScreen(
                                     player = player,
                                     artScale = artScale,
                                     onArtBottomY = { artBottomY = it },
+                onCoverBounds = onCoverBounds,
                                     modifier = Modifier.size(artSize)
                                 )
                             }
@@ -711,23 +844,18 @@ fun FullPlayerScreen(
                             onArtistClick = onArtistClickInPlayer
                         )
                     }
-                    PanelListContent(
-                        showLyrics = showLyrics,
-                        state = state,
-                        playingShown = playingShown,
+                    // (v1.12.0) Solo letra: "A continuación" ya no es
+                    // página 2, es una hoja (ver el overlay al final).
+                    LyricsFullPanel(
                         lyricsState = lyricsState,
                         lyricsPositionMs = lyricsPositionMs,
-                        resolvedArtists = resolvedArtists,
-                        onArtistClick = onArtistClickInPlayer,
                         onSeek = {
                             controlsVisible = true
                             onSeek(it)
                         },
-                        onCloseLyrics = { showLyrics = false },
-                        onPlayTrack = {
-                            onPlayTrack(it)
-                            showUpNext = false
-                        },
+                        onClose = { onPanelChange(PlayerPanel.COVER) },
+                        onShareLyrics = onShareLyrics,
+                        glowEnabled = lyricsGlowEnabled,
                         modifier = Modifier.weight(0.58f).fillMaxSize()
                     )
                 }
@@ -758,14 +886,20 @@ fun FullPlayerScreen(
                     onVolumeChange = onVolumeChange,
                     showLyrics = showLyrics,
                     onToggleLyrics = {
-                        showLyrics = !showLyrics
-                        if (showLyrics) showUpNext = false
+                        onPanelChange(
+                            if (showLyrics) PlayerPanel.COVER else PlayerPanel.LYRICS
+                        )
                     },
                     showUpNext = showUpNext,
                     onToggleUpNext = {
-                        showUpNext = !showUpNext
-                        if (showUpNext) showLyrics = false
+                        onPanelChange(
+                            if (showUpNext) PlayerPanel.COVER else PlayerPanel.UP_NEXT
+                        )
                     },
+                    localAudioInfo = localAudioInfo,
+                    onFormatPillClick = { showAudioInfo = true },
+                    outputRoute = outputRoute,
+                    onAudioOutputClick = onAudioOutputClick,
                     onControlsInteracted = { controlsVisible = true }
                 )
                 }
@@ -812,7 +946,7 @@ fun FullPlayerScreen(
                             dismissOffsetY = panelDismissOffsetY,
                             thresholdPx = dismissThresholdPx,
                             scope = scope,
-                            onDismiss = onClose
+                            onDismiss = { onMinimize(panelDismissOffsetY.value) }
                         )
                 ) {
                     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -824,10 +958,8 @@ fun FullPlayerScreen(
                                 state = state,
                                 resolvedArtists = resolvedArtists,
                                 onArtistClick = onArtistClickInPlayer,
-                                onClosePanel = {
-                                    showLyrics = false
-                                    showUpNext = false
-                                }
+                                onClosePanel = { onPanelChange(PlayerPanel.COVER) },
+                                onCoverBounds = onCoverBounds
                             )
                         }
                     }
@@ -839,23 +971,18 @@ fun FullPlayerScreen(
                     initialScale = 0.97f,
                     offsetY = 20.dp
                 ) {
-                PanelListContent(
-                    showLyrics = showLyrics,
-                    state = state,
-                    playingShown = playingShown,
+                // (v1.12.0) Solo letra: "A continuación" ya no es
+                // página 2, es una hoja (ver el overlay al final).
+                LyricsFullPanel(
                     lyricsState = lyricsState,
                     lyricsPositionMs = lyricsPositionMs,
-                    resolvedArtists = resolvedArtists,
-                    onArtistClick = onArtistClickInPlayer,
                     onSeek = {
                         controlsVisible = true
                         onSeek(it)
                     },
-                    onCloseLyrics = { showLyrics = false },
-                    onPlayTrack = {
-                        onPlayTrack(it)
-                        showUpNext = false
-                    },
+                    onClose = { onPanelChange(PlayerPanel.COVER) },
+                    onShareLyrics = onShareLyrics,
+                    glowEnabled = lyricsGlowEnabled,
                     modifier = Modifier.fillMaxSize()
                 )
                 }
@@ -892,14 +1019,20 @@ fun FullPlayerScreen(
                     onVolumeChange = onVolumeChange,
                     showLyrics = showLyrics,
                     onToggleLyrics = {
-                        showLyrics = !showLyrics
-                        if (showLyrics) showUpNext = false
+                        onPanelChange(
+                            if (showLyrics) PlayerPanel.COVER else PlayerPanel.LYRICS
+                        )
                     },
                     showUpNext = showUpNext,
                     onToggleUpNext = {
-                        showUpNext = !showUpNext
-                        if (showUpNext) showLyrics = false
+                        onPanelChange(
+                            if (showUpNext) PlayerPanel.COVER else PlayerPanel.UP_NEXT
+                        )
                     },
+                    localAudioInfo = localAudioInfo,
+                    onFormatPillClick = { showAudioInfo = true },
+                    outputRoute = outputRoute,
+                    onAudioOutputClick = onAudioOutputClick,
                     onControlsInteracted = { controlsVisible = true }
                 )
                 }
@@ -952,7 +1085,7 @@ fun FullPlayerScreen(
                             dismissOffsetY = dismissOffsetY,
                             thresholdPx = dismissThresholdPx,
                             scope = scope,
-                            onDismiss = onClose
+                            onDismiss = { onMinimize(dismissOffsetY.value) }
                         )
                 ) {
                     DragHandle()
@@ -978,6 +1111,7 @@ fun FullPlayerScreen(
                                     player = player,
                                     artScale = artScale,
                                     onArtBottomY = { artBottomY = it },
+                onCoverBounds = onCoverBounds,
                                     modifier = Modifier.size(artSize)
                                 )
                             }
@@ -1013,14 +1147,20 @@ fun FullPlayerScreen(
                             onVolumeChange = onVolumeChange,
                             showLyrics = showLyrics,
                             onToggleLyrics = {
-                                showLyrics = !showLyrics
-                                if (showLyrics) showUpNext = false
+                                onPanelChange(
+                                    if (showLyrics) PlayerPanel.COVER else PlayerPanel.LYRICS
+                                )
                             },
                             showUpNext = showUpNext,
                             onToggleUpNext = {
-                                showUpNext = !showUpNext
-                                if (showUpNext) showLyrics = false
-                            }
+                                onPanelChange(
+                                    if (showUpNext) PlayerPanel.COVER else PlayerPanel.UP_NEXT
+                                )
+                            },
+                            localAudioInfo = localAudioInfo,
+                            onFormatPillClick = { showAudioInfo = true },
+                            outputRoute = outputRoute,
+                            onAudioOutputClick = onAudioOutputClick
                         )
                     }
                 }
@@ -1048,6 +1188,7 @@ fun FullPlayerScreen(
                 player = player,
                 artScale = artScale,
                 onArtBottomY = { artBottomY = it },
+                onCoverBounds = onCoverBounds,
                 modifier = Modifier.fillMaxWidth()
             )
 
@@ -1079,14 +1220,20 @@ fun FullPlayerScreen(
                 onVolumeChange = onVolumeChange,
                 showLyrics = showLyrics,
                 onToggleLyrics = {
-                    showLyrics = !showLyrics
-                    if (showLyrics) showUpNext = false
+                    onPanelChange(
+                        if (showLyrics) PlayerPanel.COVER else PlayerPanel.LYRICS
+                    )
                 },
                 showUpNext = showUpNext,
                 onToggleUpNext = {
-                    showUpNext = !showUpNext
-                    if (showUpNext) showLyrics = false
-                }
+                    onPanelChange(
+                        if (showUpNext) PlayerPanel.COVER else PlayerPanel.UP_NEXT
+                    )
+                },
+                localAudioInfo = localAudioInfo,
+                onFormatPillClick = { showAudioInfo = true },
+                outputRoute = outputRoute,
+                onAudioOutputClick = onAudioOutputClick
             )
         }
         }
@@ -1098,13 +1245,69 @@ fun FullPlayerScreen(
         // Menú ⋯ con frost de menú (v1.10.3, punto 6, como el
         // IosMenuPopover de BitChord): panel de 256dp anclado a la
         // esquina del botón, esquinas de 30dp, filas de 44dp, icono
-        // de 21dp, apertura con muelle (dampingRatio 1.0, stiffness
-        // 600) desde el ancla + fade, cierre tween 170ms
-        // FastOutSlowIn. El scrim se cierra al tocar fuera; si se
-        // abre un panel (letra/cola) el menú se esconde solo. Sin
-        // DropdownMenu. Las dos AnimatedVisibility (no un `if`) son
-        // para que la salida animada corra al cerrar.
-        val trackMenuVisible = showTrackMenu && !showLyrics && !showUpNext
+        // de 21dp. (v1.12.0, Mornye §9.6): orden de Mornye con SOLO
+        // acciones reales — Favorito, Compartir, Ir al artista (si
+        // está resuelto), Audio info (solo local), Share lyrics (si
+        // hay letra), Descargar (si se puede), Velocidad, Abrir en
+        // reproductor externo. Fuera: Añadir a lista, Ir al álbum,
+        // Ecualizador, Temporizador, Volumen, Enviar al escritorio
+        // (no existen en la app). Apertura glassMorphSpring
+        // (480 ms, 0.22), cierre 240 ms; scrim negro 0.12 (Mornye).
+        // Altura dinámica por filas visibles. Las filas entran
+        // escalonadas (35 ms/fila, máx. 6, Mornye §9.6).
+        val menuRows = buildList {
+            add(
+                Triple(
+                    if (state.isLiked) Icons.Rounded.Star else Icons.Rounded.StarBorder,
+                    if (state.isLiked) "Quitar de favoritos" else "Favorito"
+                ) {
+                    showTrackMenu = false
+                    onToggleLike()
+                }
+            )
+            add(Triple(Icons.Rounded.Share, "Compartir") {
+                showTrackMenu = false
+                onShareTrack()
+            })
+            resolvedArtists[current.channel]?.let { browseId ->
+                add(Triple(Icons.Rounded.Person, "Ir al artista") {
+                    showTrackMenu = false
+                    onArtistClickInPlayer(browseId, current.channel)
+                })
+            }
+            if (localAudioInfo != null) {
+                add(Triple(Icons.Rounded.Info, "Audio info") {
+                    showTrackMenu = false
+                    showAudioInfo = true
+                })
+            }
+            if (lyricsState is LyricsUiState.Ready) {
+                add(Triple(Icons.Rounded.FormatQuote, "Share lyrics") {
+                    showTrackMenu = false
+                    onShareLyrics()
+                })
+            }
+            if (canDownload) {
+                add(Triple(Icons.Rounded.Download, "Descargar") {
+                    showTrackMenu = false
+                    onDownloadCurrent()
+                })
+            }
+            add(
+                Triple(
+                    Icons.Rounded.Speed,
+                    "Velocidad: ${speedLabel(state.playbackSpeed)}"
+                ) {
+                    showTrackMenu = false
+                    onSpeedChange(nextSpeed(state.playbackSpeed))
+                }
+            )
+            add(Triple(Icons.Rounded.OpenInNew, "Abrir en reproductor externo") {
+                showTrackMenu = false
+                onOpenExternal()
+            })
+        }
+        val trackMenuVisible = showTrackMenu && panel == PlayerPanel.COVER
         AnimatedVisibility(
             visible = trackMenuVisible,
             enter = fadeIn(animationSpec = tween(170)),
@@ -1113,7 +1316,7 @@ fun FullPlayerScreen(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.30f))
+                    .background(Color.Black.copy(alpha = 0.12f))
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
@@ -1122,8 +1325,8 @@ fun FullPlayerScreen(
             )
         }
         val menuWidth = 256.dp
-        // 2 filas de 44dp (o 1) + 8dp de padding vertical del panel.
-        val menuHeight = if (canDownload) 104.dp else 60.dp
+        // Filas visibles × 44dp + 16dp de padding vertical del panel.
+        val menuHeight = (menuRows.size * 44 + 16).dp
         val menuOffset = with(density) {
             IntOffset(
                 x = (menuAnchor.x + 34.dp.toPx() - menuWidth.toPx())
@@ -1137,20 +1340,15 @@ fun FullPlayerScreen(
         AnimatedVisibility(
             visible = trackMenuVisible,
             enter = scaleIn(
-                // (v1.10.3, agregado): antes muelle sin rebote
-                // (dampingRatio 1.0); ahora rebote suave visible
-                // (0.72) con stiffness 500, desde 0.3. La salida
-                // sigue igual (tween 170ms). Las filas entran además
-                // escalonadas (StaggeredEntrance, 0 / 50 ms).
-                animationSpec = spring(dampingRatio = 0.72f, stiffness = 500f),
+                animationSpec = MornyeMotion.glassMorphSpring,
                 initialScale = 0.3f,
                 transformOrigin = TransformOrigin(1f, 1f)
             ) + fadeIn(animationSpec = tween(170)),
             exit = scaleOut(
-                animationSpec = tween(170, easing = FastOutSlowInEasing),
+                animationSpec = tween(MornyeMotion.MENU_CLOSE_MS, easing = FastOutSlowInEasing),
                 targetScale = 0.3f,
                 transformOrigin = TransformOrigin(1f, 1f)
-            ) + fadeOut(animationSpec = tween(170)),
+            ) + fadeOut(animationSpec = tween(MornyeMotion.MENU_CLOSE_MS)),
             modifier = Modifier.offset { menuOffset }
         ) {
             Column(
@@ -1159,38 +1357,116 @@ fun FullPlayerScreen(
                     .menuFrost(shape = RoundedCornerShape(30.dp))
                     .padding(vertical = 8.dp)
             ) {
-                if (canDownload) {
+                menuRows.forEachIndexed { index, (icon, label, action) ->
                     StaggeredEntrance(
-                        delayMs = 0,
+                        delayMs = (index * 35).coerceAtMost(6 * 35),
                         modifier = Modifier.fillMaxWidth(),
                         initialScale = 0.96f,
                         offsetY = 8.dp
                     ) {
                         GlassMenuRow(
-                            icon = Icons.Rounded.Download,
-                            label = "Descargar",
-                            onClick = {
-                                showTrackMenu = false
-                                onDownloadCurrent()
-                            }
+                            icon = icon,
+                            label = label,
+                            onClick = action
                         )
                     }
                 }
-                StaggeredEntrance(
-                    delayMs = 50,
-                    modifier = Modifier.fillMaxWidth(),
-                    initialScale = 0.96f,
-                    offsetY = 8.dp
+            }
+        }
+
+        // Hoja "A continuación" (v1.12.0, MornyePageSheet): sube desde
+        // abajo sobre la portada. El arrastre hacia abajo en la hoja
+        // MINIMIZA el reproductor (sheetNestedScrollConnection +
+        // dismissDrag del tirador); el scrim, el botón de cola y
+        // Atrás solo cierran la hoja.
+        AnimatedVisibility(
+            visible = showUpNext,
+            enter = fadeIn(animationSpec = tween(150)),
+            exit = fadeOut(animationSpec = tween(150))
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.30f))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = { onPanelChange(PlayerPanel.COVER) }
+                    )
+            )
+        }
+        AnimatedVisibility(
+            visible = showUpNext,
+            enter = slideInVertically(
+                animationSpec = MornyeMotion.slowSpringOffset
+            ) { it } + fadeIn(animationSpec = tween(200)),
+            exit = slideOutVertically(
+                animationSpec = tween(MornyeMotion.SHEET_EXIT_MS, easing = FastOutSlowInEasing)
+            ) { it } + fadeOut(animationSpec = tween(MornyeMotion.SHEET_EXIT_MS)),
+            modifier = Modifier.align(Alignment.BottomCenter)
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .fillMaxHeight(0.72f)
+                    .menuFrost(shape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp))
+                    .nestedScroll(sheetNestedScrollConnection)
+                    .graphicsLayer {
+                        translationY = sheetDismissOffsetY.value
+                        alpha = (1f - (sheetDismissOffsetY.value / 1200f)).coerceIn(0f, 1f)
+                    }
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 16.dp, vertical = 12.dp)
                 ) {
-                    GlassMenuRow(
-                        icon = Icons.Rounded.Speed,
-                        label = "Velocidad: ${speedLabel(state.playbackSpeed)}",
-                        onClick = {
-                            showTrackMenu = false
-                            onSpeedChange(nextSpeed(state.playbackSpeed))
-                        }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .dismissDrag(
+                                dismissOffsetY = sheetDismissOffsetY,
+                                thresholdPx = dismissThresholdPx,
+                                scope = scope,
+                                onDismiss = { onMinimize(sheetDismissOffsetY.value) }
+                            )
+                    ) {
+                        DragHandle()
+                    }
+                    UpNextPanel(
+                        state = state,
+                        playingShown = playingShown,
+                        onPlayTrack = {
+                            onPlayTrack(it)
+                            onPanelChange(PlayerPanel.COVER)
+                        },
+                        resolvedArtists = resolvedArtists,
+                        onArtistClick = onArtistClickInPlayer,
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
                     )
                 }
+            }
+        }
+
+        // Hoja "Audio info" (v1.12.0, Mornye): solo audio local.
+        AnimatedVisibility(
+            visible = showAudioInfo && localAudioInfo != null,
+            enter = fadeIn(animationSpec = tween(220)) +
+                slideInVertically(
+                    animationSpec = MornyeMotion.slowSpringOffset
+                ) { it },
+            exit = fadeOut(animationSpec = tween(180)) +
+                slideOutVertically(
+                    animationSpec = tween(180, easing = FastOutSlowInEasing)
+                ) { it }
+        ) {
+            localAudioInfo?.let { info ->
+                AudioInfoSheet(
+                    info = info,
+                    onDismiss = { showAudioInfo = false }
+                )
             }
         }
     }
@@ -1248,6 +1524,9 @@ private fun ArtworkArea(
     player: ExoPlayer,
     artScale: Float,
     onArtBottomY: (Float) -> Unit,
+    // (v1.12.0) Rect de la portada en ventana, para el morph de
+    // minimizar (la portada viaja hasta la pastilla).
+    onCoverBounds: (Rect) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     if (current.isVideo) {
@@ -1270,6 +1549,7 @@ private fun ArtworkArea(
                 .background(Color.Black)
                 .onGloballyPositioned {
                     onArtBottomY(it.positionInWindow().y + it.size.height)
+                    onCoverBounds(it.boundsInWindow())
                 }
         )
     } else {
@@ -1284,6 +1564,7 @@ private fun ArtworkArea(
                 .background(Color.Black.copy(alpha = 0.2f))
                 .onGloballyPositioned {
                     onArtBottomY(it.positionInWindow().y + it.size.height)
+                    onCoverBounds(it.boundsInWindow())
                 },
             contentAlignment = Alignment.Center
         ) {
@@ -1301,12 +1582,10 @@ private fun ArtworkArea(
 
 // Título + artista (v1.11.0, punto 6): el título con marquee a 20sp;
 // el artista con ArtistNamesText (cada nombre su propio enlace, el
-// no resuelto texto plano en blanco 55%). Se usa en la fila de
-// créditos de la portada y en la columna izquierda apaisada del
-// panel. Sin marquee en el artista: ArtistNamesText envuelve los
-// nombres en FlowRow, así que con varios artistas la fila crece en
-// vez de recortarlos (la fila de créditos ya no tiene altura fija
-// de 60dp por eso mismo).
+// no resuelto texto plano en blanco 55%). (v1.12.0) El layout NO
+// crece por los artistas: colapsado es UNA línea con "..."; si hay
+// más de un artista, "Ver más" expande la lista completa (y "Ver
+// menos" la vuelve a colapsar).
 @Composable
 private fun TitleArtistBlock(
     current: PlayerTrack,
@@ -1314,6 +1593,8 @@ private fun TitleArtistBlock(
     onArtistClick: (browseId: String, name: String) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val names = remember(current.channel) { splitArtistNames(current.channel) }
+    var artistsExpanded by remember(current.channel) { mutableStateOf(false) }
     Column(
         verticalArrangement = Arrangement.spacedBy(4.dp),
         modifier = modifier
@@ -1330,12 +1611,31 @@ private fun TitleArtistBlock(
             channel = current.channel,
             resolvedArtists = resolvedArtists,
             onArtistClick = onArtistClick,
+            singleLine = !artistsExpanded,
             style = MaterialTheme.typography.titleLarge.copy(
                 fontWeight = FontWeight.W500,
                 fontSize = 20.sp
             ),
             color = Color.White.copy(alpha = 0.55f)
         )
+        if (names.size > 1) {
+            val moreSource = remember { MutableInteractionSource() }
+            Text(
+                text = if (artistsExpanded) "Ver menos" else "Ver más",
+                style = MaterialTheme.typography.titleLarge.copy(
+                    fontWeight = FontWeight.W500,
+                    fontSize = 14.sp
+                ),
+                color = Color.White.copy(alpha = 0.55f),
+                modifier = Modifier
+                    .mornyePress(moreSource)
+                    .clickable(
+                        interactionSource = moreSource,
+                        indication = null,
+                        onClick = { artistsExpanded = !artistsExpanded }
+                    )
+            )
+        }
     }
 }
 
@@ -1395,7 +1695,8 @@ private fun CreditsRow(
         ) {
             GlassDiscButton(
                 active = false,
-                onClick = onShowTrackMenu
+                onClick = onShowTrackMenu,
+                pressScale = 0.78f
             ) {
                 Icon(
                     imageVector = Icons.Rounded.MoreHoriz,
@@ -1413,54 +1714,6 @@ private fun CreditsRow(
 // por la rama vertical y la apaisada (en apaisado va en la columna
 // derecha, con la portada a la izquierda).
 @Composable
-private fun PanelListContent(
-    showLyrics: Boolean,
-    state: PlayerState,
-    playingShown: Boolean,
-    lyricsState: LyricsUiState,
-    lyricsPositionMs: StateFlow<Long>,
-    resolvedArtists: Map<String, String>,
-    onArtistClick: (browseId: String, name: String) -> Unit,
-    onSeek: (Long) -> Unit,
-    onCloseLyrics: () -> Unit,
-    onPlayTrack: (Int) -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Box(modifier = modifier.fillMaxSize()) {
-        AnimatedContent(
-            targetState = showLyrics,
-            transitionSpec = {
-                (slideInVertically(
-                    animationSpec = spring(dampingRatio = 0.75f, stiffness = 400f)
-                ) { it / 4 } + fadeIn(animationSpec = tween(300))) togetherWith
-                    (slideOutVertically(
-                        animationSpec = tween(420, easing = FastOutSlowInEasing)
-                    ) { -it / 4 } + fadeOut(animationSpec = tween(420)))
-            },
-            label = "panelLyricsUpNext"
-        ) { lyricsOpen ->
-            if (lyricsOpen) {
-                LyricsFullPanel(
-                    lyricsState = lyricsState,
-                    lyricsPositionMs = lyricsPositionMs,
-                    onSeek = onSeek,
-                    onClose = onCloseLyrics,
-                    modifier = Modifier.fillMaxSize()
-                )
-            } else {
-                UpNextPanel(
-                    state = state,
-                    playingShown = playingShown,
-                    resolvedArtists = resolvedArtists,
-                    onArtistClick = onArtistClick,
-                    onPlayTrack = onPlayTrack,
-                    modifier = Modifier.fillMaxSize()
-                )
-            }
-        }
-    }
-}
-
 // Fila del menú ⋯ (v1.10.3, punto 6, como el IosMenuRow de
 // BitChord): mín 44dp de alto, padding exterior 8dp, interior
 // start 12 / end 14 / top-bottom 11dp, icono de 21dp en columna de
@@ -1487,6 +1740,7 @@ private fun GlassMenuRow(
             .padding(horizontal = 8.dp)
             .clip(RoundedCornerShape(14.dp))
             .background(if (pressed) pressedColor else Color.Transparent)
+            .mornyePress(interactionSource)
             .clickable(
                 interactionSource = interactionSource,
                 indication = null,
@@ -1586,8 +1840,12 @@ private fun DragHandle(modifier: Modifier = Modifier) {
 private fun GlassDiscButton(
     active: Boolean,
     onClick: () -> Unit,
+    // (v1.12.0, Mornye §9.6): el botón ⋯ se hunde a 0.78 y rebota;
+    // la estrella usa el press normal (0.96).
+    pressScale: Float = 0.96f,
     content: @Composable () -> Unit
 ) {
+    val pressSource = remember { MutableInteractionSource() }
     Box(
         modifier = Modifier
             .size(34.dp)
@@ -1603,8 +1861,9 @@ private fun GlassDiscButton(
                 ),
                 CircleShape
             )
+            .mornyePress(pressSource, pressedScale = pressScale)
             .clickable(
-                interactionSource = remember { MutableInteractionSource() },
+                interactionSource = pressSource,
                 indication = null,
                 onClick = onClick
             ),
@@ -1615,14 +1874,17 @@ private fun GlassDiscButton(
 }
 
 // Encabezado colapsado (v1.10.1, como BitChord): al abrir la letra o
-// la cola, la portada colapsa a una miniatura de 54dp arriba a la
-// izquierda y los créditos se escalan a 0.8. Picarle vuelve a la portada.
+// la cola, la portada colapsa a una miniatura de 72dp arriba a la
+// izquierda (Mornye §9.2, antes 54dp) y los créditos se escalan a
+// 0.8. Picarle vuelve a la portada.
 @Composable
 private fun CollapsedPlayerHeader(
     state: PlayerState,
     resolvedArtists: Map<String, String> = emptyMap(),
     onArtistClick: (browseId: String, name: String) -> Unit = { _, _ -> },
     onClosePanel: () -> Unit,
+    // (v1.12.0) Rect de la portada colapsada, para el morph.
+    onCoverBounds: (Rect) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val current = state.current ?: return
@@ -1642,9 +1904,10 @@ private fun CollapsedPlayerHeader(
             contentDescription = current.title,
             contentScale = ContentScale.Crop,
             modifier = Modifier
-                .size(54.dp)
+                .size(72.dp)
                 .clip(RoundedCornerShape(8.dp))
                 .background(Color.Black.copy(alpha = 0.2f))
+                .onGloballyPositioned { onCoverBounds(it.boundsInWindow()) }
         )
         Column(
             verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -1665,10 +1928,13 @@ private fun CollapsedPlayerHeader(
                 modifier = Modifier.basicMarquee()
             )
             // (v1.11.0, punto 6): cada artista su propio enlace.
+            // (v1.12.0) UNA línea con "...": el header compacto no
+            // crece por muchos artistas.
             ArtistNamesText(
                 channel = current.channel,
                 resolvedArtists = resolvedArtists,
                 onArtistClick = onArtistClick,
+                singleLine = true,
                 style = MaterialTheme.typography.titleLarge.copy(
                     fontWeight = FontWeight.W500,
                     fontSize = 20.sp
@@ -1679,9 +1945,10 @@ private fun CollapsedPlayerHeader(
     }
 }
 
-// "A continuación" dentro del reproductor (v1.10.1, como BitChord):
-// lista sobre el mismo fondo mesh, con portada de 44dp por fila —
-// ya no es una hoja modal oscura aparte.
+// "A continuación" (v1.10.1, como BitChord; v1.12.0: HOJA que sube,
+// MornyePageSheet): lista con portada de 44dp por fila. Los colores
+// son los del vidrio (glassContentColor), no blanco fijo: la hoja es
+// menuFrost y en tema claro es casi blanca.
 @Composable
 private fun UpNextPanel(
     state: PlayerState,
@@ -1703,7 +1970,7 @@ private fun UpNextPanel(
             Text(
                 text = stringResource(R.string.label_up_next),
                 style = MaterialTheme.typography.titleMedium,
-                color = Color.White.copy(alpha = 0.75f)
+                color = glassContentColor().copy(alpha = 0.75f)
             )
         }
         StaggeredEntrance(
@@ -1721,16 +1988,18 @@ private fun UpNextPanel(
         ) {
             itemsIndexed(state.queue, key = { index, track -> "$index-${track.title}" }) { index, track ->
                 val isCurrent = index == state.currentIndex
+                val rowSource = remember { MutableInteractionSource() }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(10.dp))
                         .background(
-                            if (isCurrent) Color.White.copy(alpha = 0.12f)
+                            if (isCurrent) glassContentColor().copy(alpha = 0.12f)
                             else Color.Transparent
                         )
+                        .mornyePress(rowSource)
                         .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
+                            interactionSource = rowSource,
                             indication = null,
                             onClick = { onPlayTrack(index) }
                         )
@@ -1752,7 +2021,7 @@ private fun UpNextPanel(
                             text = track.title,
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal,
-                            color = Color.White.copy(alpha = 0.92f),
+                            color = glassContentColor().copy(alpha = 0.92f),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -1764,14 +2033,14 @@ private fun UpNextPanel(
                             resolvedArtists = resolvedArtists,
                             onArtistClick = onArtistClick,
                             style = MaterialTheme.typography.bodyMedium,
-                            color = Color.White.copy(alpha = 0.55f)
+                            color = glassContentColor().copy(alpha = 0.55f)
                         )
                     }
                     if (isCurrent) {
                         Icon(
                             imageVector = if (playingShown) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                             contentDescription = null,
-                            tint = Color.White,
+                            tint = glassContentColor(),
                             modifier = Modifier.size(18.dp)
                         )
                     }
@@ -1968,6 +2237,11 @@ private fun PlayerBottomCluster(
     onToggleLyrics: () -> Unit,
     showUpNext: Boolean,
     onToggleUpNext: () -> Unit,
+    // (v1.12.0) Pastilla de formato (solo audio local) + salida.
+    localAudioInfo: LocalAudioInfo? = null,
+    onFormatPillClick: () -> Unit = {},
+    outputRoute: AudioRouteInfo = AudioRouteInfo.default(),
+    onAudioOutputClick: () -> Unit = {},
     // v1.10.2 (punto 6): cada toque en los controles reinicia el
     // temporizador de 7 s de los paneles; en el reproductor normal
     // no hace nada (valor por defecto).
@@ -2018,6 +2292,36 @@ private fun PlayerBottomCluster(
                 onControlsInteracted = onControlsInteracted
             )
         }
+        // Pastilla de formato (v1.12.0, Mornye): SOLO audio local
+        // (descargado, en Biblioteca). Al picarle abre "Audio info".
+        // En streaming no se muestra.
+        if (localAudioInfo != null) {
+            Box(
+                modifier = Modifier.fillMaxWidth(),
+                contentAlignment = Alignment.Center
+            ) {
+                val pillSource = remember { MutableInteractionSource() }
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(Color.White.copy(alpha = 0.12f))
+                        .mornyePress(pillSource)
+                        .clickable(
+                            interactionSource = pillSource,
+                            indication = null,
+                            onClick = { onControlsInteracted(); onFormatPillClick() }
+                        )
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = localAudioInfo.qualityLabel,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = Color.White.copy(alpha = 0.75f)
+                    )
+                }
+            }
+        }
         // Transporte como BitChord: SpaceAround, play sin círculo de
         // color (glifo blanco de 74dp en hueco de 92dp) y saltos de
         // 53dp aplastados 0.85 en vertical. El glifo es un morph
@@ -2028,12 +2332,14 @@ private fun PlayerBottomCluster(
             verticalAlignment = Alignment.CenterVertically
         ) {
             val prevEnabled = state.currentIndex > 0
+            val prevSource = remember { MutableInteractionSource() }
             Box(
                 modifier = Modifier
                     .size(53.dp)
+                    .mornyePress(prevSource, enabled = prevEnabled)
                     .clickable(
                         enabled = prevEnabled,
-                        interactionSource = remember { MutableInteractionSource() },
+                        interactionSource = prevSource,
                         indication = null,
                         onClick = { onControlsInteracted(); onPrevious() }
                     ),
@@ -2064,11 +2370,13 @@ private fun PlayerBottomCluster(
                 }
             } else {
                 val haptics = LocalHapticFeedback.current
+                val playSource = remember { MutableInteractionSource() }
                 Box(
                     modifier = Modifier
                         .size(92.dp)
+                        .mornyePress(playSource)
                         .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
+                            interactionSource = playSource,
                             indication = null,
                             onClick = {
                                 onControlsInteracted()
@@ -2088,12 +2396,14 @@ private fun PlayerBottomCluster(
                 }
             }
             val nextEnabled = state.currentIndex >= 0 && state.currentIndex < state.queue.size - 1
+            val nextSource = remember { MutableInteractionSource() }
             Box(
                 modifier = Modifier
                     .size(53.dp)
+                    .mornyePress(nextSource, enabled = nextEnabled)
                     .clickable(
                         enabled = nextEnabled,
-                        interactionSource = remember { MutableInteractionSource() },
+                        interactionSource = nextSource,
                         indication = null,
                         onClick = { onControlsInteracted(); onNext() }
                     ),
@@ -2140,23 +2450,26 @@ private fun PlayerBottomCluster(
                 modifier = Modifier.size(20.dp)
             )
         }
-        // Fila inferior (v1.10.1, como BitChord): [letra] [cápsula]
-        // [cola], 44dp de alto. La cápsula lleva shuffle y repetir
-        // (segmentos de 64dp con divisor de 1dp). Los botones de ±10 s
-        // y la velocidad ya no van aquí: la velocidad está en el menú
-        // ⋯ de los créditos y BitChord no tiene ±10 s.
+        // Fila inferior (v1.10.1, como BitChord): [letra] [salida]
+        // [cápsula] [cola], 44dp de alto (la salida es 48dp, Mornye
+        // §10). La cápsula lleva shuffle y repetir (segmentos de
+        // 64dp con divisor de 1dp). Los botones de ±10 s y la
+        // velocidad ya no van aquí: la velocidad está en el menú ⋯
+        // de los créditos y BitChord no tiene ±10 s.
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(44.dp),
+                .height(48.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
+            val lyricsSource = remember { MutableInteractionSource() }
             Box(
                 modifier = Modifier
                     .size(44.dp)
+                    .mornyePress(lyricsSource)
                     .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
+                        interactionSource = lyricsSource,
                         indication = null,
                         onClick = { onControlsInteracted(); onToggleLyrics() }
                     ),
@@ -2168,6 +2481,32 @@ private fun PlayerBottomCluster(
                     tint = if (showLyrics) Color.White else Color.White.copy(alpha = 0.75f),
                     modifier = Modifier.size(26.dp)
                 )
+            }
+            // Salida de audio (v1.12.0, Mornye §10): glifo de ondas
+            // propio; icono de Cast cuando se está casteando. Abre la
+            // hoja "Salida de audio".
+            val outputSource = remember { MutableInteractionSource() }
+            Box(
+                modifier = Modifier
+                    .size(48.dp)
+                    .mornyePress(outputSource)
+                    .clickable(
+                        interactionSource = outputSource,
+                        indication = null,
+                        onClick = { onControlsInteracted(); onAudioOutputClick() }
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                if (outputRoute.isCasting) {
+                    Icon(
+                        imageVector = Icons.Rounded.Cast,
+                        contentDescription = "Salida de audio",
+                        tint = Color.White,
+                        modifier = Modifier.size(26.dp)
+                    )
+                } else {
+                    AudioOutputGlyph(tint = Color.White.copy(alpha = 0.75f))
+                }
             }
             Row(
                 modifier = Modifier
@@ -2213,11 +2552,13 @@ private fun PlayerBottomCluster(
                     }
                 }
             }
+            val queueSource = remember { MutableInteractionSource() }
             Box(
                 modifier = Modifier
                     .size(44.dp)
+                    .mornyePress(queueSource)
                     .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
+                        interactionSource = queueSource,
                         indication = null,
                         onClick = { onControlsInteracted(); onToggleUpNext() }
                     ),
@@ -2231,6 +2572,10 @@ private fun PlayerBottomCluster(
                 )
             }
         }
+        // "Playing on …" debajo de la fila de acciones (Mornye §10.1):
+        // en el teléfono muestra "Playing on Phone" por decisión del
+        // usuario (Mornye nunca lo muestra).
+        PlayingOnLabel(route = outputRoute)
     }
 }
 
@@ -2328,6 +2673,12 @@ private fun LyricsFullPanel(
     lyricsPositionMs: StateFlow<Long>,
     onSeek: (Long) -> Unit,
     onClose: () -> Unit,
+    // (v1.12.0, Mornye §9.5): compartir la letra (el menú de
+    // opciones de letra de Mornye trae traducción/timing/edición,
+    // que no se portan: no hay backend. Solo acciones reales).
+    onShareLyrics: () -> Unit = {},
+    // (v1.12.0, Mornye §9.5): glow solo en vidrio FULL.
+    glowEnabled: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     Box(modifier = modifier, contentAlignment = Alignment.TopCenter) {
@@ -2388,12 +2739,156 @@ private fun LyricsFullPanel(
                 // (v1.10.4): el caption "Lyrics by ..." YA NO flota
                 // sobre la lista — vive debajo de ella, encima del
                 // scrubber, en PlayerBottomCluster (como BitChord).
-                LyricsLines(
-                    lines = lyricsState.lines,
-                    smoothPositionMs = lyricsPositionMs,
-                    onSeek = onSeek,
-                    modifier = Modifier.fillMaxSize()
-                )
+                Box(modifier = Modifier.fillMaxSize()) {
+                    LyricsLines(
+                        lines = lyricsState.lines,
+                        smoothPositionMs = lyricsPositionMs,
+                        onSeek = onSeek,
+                        glowEnabled = glowEnabled,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                    // Botón flotante de opciones de letra (Mornye
+                    // §9.5): se auto-oculta a los 5 s; al ocultarse
+                    // queda un punto mínimo para volverlo a mostrar.
+                    // Acciones reales: Copiar letra y Compartir letra.
+                    LyricsOptionsButton(
+                        lines = lyricsState.lines,
+                        onShareLyrics = onShareLyrics,
+                        modifier = Modifier.align(Alignment.BottomEnd)
+                    )
+                }
+            }
+        }
+    }
+}
+
+// Botón flotante de opciones de letra (v1.12.0, Mornye §9.5):
+// círculo de vidrio con ⋯ abajo a la derecha; se auto-oculta a los
+// 5 s (LYRICS_OPTIONS_HIDE_MS) y queda un punto mínimo para
+// volverlo a mostrar. Al picarle abre el mini-menú con las únicas
+// acciones reales: Copiar letra y Compartir letra.
+@Composable
+private fun LyricsOptionsButton(
+    lines: List<LyricLine>,
+    onShareLyrics: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var fabVisible by remember { mutableStateOf(true) }
+    var showMenu by remember { mutableStateOf(false) }
+    val clipboard = LocalClipboardManager.current
+    var copied by remember { mutableStateOf(false) }
+    LaunchedEffect(fabVisible, showMenu) {
+        if (fabVisible && !showMenu) {
+            delay(MornyeMotion.LYRICS_OPTIONS_HIDE_MS)
+            fabVisible = false
+        }
+    }
+    LaunchedEffect(copied) {
+        if (copied) {
+            delay(2000)
+            copied = false
+        }
+    }
+    Box(
+        modifier = modifier.padding(end = 8.dp, bottom = 8.dp),
+        contentAlignment = Alignment.BottomEnd
+    ) {
+        Column(horizontalAlignment = Alignment.End) {
+            AnimatedVisibility(
+                visible = showMenu,
+                enter = scaleIn(
+                    animationSpec = MornyeMotion.glassMorphSpring,
+                    initialScale = 0.3f,
+                    transformOrigin = TransformOrigin(1f, 1f)
+                ) + fadeIn(animationSpec = tween(170)),
+                exit = scaleOut(
+                    animationSpec = tween(MornyeMotion.MENU_CLOSE_MS, easing = FastOutSlowInEasing),
+                    targetScale = 0.3f,
+                    transformOrigin = TransformOrigin(1f, 1f)
+                ) + fadeOut(animationSpec = tween(MornyeMotion.MENU_CLOSE_MS))
+            ) {
+                Column(
+                    modifier = Modifier
+                        .width(220.dp)
+                        .menuFrost(shape = RoundedCornerShape(30.dp))
+                        .padding(vertical = 8.dp)
+                ) {
+                    GlassMenuRow(
+                        icon = Icons.Rounded.ContentCopy,
+                        label = if (copied) "Copiado" else "Copiar letra",
+                        onClick = {
+                            clipboard.setText(
+                                AnnotatedString(lines.joinToString("\n") { it.text })
+                            )
+                            copied = true
+                            showMenu = false
+                        }
+                    )
+                    GlassMenuRow(
+                        icon = Icons.Rounded.Share,
+                        label = "Compartir letra",
+                        onClick = {
+                            showMenu = false
+                            onShareLyrics()
+                        }
+                    )
+                }
+            }
+            if (fabVisible) {
+                val fabSource = remember { MutableInteractionSource() }
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(CircleShape)
+                        .background(Color.White.copy(alpha = 0.18f))
+                        .border(
+                            1.dp,
+                            Brush.verticalGradient(
+                                listOf(
+                                    Color.White.copy(alpha = 0.42f),
+                                    Color.White.copy(alpha = 0.14f)
+                                )
+                            ),
+                            CircleShape
+                        )
+                        .mornyePress(fabSource)
+                        .clickable(
+                            interactionSource = fabSource,
+                            indication = null,
+                            onClick = { showMenu = !showMenu }
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.MoreHoriz,
+                        contentDescription = "Opciones de letra",
+                        tint = Color.White,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+            } else {
+                // Punto mínimo para volver a mostrar el botón.
+                val dotSource = remember { MutableInteractionSource() }
+                Box(
+                    modifier = Modifier
+                        .size(28.dp)
+                        .clip(CircleShape)
+                        .background(Color.White.copy(alpha = 0.10f))
+                        .mornyePress(dotSource)
+                        .clickable(
+                            interactionSource = dotSource,
+                            indication = null,
+                            onClick = { fabVisible = true }
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.MoreHoriz,
+                        contentDescription = "Mostrar opciones de letra",
+                        tint = Color.White.copy(alpha = 0.6f),
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
             }
         }
     }
@@ -2435,6 +2930,8 @@ private fun LyricsLines(
     // Posición a ritmo de frame (v1.10.3, punto 2).
     smoothPositionMs: StateFlow<Long>,
     onSeek: (Long) -> Unit,
+    // (v1.12.0, Mornye §9.5): glow solo en vidrio FULL.
+    glowEnabled: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     // Posición suave: se escribe en un estado que SOLO se lee en fase
@@ -2501,7 +2998,12 @@ private fun LyricsLines(
             listState.scrollToItem(target)
         } else {
             scope.launch {
-                listState.animateScrollToItem(target)
+                // (v1.12.0, Mornye §9.5): muelle suave stiffness 121,
+                // dampingRatio 0.85 (~550 ms), en vez del default.
+                listState.animateScrollToItem(
+                    target,
+                    animationSpec = spring(stiffness = 121f, dampingRatio = 0.85f)
+                )
             }
         }
     }
@@ -2576,18 +3078,24 @@ private fun LyricsLines(
                 label = "lyricAlpha"
             )
             val scale by animateFloatAsState(
-                targetValue = if (isActive) 1f else 0.98f,
+                targetValue = if (isActive) 1f else 0.96f,
                 animationSpec = tween(200, easing = LYRIC_CHANGE_EASING),
                 label = "lyricScale"
             )
+            // (v1.12.0, Mornye §9.5): blur por distancia 2.4 / 3.6 /
+            // 4.8 dp (antes 2 / 3 / 4 / 5). El falloff de alfa se
+            // MANTIENE en los valores de la v1.10.5 (activa 1f, d1
+            // 0.32, d2 0.25, d3 0.20, d4 0.17, resto 0.14): es el fix
+            // deliberado del bug de 3 líneas prendidas a la vez, y el
+            // 0.48 de Mornye lo rompería. Igual el barrido: clip duro
+            // por palabra, sin feather.
             val blurDp by animateDpAsState(
                 targetValue = when {
                     !hasTiming -> 0.dp
                     distance == 0 -> 0.dp
-                    distance == 1 -> 2.dp
-                    distance == 2 -> 3.dp
-                    distance == 3 -> 4.dp
-                    else -> 5.dp
+                    distance == 1 -> 2.4.dp
+                    distance == 2 -> 3.6.dp
+                    else -> 4.8.dp
                 },
                 animationSpec = tween(200, easing = LYRIC_CHANGE_EASING),
                 label = "lyricBlur"
@@ -2619,6 +3127,7 @@ private fun LyricsLines(
                     line = line,
                     position = smoothPosition,
                     isActive = isActive,
+                    glowEnabled = glowEnabled,
                     modifier = lineModifier
                 )
             } else {
@@ -2674,6 +3183,72 @@ private fun LyricsLines(
 // exige tocar el fetch de letras (fuera del alcance de este punto,
 // que es solo tipografía/layout del panel); cuando existan, van aquí
 // bajo la línea principal, con estos valores exactos.
+// Máscara del barrido por palabra (v1.10.5, extraída en v1.12.0 para
+// reusarla en la capa brillante y en la de glow): un Path de rects
+// por palabra con la geometría real del texto. Cada palabra se
+// revela según su propio intervalo [startMs, endMs).
+private fun sweptMaskPath(
+    layout: TextLayoutResult,
+    line: LyricLine,
+    wordRanges: List<IntRange?>,
+    positionMs: Long
+): Path {
+    val path = Path()
+    for ((wordIndex, word) in line.words.withIndex()) {
+        val range = wordRanges.getOrNull(wordIndex) ?: continue
+        if (range.isEmpty()) continue
+        val frac = when {
+            positionMs >= word.endMs -> 1f
+            positionMs <= word.startMs -> 0f
+            else -> (positionMs - word.startMs).toFloat() /
+                (word.endMs - word.startMs).coerceAtLeast(1L)
+        }
+        if (frac <= 0f) continue
+        // Rects por renglón dentro de la palabra: los caracteres se
+        // agrupan por su renglón (top de su caja) y el avance se
+        // reparte entre renglones en orden, así un salto de línea a
+        // mitad de palabra no prende el segundo renglón antes de
+        // tiempo.
+        val revealedChars = frac * word.text.length
+        var charsBefore = 0f
+        var groupStart = range.first
+        var firstBox = layout.getBoundingBox(range.first)
+        var groupTop = firstBox.top
+        var groupLeft = firstBox.left
+        var groupRight = firstBox.right
+        fun flushGroup(groupEndExclusive: Int) {
+            val count = (groupEndExclusive - groupStart).coerceAtLeast(1)
+            val inGroup = (revealedChars - charsBefore).coerceIn(0f, count.toFloat())
+            if (inGroup > 0f) {
+                val box = layout.getBoundingBox(groupStart)
+                path.addRect(
+                    Rect(
+                        left = groupLeft,
+                        top = box.top,
+                        right = groupLeft + (groupRight - groupLeft) * (inGroup / count),
+                        bottom = box.bottom
+                    )
+                )
+            }
+            charsBefore += count
+        }
+        for (charIndex in range.first + 1..range.last) {
+            val box = layout.getBoundingBox(charIndex)
+            if (box.top != groupTop) {
+                flushGroup(charIndex)
+                groupStart = charIndex
+                groupTop = box.top
+                groupLeft = box.left
+                groupRight = box.right
+            } else {
+                groupRight = box.right
+            }
+        }
+        flushGroup(range.last + 1)
+    }
+    return path
+}
+
 @Composable
 private fun SweptLyricLine(
     line: LyricLine,
@@ -2681,6 +3256,8 @@ private fun SweptLyricLine(
     // dibujo), así el barrido avanza a ritmo de frame sin recomponer.
     position: State<Long>,
     isActive: Boolean,
+    // (v1.12.0, Mornye §9.5): glow solo en vidrio FULL.
+    glowEnabled: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     // Layout real del texto (v1.10.5): se captura con onTextLayout en
@@ -2778,6 +3355,28 @@ private fun SweptLyricLine(
             modifier = Modifier.fillMaxWidth(),
             onTextLayout = { dimLayout = it }
         )
+        // Glow de Mornye (§9.5): palabras largas (>900 ms) con brillo
+        // (sigma fontSize×0.2 ≈ 6.8dp a 34sp, alfa 0.55), solo en
+        // vidrio FULL. Misma máscara del barrido, capa desenfocada
+        // detrás de la brillante.
+        val currentWordLong = isActive && currentWordIndex >= 0 &&
+            (line.words.getOrNull(currentWordIndex)?.let { it.endMs - it.startMs } ?: 0L) > 900L
+        if (currentWordLong && glowEnabled) {
+            Text(
+                text = sweptText,
+                style = textStyle,
+                color = Color.White.copy(alpha = 0.55f),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .blur(6.8.dp)
+                    .drawWithContent {
+                        val layout = dimLayout ?: return@drawWithContent
+                        clipPath(sweptMaskPath(layout, line, wordRanges, position.value)) {
+                            this@drawWithContent.drawContent()
+                        }
+                    }
+            )
+        }
         Text(
             text = sweptText,
             style = textStyle,
@@ -2808,64 +3407,7 @@ private fun SweptLyricLine(
                     // fila y sin feather: el borde del barrido cae
                     // entre caracteres, no a mitad de palabra.
                     val positionMs = position.value
-                    val path = Path()
-                    for ((wordIndex, word) in line.words.withIndex()) {
-                        val range = wordRanges.getOrNull(wordIndex) ?: continue
-                        if (range.isEmpty()) continue
-                        val frac = when {
-                            positionMs >= word.endMs -> 1f
-                            positionMs <= word.startMs -> 0f
-                            else -> (positionMs - word.startMs).toFloat() /
-                                (word.endMs - word.startMs).coerceAtLeast(1L)
-                        }
-                        if (frac <= 0f) continue
-                        // Rects por renglón dentro de la palabra: los
-                        // caracteres se agrupan por su renglón (top de
-                        // su caja) y el avance se reparte entre
-                        // renglones en orden, así un salto de línea a
-                        // mitad de palabra no prende el segundo
-                        // renglón antes de tiempo.
-                        val revealedChars = frac * word.text.length
-                        var charsBefore = 0f
-                        var groupStart = range.first
-                        var firstBox = layout.getBoundingBox(range.first)
-                        var groupTop = firstBox.top
-                        var groupLeft = firstBox.left
-                        var groupRight = firstBox.right
-                        fun flushGroup(groupEndExclusive: Int) {
-                            val count = (groupEndExclusive - groupStart)
-                                .coerceAtLeast(1)
-                            val inGroup = (revealedChars - charsBefore)
-                                .coerceIn(0f, count.toFloat())
-                            if (inGroup > 0f) {
-                                val box = layout.getBoundingBox(groupStart)
-                                path.addRect(
-                                    Rect(
-                                        left = groupLeft,
-                                        top = box.top,
-                                        right = groupLeft +
-                                            (groupRight - groupLeft) *
-                                            (inGroup / count),
-                                        bottom = box.bottom
-                                    )
-                                )
-                            }
-                            charsBefore += count
-                        }
-                        for (charIndex in range.first + 1..range.last) {
-                            val box = layout.getBoundingBox(charIndex)
-                            if (box.top != groupTop) {
-                                flushGroup(charIndex)
-                                groupStart = charIndex
-                                groupTop = box.top
-                                groupLeft = box.left
-                                groupRight = box.right
-                            } else {
-                                groupRight = box.right
-                            }
-                        }
-                        flushGroup(range.last + 1)
-                    }
+                    val path = sweptMaskPath(layout, line, wordRanges, positionMs)
                     // clipPath cambia el receptor a DrawScope (sin
                     // drawContent): el receptor explícito es el del
                     // drawWithContent de fuera (ContentDrawScope).

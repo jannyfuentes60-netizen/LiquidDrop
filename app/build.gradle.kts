@@ -136,6 +136,12 @@ dependencies {
   implementation(libs.androidx.media3.exoplayer)
   implementation(libs.androidx.media3.session)
   implementation(libs.androidx.media3.ui)
+  // Salida de audio (v1.12.0, Mornye §10): Google Cast con el Cast
+  // SDK de Google (23.0.0, misma que Mornye) + media3-cast
+  // (CastPlayer). El Cast SDK es propietario de Google y se usa como
+  // dependencia, no se redistribuye su código.
+  implementation(libs.androidx.media3.cast)
+  implementation(libs.play.services.cast.framework)
   implementation(libs.androidx.navigation.compose)
   implementation(libs.androidx.room.ktx)
   implementation(libs.androidx.room.runtime)

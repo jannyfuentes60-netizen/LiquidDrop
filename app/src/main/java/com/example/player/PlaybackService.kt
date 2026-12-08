@@ -15,6 +15,7 @@ import androidx.media3.session.MediaSessionService
 import com.example.LiquidDropApp
 import com.example.MainActivity
 import com.example.R
+import com.example.util.AppLog
 
 // Multimedia REAL (v1.10): la sesión de Media3 con su notificación
 // de medios. Antes el servicio solo tenía su notificación básica
@@ -31,6 +32,23 @@ class PlaybackService : MediaSessionService() {
     private var mediaSession: MediaSession? = null
 
     override fun onCreate() {
+        // (v1.12.0) Cierre limpio por falta de RAM: si el sistema
+        // reinicia el servicio tras matar el proceso y algo falla al
+        // arrancar (sesión, notificación, reproductor), el servicio se
+        // apaga solo con stopSelf() en vez de tumbar la app — un crash
+        // aquí es el que produce el diálogo "continúa fallando" al
+        // morir por RAM. El fallo queda en last_action.log.
+        try {
+            onCreateInner()
+        } catch (e: Exception) {
+            AppLog.logAction(this, "PlaybackService onCreate FALLO: ${e.message} (cierre limpio)")
+            runCatching { mediaSession?.release() }
+            mediaSession = null
+            stopSelf()
+        }
+    }
+
+    private fun onCreateInner() {
         super.onCreate()
         // Android exige startForeground() poco después de
         // startForegroundService(). Si eso se deja solo en manos del

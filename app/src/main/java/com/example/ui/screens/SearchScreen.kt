@@ -76,20 +76,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.R
-import com.example.data.external.ExternalSearchUiState
-import com.example.data.external.ExternalTrack
-import com.example.data.external.SearchSource
 import com.example.data.local.SearchHistoryEntity
-import com.example.data.local.UserDownloadPreferences
-import com.example.extractExternalLinkUrl
-import com.example.model.AudioFormatOption
-import com.example.model.DownloadMode
 import com.example.model.MediaItem
-import com.example.model.QualityOption
-import com.example.model.VideoFormatOption
-import com.example.model.formatDuration
-import com.example.ui.components.ExpressiveFormatMenuOverlay
 import com.example.ui.components.ExpressiveSelectableChip
+import com.example.ui.components.mornyePress
 import com.example.ui.viewmodel.DiscoverUiState
 
 // Pestaña "Buscar" del menú de abajo: la búsqueda que antes estaba
@@ -108,18 +98,6 @@ fun SearchScreen(
     onArtistClick: (String, String) -> Unit = { _, _ -> },
     onResolveArtists: (List<String>) -> Unit = {},
     onScrollingChanged: (Boolean) -> Unit = {},
-    // Fuentes externas (v1.12.0): Spotify y Deezer como catálogo.
-    // La fuente activa la lleva el ViewModel; los resultados
-    // externos llegan por externalSearchState.
-    searchSource: SearchSource = SearchSource.YOUTUBE,
-    externalSearchState: ExternalSearchUiState = ExternalSearchUiState.Idle,
-    userPreferences: UserDownloadPreferences = UserDownloadPreferences(),
-    onSearchSourceChange: (SearchSource) -> Unit = {},
-    onSubmitExternalQuery: (String) -> Unit = {},
-    onResolveExternalLink: (String) -> Unit = {},
-    onPlayExternalTrack: (ExternalTrack) -> Unit = {},
-    onDownloadExternalTrack: (ExternalTrack, DownloadMode, VideoFormatOption, AudioFormatOption, QualityOption) -> Unit = { _, _, _, _, _ -> },
-    onOpenSpotifySettings: () -> Unit = {},
     bottomContentPadding: PaddingValues = PaddingValues(bottom = 104.dp),
     modifier: Modifier = Modifier
 ) {
@@ -132,39 +110,6 @@ fun SearchScreen(
     // álbum de playlist); Biblioteca no tiene resultados porque la
     // búsqueda no consulta la biblioteca local.
     var searchFilter by remember { mutableStateOf(SearchFilter.ALL) }
-
-    // Filtro de FUENTE (v1.12.0): Todo/YouTube/Spotify/Deezer. Todo
-    // y YouTube usan la búsqueda de siempre; Spotify/Deezer usan el
-    // catálogo externo (externalSearchState). La fuente activa la
-    // lleva el ViewModel (searchSource); este estado solo pinta el
-    // chip seleccionado.
-    var sourceFilter by remember { mutableStateOf(SourceFilter.ALL) }
-    val isExternalSource = searchSource != SearchSource.YOUTUBE
-
-    // Rola externa con el menú de descarga abierto (v1.12.0): el
-    // menú es el mismo ExpressiveFormatMenuOverlay de YouTube; al
-    // confirmar solo se usa el modo (Audio/Video) — el formato y la
-    // calidad los pone el backend desde las prefs.
-    var externalTrackForMenu by remember { mutableStateOf<ExternalTrack?>(null) }
-
-    // Envío con ruteo por fuente (v1.12.0): un enlace de
-    // Spotify/Deezer se resuelve como tal (aunque la fuente activa
-    // sea YouTube); con fuente externa, la búsqueda va al catálogo
-    // externo; con YouTube, todo sigue igual que hoy.
-    fun submitWithSource(rawQuery: String, source: SearchSource) {
-        val raw = rawQuery.trim()
-        if (raw.isEmpty()) return
-        val link = extractExternalLinkUrl(raw)
-        if (link != null) {
-            onResolveExternalLink(link)
-            return
-        }
-        if (source != SearchSource.YOUTUBE) {
-            onSubmitExternalQuery(raw)
-        } else {
-            onSubmitQuery(raw)
-        }
-    }
 
     Box(
         modifier = modifier
@@ -201,58 +146,34 @@ fun SearchScreen(
             // búsqueda, como BitChord.
             ExpressiveSearchBar(
                 query = state.query,
-                isLoading = state.isAnalyzingLink || state.isSearching ||
-                    externalSearchState is ExternalSearchUiState.Loading,
+                isLoading = state.isAnalyzingLink || state.isSearching,
                 onQueryChange = onQueryChange,
                 onPasteClick = {
                     val clip = clipboardManager.getText()?.text?.trim().orEmpty()
                     if (clip.isNotEmpty()) {
                         onQueryChange(clip)
-                        submitWithSource(clip, searchSource)
+                        onSubmitQuery(clip)
                         keyboardController?.hide()
                     }
                 },
                 onClearClick = onClearSearch,
                 onSubmit = {
                     keyboardController?.hide()
-                    submitWithSource(state.query, searchSource)
+                    onSubmitQuery(null)
                 },
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(start = 16.dp, end = 16.dp, top = 8.dp)
             )
 
-            // Filtro de fuente (v1.12.0): Todo/YouTube/Spotify/
-            // Deezer, mismo estilo pill que el filtro de tipo. Al
-            // cambiar de fuente con una búsqueda escrita, se vuelve
-            // a buscar en la fuente nueva.
-            PillSegmentedControlGeneric(
-                labels = SourceFilter.entries.map { it.label },
-                selectedIndex = SourceFilter.entries.indexOf(sourceFilter),
-                onSelected = { index ->
-                    val filter = SourceFilter.entries[index]
-                    sourceFilter = filter
-                    onSearchSourceChange(filter.source)
-                    val q = state.query.trim()
-                    if (q.isNotEmpty()) submitWithSource(q, filter.source)
-                },
+            // Filtros pill fijos bajo el campo (BitChord).
+            PillSegmentedControl(
+                selected = searchFilter,
+                onSelected = { searchFilter = it },
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(start = 16.dp, end = 16.dp, top = 8.dp)
             )
-
-            // Filtros pill fijos bajo el campo (BitChord). Con fuente
-            // externa no aplican (los resultados externos son solo
-            // rolas), así que se ocultan.
-            if (!isExternalSource) {
-                PillSegmentedControl(
-                    selected = searchFilter,
-                    onSelected = { searchFilter = it },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(start = 16.dp, end = 16.dp, top = 8.dp)
-                )
-            }
 
             LazyVerticalGrid(
                 columns = GridCells.Fixed(columns),
@@ -295,13 +216,7 @@ fun SearchScreen(
                     }
                 }
 
-                // Antes de buscar: recientes y pista. Con fuente
-                // externa se muestra mientras el estado externo sea
-                // Idle (hasSearched solo lo pone la búsqueda de
-                // YouTube).
-                if ((!isExternalSource && !state.hasSearched) ||
-                    (isExternalSource && externalSearchState is ExternalSearchUiState.Idle)
-                ) {
+                if (!state.hasSearched) {
                     item(span = { GridItemSpan(columns) }) {
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             if (recentQueries.isNotEmpty()) {
@@ -325,7 +240,7 @@ fun SearchScreen(
                                             leadingIcon = Icons.Rounded.History,
                                             onClick = {
                                                 keyboardController?.hide()
-                                                submitWithSource(entry.query, searchSource)
+                                                onSubmitQuery(entry.query)
                                             },
                                             modifier = Modifier.testTag("history_chip_${entry.query}")
                                         )
@@ -335,12 +250,7 @@ fun SearchScreen(
 
                             if (recentQueries.isEmpty()) {
                                 Text(
-                                    text = if (isExternalSource) {
-                                        val sourceName = if (searchSource == SearchSource.SPOTIFY) "Spotify" else "Deezer"
-                                        "Busca por nombre o artista en $sourceName, o pega un enlace de $sourceName."
-                                    } else {
-                                        "Busca por nombre, artista o pega un enlace de YouTube."
-                                    },
+                                    text = "Busca por nombre, artista o pega un enlace de YouTube.",
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -349,7 +259,7 @@ fun SearchScreen(
                     }
                 }
 
-                if (!isExternalSource && state.hasSearched) {
+                if (state.hasSearched) {
                     if (state.isSearching) {
                         item(span = { GridItemSpan(columns) }) {
                             ExpressiveLoadingBlock(label = stringResource(R.string.searching_youtube))
@@ -498,114 +408,7 @@ fun SearchScreen(
                         }
                     }
                 }
-
-                // Resultados externos (v1.12.0): Spotify/Deezer. Las
-                // rolas se pintan con la misma tarjeta cuadrada que
-                // las de YouTube (portada, título, artista, álbum,
-                // duración) más la etiqueta chica de la fuente. El
-                // tap reproduce (playExternalTrack) y el botón de
-                // descarga abre el menú de formato de siempre.
-                if (isExternalSource) {
-                    when (val ext = externalSearchState) {
-                        ExternalSearchUiState.Idle -> {
-                            // Recientes y pista, arriba.
-                        }
-
-                        ExternalSearchUiState.Loading -> {
-                            item(span = { GridItemSpan(columns) }) {
-                                val sourceName = if (searchSource == SearchSource.SPOTIFY) "Spotify" else "Deezer"
-                                ExpressiveLoadingBlock(label = "Buscando en $sourceName…")
-                            }
-                        }
-
-                        is ExternalSearchUiState.Ready -> {
-                            item(span = { GridItemSpan(columns) }) {
-                                SectionTitle(text = ext.title ?: "Canciones")
-                            }
-                            if (ext.tracks.isEmpty()) {
-                                item(span = { GridItemSpan(columns) }) {
-                                    MessageState(text = "No se encontraron resultados.")
-                                }
-                            } else {
-                                items(
-                                    ext.tracks,
-                                    key = { "ext_${it.source}_${it.id}" }
-                                ) { track ->
-                                    ExternalTrackCard(
-                                        track = track,
-                                        onClick = { onPlayExternalTrack(track) },
-                                        onDownloadClick = { externalTrackForMenu = track }
-                                    )
-                                }
-                            }
-                        }
-
-                        is ExternalSearchUiState.Error -> {
-                            item(span = { GridItemSpan(columns) }) {
-                                Surface(
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = MaterialTheme.colorScheme.errorContainer,
-                                    tonalElevation = 0.dp,
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Text(
-                                        text = ext.message,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.onErrorContainer,
-                                        modifier = Modifier.padding(14.dp)
-                                    )
-                                }
-                            }
-                        }
-
-                        ExternalSearchUiState.NeedsSpotifyCredentials -> {
-                            item(span = { GridItemSpan(columns) }) {
-                                Surface(
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                                    tonalElevation = 0.dp,
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Column(
-                                        modifier = Modifier.padding(16.dp),
-                                        verticalArrangement = Arrangement.spacedBy(12.dp)
-                                    ) {
-                                        Text(
-                                            text = "Para buscar en Spotify necesitas tu Client ID y Client Secret.",
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            color = MaterialTheme.colorScheme.onSurface
-                                        )
-                                        FilledTonalButton(
-                                            onClick = onOpenSpotifySettings,
-                                            modifier = Modifier.height(48.dp)
-                                        ) {
-                                            Text(text = "Abrir Ajustes")
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
             }
-        }
-
-        // Menú de descarga de la rola externa (v1.12.0): el mismo
-        // ExpressiveFormatMenuOverlay de YouTube, encima de todo.
-        externalTrackForMenu?.let { track ->
-            ExpressiveFormatMenuOverlay(
-                media = track.toMediaItem(),
-                isLoadingMetadata = false,
-                initialPreferences = userPreferences,
-                onDismiss = { externalTrackForMenu = null },
-                onDownloadConfirmed = { config ->
-                    externalTrackForMenu = null
-                    onDownloadExternalTrack(
-                        track, config.mode, config.videoFormat,
-                        config.audioFormat, config.selectedQuality
-                    )
-                }
-            )
         }
     }
 }
@@ -622,14 +425,17 @@ fun SquareSongCard(
     onArtistClick: (String, String) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
 ) {
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(12.dp),
-        color = Color.Transparent,
-        tonalElevation = 0.dp,
-        shadowElevation = 0.dp,
+    val songPressSource = remember { MutableInteractionSource() }
+    Box(
         modifier = modifier
             .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .mornyePress(songPressSource)
+            .clickable(
+                interactionSource = songPressSource,
+                indication = null,
+                onClick = onClick
+            )
             .testTag("song_card_${item.id}")
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
@@ -702,14 +508,17 @@ fun VideoSearchCard(
     onArtistClick: (String, String) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
 ) {
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(12.dp),
-        color = Color.Transparent,
-        tonalElevation = 0.dp,
-        shadowElevation = 0.dp,
+    val videoPressSource = remember { MutableInteractionSource() }
+    Box(
         modifier = modifier
             .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .mornyePress(videoPressSource)
+            .clickable(
+                interactionSource = videoPressSource,
+                indication = null,
+                onClick = onClick
+            )
             .testTag("video_card_${item.id}")
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
@@ -776,14 +585,17 @@ fun ListSearchCard(
     onArtistClick: (String, String) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
 ) {
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(12.dp),
-        color = Color.Transparent,
-        tonalElevation = 0.dp,
-        shadowElevation = 0.dp,
+    val listPressSource = remember { MutableInteractionSource() }
+    Box(
         modifier = modifier
             .width(150.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .mornyePress(listPressSource)
+            .clickable(
+                interactionSource = listPressSource,
+                indication = null,
+                onClick = onClick
+            )
             .testTag("list_card_${item.id}")
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
@@ -911,13 +723,15 @@ fun ExpressiveSearchBar(
                     strokeWidth = 2.5.dp
                 )
             } else if (query.isNotEmpty()) {
+                val clearSource = remember { MutableInteractionSource() }
                 Box(
                     modifier = Modifier
                         .size(28.dp)
                         .clip(CircleShape)
                         .background(MaterialTheme.colorScheme.surfaceContainerHighest)
+                        .mornyePress(clearSource)
                         .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
+                            interactionSource = clearSource,
                             indication = null,
                             onClick = onClearClick
                         )
@@ -953,13 +767,15 @@ fun ExpressiveSearchBar(
             }
 
             AnimatedVisibility(visible = query.isNotBlank() && !isLoading, enter = fadeIn(), exit = fadeOut()) {
+                val submitSource = remember { MutableInteractionSource() }
                 Box(
                     modifier = Modifier
                         .size(32.dp)
                         .clip(CircleShape)
                         .background(MaterialTheme.colorScheme.primary)
+                        .mornyePress(submitSource)
                         .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
+                            interactionSource = submitSource,
                             indication = null,
                             onClick = onSubmit
                         )
@@ -1018,15 +834,6 @@ private enum class SearchFilter(val label: String) {
     LIBRARY("Biblioteca")
 }
 
-// Filtro de fuente (v1.12.0): Todo y YouTube usan la búsqueda de
-// siempre; Spotify y Deezer, el catálogo externo.
-private enum class SourceFilter(val label: String, val source: SearchSource) {
-    ALL("Todo", SearchSource.YOUTUBE),
-    YOUTUBE("YouTube", SearchSource.YOUTUBE),
-    SPOTIFY("Spotify", SearchSource.SPOTIFY),
-    DEEZER("Deezer", SearchSource.DEEZER)
-}
-
 // PillSegmentedControl de BitChord (v1.10.4): track gris 24% en
 // oscuro, píldora blanca en claro / 0xFF636366 en oscuro, padding
 // del track 4dp, etiqueta 18dp horiz / 9dp vert, texto labelMedium,
@@ -1036,24 +843,6 @@ private enum class SourceFilter(val label: String, val source: SearchSource) {
 private fun PillSegmentedControl(
     selected: SearchFilter,
     onSelected: (SearchFilter) -> Unit,
-    modifier: Modifier = Modifier
-) {
-    PillSegmentedControlGeneric(
-        labels = SearchFilter.entries.map { it.label },
-        selectedIndex = SearchFilter.entries.indexOf(selected),
-        onSelected = { index -> onSelected(SearchFilter.entries[index]) },
-        modifier = modifier
-    )
-}
-
-// Núcleo genérico del control pill (v1.12.0): la misma pista y
-// píldora, con etiquetas libres. Lo usan el filtro de tipo y el
-// filtro de fuente (Todo/YouTube/Spotify/Deezer).
-@Composable
-private fun PillSegmentedControlGeneric(
-    labels: List<String>,
-    selectedIndex: Int,
-    onSelected: (Int) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
@@ -1067,27 +856,29 @@ private fun PillSegmentedControlGeneric(
             .padding(4.dp),
         horizontalArrangement = Arrangement.spacedBy(2.dp)
     ) {
-        items(labels.size, key = { labels[it] }) { index ->
-            val isSelected = index == selectedIndex
+        items(SearchFilter.entries, key = { it.name }) { filter ->
+            val isSelected = filter == selected
             val pillBg by animateColorAsState(
                 targetValue = if (isSelected) pillColor else Color.Transparent,
                 animationSpec = spring(dampingRatio = 0.8f, stiffness = 500f),
                 label = "pillBg"
             )
+            val pillSource = remember { MutableInteractionSource() }
             Box(
                 modifier = Modifier
                     .clip(RoundedCornerShape(percent = 50))
                     .background(pillBg)
+                    .mornyePress(pillSource)
                     .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
+                        interactionSource = pillSource,
                         indication = null,
-                        onClick = { onSelected(index) }
+                        onClick = { onSelected(filter) }
                     )
                     .padding(horizontal = 18.dp, vertical = 9.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
-                    text = labels[index],
+                    text = filter.label,
                     style = MaterialTheme.typography.labelMedium,
                     color = if (isSelected) MaterialTheme.colorScheme.onSurface
                     else MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1235,128 +1026,3 @@ fun MessageState(text: String, modifier: Modifier = Modifier) {
         )
     }
 }
-
-// Tarjeta cuadrada de rola externa (v1.12.0): la misma tarjeta que
-// SquareSongCard (portada cuadrada, título, artista, botones de
-// reproducir y descargar) más la línea de álbum • duración y la
-// etiqueta chica de la fuente sobre la portada.
-@Composable
-fun ExternalTrackCard(
-    track: ExternalTrack,
-    onClick: () -> Unit,
-    onDownloadClick: () -> Unit = {},
-    modifier: Modifier = Modifier
-) {
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(12.dp),
-        color = Color.Transparent,
-        tonalElevation = 0.dp,
-        shadowElevation = 0.dp,
-        modifier = modifier
-            .fillMaxWidth()
-            .testTag("external_card_${track.source}_${track.id}")
-    ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(1f)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(MaterialTheme.colorScheme.surfaceContainerLow)
-            ) {
-                AsyncImage(
-                    model = track.coverUrl,
-                    contentDescription = track.title,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
-                Surface(
-                    shape = RoundedCornerShape(6.dp),
-                    color = Color.Black.copy(alpha = 0.78f),
-                    modifier = Modifier
-                        .align(Alignment.BottomStart)
-                        .padding(6.dp)
-                ) {
-                    Text(
-                        text = if (track.source == SearchSource.SPOTIFY) "Spotify" else "Deezer",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Color.White,
-                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
-                    )
-                }
-            }
-            Column(
-                modifier = Modifier.padding(start = 4.dp, end = 4.dp, top = 8.dp, bottom = 4.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp)
-            ) {
-                Text(
-                    text = track.title,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = track.artists.joinToString(", ").ifBlank { "Artista desconocido" },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                val albumLine = buildString {
-                    if (track.album.isNotBlank()) append(track.album)
-                    if (track.durationSeconds > 0) {
-                        if (isNotEmpty()) append(" • ")
-                        append(formatDuration(track.durationSeconds))
-                    }
-                }
-                if (albumLine.isNotBlank()) {
-                    Text(
-                        text = albumLine,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.padding(top = 2.dp)
-                ) {
-                    IconButton(onClick = onClick, modifier = Modifier.size(32.dp)) {
-                        Icon(
-                            imageVector = Icons.Rounded.PlayArrow,
-                            contentDescription = stringResource(R.string.label_play),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                    IconButton(onClick = onDownloadClick, modifier = Modifier.size(32.dp)) {
-                        Icon(
-                            imageVector = Icons.Rounded.Download,
-                            contentDescription = stringResource(R.string.label_download_now),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-// Una rola externa como MediaItem, solo para pintarla en el menú de
-// descarga existente (ExpressiveFormatMenuOverlay). Las calidades
-// son las de por defecto (no vacías, el menú hace first() sobre
-// ellas); la descarga real no usa este MediaItem: el backend
-// empareja la rola con YouTube Music y arma su propio DownloadConfig.
-private fun ExternalTrack.toMediaItem(): MediaItem = MediaItem(
-    id = id,
-    title = title,
-    channel = artists.joinToString(", "),
-    durationSeconds = durationSeconds,
-    thumbnailUrl = coverUrl,
-    webpageUrl = sourceUrl
-)

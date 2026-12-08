@@ -2,10 +2,96 @@
     <string name="app_name">PocoyiTUBE Music</string>
     <string name="share_menu_label">Descargar con PocoyiTUBE Music</string>
 
-    <string name="nav_discover">Explorar</string>
+    <string name="nav_discover">Inicio</string>
     <string name="nav_search">Buscar</string>
     <string name="nav_downloads">Descargas</string>
     <string name="nav_settings">Ajustes</string>
+
+    <!-- Inicio estilo Mornye (v1.12.0) -->
+    <string name="home_title">Inicio</string>
+    <string name="home_top_picks">Top Picks for You</string>
+    <string name="home_recently_played">Recently Played</string>
+    <string name="home_quick_play">Quick play</string>
+    <string name="home_recently_added">Añadidos recientemente</string>
+    <string name="home_recommended">Recommended for you</string>
+    <string name="home_edit">Edit Home</string>
+    <string name="home_edit_title">Editar inicio</string>
+    <string name="home_edit_reset">Restablecer</string>
+    <string name="home_empty_title">Todavía no hay nada aquí</string>
+    <string name="home_empty_subtitle">Busca una rola y ponla a sonar, o descarga algo, y tu inicio se llena solo.</string>
+    <string name="home_go_search">Ir a Buscar</string>
+
+    <!-- Salida de audio (v1.12.0, Mornye §10) -->
+    <string name="audio_output_title">Salida de audio</string>
+    <string name="audio_output_system">Este dispositivo y Bluetooth</string>
+    <string name="audio_output_cast">Transmitir a TV</string>
+    <string name="audio_output_cast_desc">Dispositivos Google Cast en la misma red Wi-Fi</string>
+    <string name="audio_output_other">Otras TVs y bocinas</string>
+    <string name="audio_output_other_desc">Dispositivos DLNA y FCast en la misma red Wi-Fi</string>
+    <string name="audio_output_stop">Dejar de transmitir</string>
+    <string name="audio_output_searching">Buscando dispositivos…</string>
+    <string name="audio_output_nothing_found">No se encontraron dispositivos todavía. Revisa que la TV o la bocina esté prendida y en la misma red Wi-Fi que este celular.</string>
+    <string name="audio_output_connect_failed">No se pudo conectar a %1$s</string>
+    <string name="audio_output_cast_unavailable">No se pudo abrir Google Cast. Revisa Google Play services y el acceso a la red local.</string>
+    <string name="audio_output_network_unavailable">No se pudo llegar a los dispositivos. Revisa el acceso a la red local.</string>
+    <string name="playing_on_phone">Playing on Phone</string>
+
+    <!-- Audio info local (v1.12.0, Mornye) -->
+    <string name="audio_info_title">Audio info</string>
+    <string name="audio_info_source">Source file</string>
+    <string name="audio_info_signal">Signal</string>
+    <string name="audio_info_loudness">Loudness</string>
+    <string name="audio_info_processing">Processing</string>
+    <string name="audio_info_output">Output</string>
+    <string name="audio_info_analysis">Spectrum and level analysis</string>
+    <string name="audio_info_quality">Calidad</string>
+    <string name="audio_info_format">Formato</string>
+    <string name="audio_info_codec">Códec</string>
+    <string name="audio_info_sample_rate">Sample rate</string>
+    <string name="audio_info_bit_depth">Bit depth</string>
+    <string name="audio_info_channels">Canales</string>
+    <string name="audio_info_bitrate">Tasa de bits</string>
+    <string name="audio_info_duration">Duración</string>
+    <string name="audio_info_file_size">File size</string>
+    <string name="audio_info_compression">Compression</string>
+    <string name="audio_info_location">Location</string>
+    <string name="audio_info_frequency_range">Frequency range</string>
+    <string name="audio_info_track_gain">Track gain</string>
+    <string name="audio_info_track_peak">Track peak</string>
+    <string name="audio_info_album_gain">Album gain</string>
+    <string name="audio_info_album_peak">Album peak</string>
+    <string name="audio_info_normalization">Normalización de volumen</string>
+    <string name="audio_info_player">Reproductor</string>
+    <string name="audio_info_signal_path">Signal path</string>
+    <string name="audio_info_decoder">Decoder</string>
+    <string name="audio_info_equalizer">Equalizer</string>
+    <string name="audio_info_automix">AutoMix</string>
+    <string name="audio_info_bit_perfect">Bit-perfect</string>
+    <string name="audio_info_resampling">Resampling</string>
+    <string name="audio_info_device">Device</string>
+    <string name="audio_info_bluetooth_format">Bluetooth codec format</string>
+    <string name="audio_info_system_default_rate">System default sample rate</string>
+    <string name="audio_info_android_pcm_rates">Android PCM sample rates</string>
+    <string name="audio_info_android_pcm_formats">Android PCM formats</string>
+    <string name="audio_info_system_default_buffer">System default buffer</string>
+    <string name="audio_info_low_latency">Low-latency audio</string>
+    <string name="audio_info_pro_audio">Pro audio</string>
+    <string name="audio_info_spatial">Spatial audio</string>
+    <string name="audio_info_volume">Volumen</string>
+    <string name="audio_info_copy">Copy report</string>
+    <string name="audio_info_copied">Copiado</string>
+    <string name="audio_info_reading">Leyendo el archivo…</string>
+    <string name="audio_info_analysis_title">Análisis de calidad de audio</string>
+    <string name="audio_info_analysis_sub">Verifica la calidad sin pérdidas mediante análisis de espectro</string>
+    <string name="audio_info_analyzing">Analizando…</string>
+    <string name="audio_info_rescan">Volver a analizar</string>
+    <string name="audio_info_spectral_cutoff">Spectral cutoff</string>
+    <string name="audio_info_dynamic_range">Dynamic range</string>
+    <string name="audio_info_peak">Peak</string>
+    <string name="audio_info_rms">RMS</string>
+    <string name="audio_info_clipping">Clipping</string>
+    <string name="audio_info_samples">Samples</string>
+    <string name="audio_info_decoded_format">Decoded format</string>
 
     <string name="search_hint">Busca en YouTube o pega un enlace...</string>
     <string name="paste_link_action">Pegar</string>
@@ -27,6 +113,7 @@
     <string name="mode_audio">Audio</string>
     <string name="label_format">Formato</string>
     <string name="label_quality">Calidad</string>
+    <string name="label_bit_depth">Profundidad de bits</string>
     <string name="label_embed_metadata">Incrustar portada y metadatos</string>
     <string name="label_subtitles">Incluir subtítulos</string>
     <string name="label_glass">Vidrio líquido (apagado = más rápido)</string>

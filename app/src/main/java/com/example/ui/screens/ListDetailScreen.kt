@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -46,6 +47,7 @@ import com.example.model.MediaItem
 import com.example.model.formatDuration
 import com.example.ui.components.glassCard
 import com.example.ui.components.glassCircleButton
+import com.example.ui.components.mornyePress
 
 // Pantalla de una playlist/álbum de YouTube Music: portada grande,
 // nombre, botón Reproducir y la lista de rolas para elegir. Picarle
@@ -117,11 +119,17 @@ fun ListDetailScreen(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    val backSource = remember { MutableInteractionSource() }
                     Box(
                         modifier = Modifier
                             .size(40.dp)
                             .glassCircleButton()
-                            .clickable { onClose() }
+                            .mornyePress(backSource)
+                            .clickable(
+                                interactionSource = backSource,
+                                indication = null,
+                                onClick = onClose
+                            )
                             .testTag("list_back_button"),
                         contentAlignment = Alignment.Center
                     ) {
@@ -189,6 +197,7 @@ fun ListDetailScreen(
             }
 
             item {
+                val playAllSource = remember { MutableInteractionSource() }
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -198,7 +207,12 @@ fun ListDetailScreen(
                             shape = RoundedCornerShape(24.dp),
                             fallbackColor = MaterialTheme.colorScheme.surfaceContainerHigh
                         )
-                        .clickable(enabled = !isLoading && tracks.isNotEmpty()) { onPlayAll() }
+                        .mornyePress(playAllSource)
+                        .clickable(
+                            interactionSource = playAllSource,
+                            indication = null,
+                            enabled = !isLoading && tracks.isNotEmpty()
+                        ) { onPlayAll() }
                         .testTag("list_play_all_button"),
                     contentAlignment = Alignment.Center
                 ) {

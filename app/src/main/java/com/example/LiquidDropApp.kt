@@ -2,6 +2,7 @@ package com.example
 
 import android.app.Application
 import android.content.Context
+import com.example.audio.AudioOutputManager
 import com.example.data.DownloadManager
 import com.example.data.local.AppDatabase
 import com.example.data.local.UserPreferencesRepository
@@ -26,6 +27,8 @@ class AppContainer(val application: Application) {
     val preferencesRepository = UserPreferencesRepository(application)
     val youtubeDlRepository = YoutubeDlRepository(application)
     val playerManager = PlayerManager(application)
+    // Salida de audio (v1.12.0, Mornye §10): Cast/DLNA/FCast.
+    val audioOutputManager = AudioOutputManager(application)
     val downloadManager = DownloadManager(
         context = application,
         downloadDao = database.downloadDao(),

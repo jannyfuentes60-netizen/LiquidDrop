@@ -48,7 +48,13 @@ class DownloadManager(
             sourceUrl = config.media.webpageUrl,
             mode = config.mode.name,
             formatExt = ext.uppercase(),
-            qualityLabel = config.selectedQuality.shortBadge,
+            qualityLabel = if (config.mode == DownloadMode.AUDIO &&
+                config.audioFormat == com.example.model.AudioFormatOption.FLAC
+            ) {
+                "FLAC ${config.flacBitDepth}-bit"
+            } else {
+                config.selectedQuality.shortBadge
+            },
             status = DownloadStatus.QUEUED.value,
             progress = 0f,
             statusLine = "En cola..."

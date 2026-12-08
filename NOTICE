@@ -1,0 +1,21 @@
+PocoyiTUBE Music — NOTICE
+
+This app is free software under the GNU General Public License v3.0
+(see LICENSE).
+
+Portions of the home screen, liquid glass effect, bottom-bar behavior,
+player animations and audio output selector are adapted from Mornye
+(https://github.com/mornyeapp/Mornye), Copyright 2026 zarzet,
+licensed under the GNU Lesser General Public License v3.0 only
+(LGPL-3.0-only). See licenses/Mornye-LGPL-3.0.txt for the complete
+terms, and LICENSE (GPL-3.0) for the incorporated GPL terms.
+
+The liquid glass lens technique and the iOS 27 material values are
+adapted from the liquid_glass_widgets package
+(https://pub.dev/packages/liquid_glass_widgets), MIT License,
+Copyright (c) 2024-2026 Sebastian Degenaar.
+
+The in-app liquid glass backdrop engine is vendored from Kyant's
+backdrop library (Apache-2.0), see app/src/main/java/com/example/ui/backdrop.
+
+Third-party components retain their own copyrights and licenses.

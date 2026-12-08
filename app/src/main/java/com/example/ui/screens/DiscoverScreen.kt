@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -9,13 +11,16 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -29,13 +34,22 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material3.Button
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -49,16 +63,32 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.R
+import com.example.data.local.DownloadEntity
 import com.example.data.ytdlp.YoutubeDlRepository.HomeSection
+import com.example.model.DownloadStatus
 import com.example.model.MediaItem
+import com.example.ui.components.EditHomeButton
+import com.example.ui.components.HomeCardItem
+import com.example.ui.components.HomeLayoutRow
+import com.example.ui.components.HomeSectionIds
+import com.example.ui.components.MornyeMotion
+import com.example.ui.components.QuickPlayGrid
+import com.example.ui.components.SquareShelf
+import com.example.ui.components.TopPicksShelf
+import com.example.ui.components.glassCircleButton
+import com.example.ui.components.menuFrost
+import com.example.ui.components.mornyePress
 import com.example.ui.viewmodel.DiscoverUiState
+import com.example.ui.viewmodel.HomeLayoutEntry
 
-// Inicio (Explorar) como el HOME de BitChord (sharedUi/.../ui/screens/
-// HomeScreen.kt, constantes en ui/components/Common.kt), NO como su
-// pestaña Explore: LazyColumn vertical con secciones en el ORDEN DEL
-// SERVIDOR, sin inventar secciones. Gutter global PAGE_GUTTER 16dp.
-// Tipografía ya copiada exacta en Type.kt (titleMedium 16sp Medium
-// +0.05sp, bodyMedium 14sp +0.3sp, displayLarge 34sp Bold −0.5sp).
+// Inicio estilo Mornye (lib/screens/home_tab.dart, home_tab_intro.dart,
+// home_tab_quick.dart): título "Inicio" con botón de perfil, secciones
+// Top Picks for You / Recently Played / Quick play / Añadidos
+// recientemente / Recommended for you en el orden de Edit Home, y
+// después las secciones reales de YouTube Music en el orden del
+// servidor. Solo datos reales (ver MornyeHome.kt); una sección sin
+// contenido no deja hueco: desaparece. Sin Spotify ni Deezer.
+// La búsqueda vive en su propia pestaña "Buscar".
 private val PAGE_GUTTER = 16.dp
 
 // Todo el feed levantado 28dp (HOME_TITLE_LIFT de BitChord): el
@@ -72,9 +102,8 @@ private val SHELF_CARD_WIDTH = 150.dp
 // COLUMN de BitChord).
 private const val RECENT_TRACKS_PER_COLUMN = 4
 
-// Inicio (Explorar): solo el encabezado y las secciones reales de
-// YouTube Music. La búsqueda vive en su propia pestaña "Buscar" del
-// menú de abajo.
+private const val LOCAL_ID_PREFIX = "local:"
+
 @Composable
 fun DiscoverScreen(
     state: DiscoverUiState,
@@ -89,6 +118,16 @@ fun DiscoverScreen(
     // nada): la fila compacta muestra las barras de ecualizador sobre
     // el arte. Lo pasa MainActivity desde playerState.
     playingId: String? = null,
+    // Datos reales del inicio Mornye (v1.12.0).
+    recentlyPlayed: List<MediaItem> = emptyList(),
+    downloads: List<DownloadEntity> = emptyList(),
+    homeLayout: List<HomeLayoutEntry> = HomeSectionIds.DEFAULT_ORDER.map { HomeLayoutEntry(it, true) },
+    onLocalClick: (DownloadEntity) -> Unit = {},
+    onProfileClick: () -> Unit = {},
+    onGoSearch: () -> Unit = {},
+    onMoveHomeSection: (String, Boolean) -> Unit = { _, _ -> },
+    onToggleHomeSection: (String, Boolean) -> Unit = { _, _ -> },
+    onResetHomeLayout: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     BoxWithConstraints(
@@ -113,6 +152,127 @@ fun DiscoverScreen(
             onResolveArtists(state.homeSections.flatMap { it.items }.map { it.channel })
         }
 
+        // Las locales del historial se abren como archivo local, no
+        // como stream: el id "local:<entityId>" las delata.
+        fun handleCardClick(item: MediaItem, list: List<MediaItem>) {
+            if (item.id.startsWith(LOCAL_ID_PREFIX)) {
+                val entity = downloads.firstOrNull {
+                    "$LOCAL_ID_PREFIX${it.id}" == item.id
+                } ?: return
+                onLocalClick(entity)
+            } else {
+                onCardClick(item, list)
+            }
+        }
+
+        fun toHomeItem(item: MediaItem): HomeCardItem? {
+            return if (item.id.startsWith(LOCAL_ID_PREFIX)) {
+                downloads.firstOrNull { "$LOCAL_ID_PREFIX${it.id}" == item.id }
+                    ?.let { HomeCardItem.Local(it) }
+            } else {
+                HomeCardItem.Stream(item)
+            }
+        }
+
+        // Biblioteca real: descargas completadas, las más nuevas primero.
+        val completedDownloads = remember(downloads) {
+            downloads.filter { DownloadStatus.fromValue(it.status) == DownloadStatus.COMPLETED }
+                .sortedByDescending { it.createdAt }
+        }
+
+        // Top Picks for You (Mornye §3.3): la sección de mixes de YT
+        // Music (si la hay; si no, la primera estantería de carrusel)
+        // intercalada con hasta 3 de la Biblioteca.
+        val mixesSection = remember(state.homeSections) {
+            state.homeSections.firstOrNull {
+                !it.isList && it.title.contains("mix", ignoreCase = true)
+            } ?: state.homeSections.firstOrNull { !it.isList }
+        }
+        val topPicks = remember(mixesSection, completedDownloads) {
+            val streams = mixesSection?.items
+                ?.filter { it.browseId == null }
+                ?.take(8)
+                ?.map { HomeCardItem.Stream(it) }
+                .orEmpty()
+            val library = completedDownloads.take(3).map { HomeCardItem.Local(it) }
+            if (streams.isEmpty() && library.isEmpty()) return@remember emptyList<HomeCardItem>()
+            val out = mutableListOf<HomeCardItem>()
+            var libIdx = 0
+            streams.forEachIndexed { index, item ->
+                out += item
+                if ((index + 1) % 2 == 0 && libIdx < library.size) {
+                    out += library[libIdx++]
+                }
+            }
+            while (libIdx < library.size) out += library[libIdx++]
+            out
+        }
+
+        // Recently Played (Mornye §3.3): historial real, máx. 10.
+        val recentlyPlayedItems = remember(recentlyPlayed, downloads) {
+            recentlyPlayed.mapNotNull { toHomeItem(it) }.take(10)
+        }
+
+        // Quick play (Mornye home_tab_quick.dart): 9 rolas, rotación
+        // diaria sobre la Biblioteca + el feed.
+        val quickPlayItems = remember(completedDownloads, state.homeSections) {
+            val pool = mutableListOf<HomeCardItem>()
+            pool += completedDownloads.map { HomeCardItem.Local(it) }
+            state.homeSections.firstOrNull { !it.isList }?.items
+                ?.filter { it.browseId == null }
+                ?.map { HomeCardItem.Stream(it) }
+                ?.let { pool += it }
+            if (pool.isEmpty()) return@remember emptyList<HomeCardItem>()
+            val day = System.currentTimeMillis() / 86_400_000L
+            val start = ((day * 31) % pool.size).toInt()
+            val picked = (0 until 9).map { pool[(start + it) % pool.size] }
+            picked.distinctBy { it.key }
+        }
+
+        // Añadidos recientemente (Mornye §3.3): Biblioteca por fecha.
+        val recentlyAddedItems = remember(completedDownloads) {
+            completedDownloads.take(10).map { HomeCardItem.Local(it) }
+        }
+
+        // Recommended for you (Mornye §3.3): el feed de YT Music
+        // reordenado por aprendizaje local — las rolas cuyo canal
+        // aparece en el historial suben; máx. 3 por artista; 12.
+        val recommendedItems = remember(state.homeSections, recentlyPlayed) {
+            val channelScore = recentlyPlayed.groupingBy { it.channel }.eachCount()
+            val pool = state.homeSections
+                .filter { !isVideoSection(it.title) }
+                .flatMap { it.items }
+                .filter { it.browseId == null }
+                .distinctBy { it.id }
+            val perArtist = mutableMapOf<String, Int>()
+            pool.sortedWith(
+                compareByDescending<MediaItem> { channelScore[it.channel] ?: 0 }
+                    .thenBy { pool.indexOf(it) }
+            ).filter { item ->
+                val count = perArtist.getOrDefault(item.channel, 0)
+                if (count >= 3) false else {
+                    perArtist[item.channel] = count + 1
+                    true
+                }
+            }.take(12).map { HomeCardItem.Stream(it) }
+        }
+
+        // Las secciones de YT Music que ya se usaron para Top Picks no
+        // se repiten como estantería aparte (en Mornye los mixes viven
+        // DENTRO de Top Picks).
+        val ytmSections = remember(state.homeSections, mixesSection) {
+            state.homeSections.filter { it !== mixesSection }
+        }
+
+        val visibleLayout = remember(homeLayout) {
+            homeLayout.filter { it.visible }.map { it.id }
+        }
+        val hasAnyContent = topPicks.isNotEmpty() || recentlyPlayedItems.isNotEmpty() ||
+            quickPlayItems.isNotEmpty() || recentlyAddedItems.isNotEmpty() ||
+            recommendedItems.isNotEmpty() || ytmSections.isNotEmpty()
+
+        var showEditHome by rememberSaveable { mutableStateOf(false) }
+
         // Pull-to-refresh (v1.10): jalar para abajo vuelve a pedir las
         // secciones a music.youtube.com; las viejas se quedan visibles
         // mientras llegan las nuevas.
@@ -129,12 +289,8 @@ fun DiscoverScreen(
                     bottom = bottomContentPadding.calculateBottomPadding() + 16.dp
                 )
             ) {
-                // Encabezado (Home de BitChord): SOLO el wordmark/logo,
-                // sin texto ("Listen now" está comentado en BitChord).
-                // Altura del logo = displayLarge × 0.9 ≈ 30.6dp. El
-                // wordmark de BitChord es 730/484; el nuestro es
-                // cuadrado (512×512), así que la altura manda y el
-                // ancho queda igual. Fila con padding inferior 14dp.
+                // Encabezado Mornye (§3.1): título grande "Inicio" +
+                // botón de perfil a la derecha (abre Ajustes).
                 item {
                     Row(
                         modifier = Modifier
@@ -146,11 +302,32 @@ fun DiscoverScreen(
                             ),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Image(
-                            painter = painterResource(R.drawable.pocoyitube_logo),
-                            contentDescription = stringResource(R.string.app_name),
-                            modifier = Modifier.height(30.6.dp)
+                        Text(
+                            text = stringResource(R.string.home_title),
+                            style = MaterialTheme.typography.displayLarge,
+                            color = MaterialTheme.colorScheme.onBackground,
+                            modifier = Modifier.weight(1f)
                         )
+                        val profileSource = remember { MutableInteractionSource() }
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .glassCircleButton()
+                                .mornyePress(profileSource)
+                                .clickable(
+                                    interactionSource = profileSource,
+                                    indication = null,
+                                    onClick = onProfileClick
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Person,
+                                contentDescription = stringResource(R.string.nav_settings),
+                                tint = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.size(24.dp)
+                            )
+                        }
                     }
                 }
 
@@ -164,20 +341,102 @@ fun DiscoverScreen(
                     }
                 }
 
-                // Inicio solo-música: secciones REALES de YouTube Music
-                // en el orden del servidor. Cada sección que falle o
-                // venga vacía simplemente no se muestra.
-                if (state.isLoadingHomeSections && state.homeSections.isEmpty()) {
+                if (state.isLoadingHomeSections && state.homeSections.isEmpty() &&
+                    completedDownloads.isEmpty() && recentlyPlayed.isEmpty()
+                ) {
                     item {
                         Column(modifier = Modifier.padding(horizontal = PAGE_GUTTER)) {
                             ExpressiveLoadingBlock(label = "Cargando música…")
                         }
                     }
+                } else if (!hasAnyContent && !state.isLoadingHomeSections) {
+                    // Estado vacío de Mornye (§3.2): sin biblioteca y
+                    // sin nada reproducido, botón a Buscar.
+                    item {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = PAGE_GUTTER, vertical = 32.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Image(
+                                painter = painterResource(R.drawable.pocoyitube_logo),
+                                contentDescription = stringResource(R.string.app_name),
+                                modifier = Modifier.height(48.dp)
+                            )
+                            Text(
+                                text = stringResource(R.string.home_empty_title),
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = stringResource(R.string.home_empty_subtitle),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Button(onClick = onGoSearch) {
+                                Text(text = stringResource(R.string.home_go_search))
+                            }
+                        }
+                    }
                 } else {
-                    // Videos INTERCALADOS en el orden del servidor, no
-                    // agrupados al final ni renombrados a "Videos"
-                    // (v1.10.5, Home de BitChord).
-                    state.homeSections.forEach { section ->
+                    // Secciones Mornye en el orden de Edit Home.
+                    visibleLayout.forEach { sectionId ->
+                        when (sectionId) {
+                            HomeSectionIds.TOP_PICKS -> item {
+                                TopPicksShelf(
+                                    items = topPicks,
+                                    onStreamClick = ::handleCardClick,
+                                    onLocalClick = onLocalClick,
+                                    resolvedArtists = state.resolvedArtists,
+                                    onArtistClick = onArtistClick
+                                )
+                            }
+                            HomeSectionIds.RECENTLY_PLAYED -> item {
+                                SquareShelf(
+                                    title = stringResource(R.string.home_recently_played),
+                                    items = recentlyPlayedItems,
+                                    onStreamClick = ::handleCardClick,
+                                    onLocalClick = onLocalClick,
+                                    resolvedArtists = state.resolvedArtists,
+                                    onArtistClick = onArtistClick
+                                )
+                            }
+                            HomeSectionIds.QUICK_PLAY -> item {
+                                QuickPlayGrid(
+                                    items = quickPlayItems,
+                                    onStreamClick = ::handleCardClick,
+                                    onLocalClick = onLocalClick
+                                )
+                            }
+                            HomeSectionIds.RECENTLY_ADDED -> item {
+                                SquareShelf(
+                                    title = stringResource(R.string.home_recently_added),
+                                    items = recentlyAddedItems,
+                                    onStreamClick = ::handleCardClick,
+                                    onLocalClick = onLocalClick,
+                                    resolvedArtists = state.resolvedArtists,
+                                    onArtistClick = onArtistClick
+                                )
+                            }
+                            HomeSectionIds.RECOMMENDED -> item {
+                                SquareShelf(
+                                    title = stringResource(R.string.home_recommended),
+                                    items = recommendedItems,
+                                    onStreamClick = ::handleCardClick,
+                                    onLocalClick = onLocalClick,
+                                    resolvedArtists = state.resolvedArtists,
+                                    onArtistClick = onArtistClick
+                                )
+                            }
+                        }
+                    }
+
+                    // Resto de secciones REALES de YouTube Music en el
+                    // orden del servidor. Cada sección que falle o
+                    // venga vacía simplemente no se muestra.
+                    ytmSections.forEach { section ->
                         when {
                             isVideoSection(section.title) -> {
                                 item {
@@ -194,7 +453,7 @@ fun DiscoverScreen(
                                     ListHomeSection(
                                         section = section,
                                         columnWidth = listColumnWidth,
-                                        onCardClick = onCardClick,
+                                        onCardClick = ::handleCardClick,
                                         playingId = playingId,
                                         resolvedArtists = state.resolvedArtists,
                                         onArtistClick = onArtistClick
@@ -205,7 +464,7 @@ fun DiscoverScreen(
                                 item {
                                     MusicHomeSection(
                                         section = section,
-                                        onCardClick = onCardClick,
+                                        onCardClick = ::handleCardClick,
                                         resolvedArtists = state.resolvedArtists,
                                         onArtistClick = onArtistClick
                                     )
@@ -213,6 +472,103 @@ fun DiscoverScreen(
                             }
                         }
                     }
+
+                    item {
+                        EditHomeButton(onClick = { showEditHome = true })
+                    }
+                }
+            }
+        }
+
+        // Hoja Edit Home (Mornye HomeLayoutPage, §3.4): lista con
+        // Switch por sección + flechas para reordenar + Restablecer.
+        // Entra con el muelle lento de Mornye (500 ms) y sale en 250 ms.
+        BackHandler(enabled = showEditHome) { showEditHome = false }
+        AnimatedVisibility(
+            visible = showEditHome,
+            enter = androidx.compose.animation.fadeIn(
+                animationSpec = tween(150, easing = FastOutSlowInEasing)
+            ),
+            exit = androidx.compose.animation.fadeOut(
+                animationSpec = tween(150, easing = FastOutSlowInEasing)
+            )
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.30f))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = { showEditHome = false }
+                    )
+            )
+        }
+        AnimatedVisibility(
+            visible = showEditHome,
+            enter = androidx.compose.animation.slideInVertically(
+                animationSpec = MornyeMotion.slowSpringOffset
+            ) { it } + androidx.compose.animation.fadeIn(animationSpec = tween(200)),
+            exit = androidx.compose.animation.slideOutVertically(
+                animationSpec = tween(
+                    MornyeMotion.SHEET_EXIT_MS,
+                    easing = FastOutSlowInEasing
+                )
+            ) { it } + androidx.compose.animation.fadeOut(
+                animationSpec = tween(MornyeMotion.SHEET_EXIT_MS)
+            ),
+            modifier = Modifier.align(Alignment.BottomCenter)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .menuFrost(shape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp))
+                    .padding(top = 12.dp, bottom = 24.dp)
+            ) {
+                Box(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(width = 38.dp, height = 5.dp)
+                            .clip(RoundedCornerShape(3.dp))
+                            .background(Color.White.copy(alpha = 0.7f))
+                    )
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = stringResource(R.string.home_edit_title),
+                        style = MaterialTheme.typography.titleLarge,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(onClick = onResetHomeLayout) {
+                        Text(text = stringResource(R.string.home_edit_reset))
+                    }
+                }
+                val sectionTitles = mapOf(
+                    HomeSectionIds.TOP_PICKS to stringResource(R.string.home_top_picks),
+                    HomeSectionIds.RECENTLY_PLAYED to stringResource(R.string.home_recently_played),
+                    HomeSectionIds.QUICK_PLAY to stringResource(R.string.home_quick_play),
+                    HomeSectionIds.RECENTLY_ADDED to stringResource(R.string.home_recently_added),
+                    HomeSectionIds.RECOMMENDED to stringResource(R.string.home_recommended)
+                )
+                homeLayout.forEachIndexed { index, entry ->
+                    HomeLayoutRow(
+                        title = sectionTitles[entry.id] ?: entry.id,
+                        visible = entry.visible,
+                        canMoveUp = index > 0,
+                        canMoveDown = index < homeLayout.size - 1,
+                        onToggle = { onToggleHomeSection(entry.id, it) },
+                        onMoveUp = { onMoveHomeSection(entry.id, true) },
+                        onMoveDown = { onMoveHomeSection(entry.id, false) }
+                    )
                 }
             }
         }
@@ -323,14 +679,17 @@ private fun CompactTrackRow(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val pressSource = remember { MutableInteractionSource() }
     Surface(
         onClick = onClick,
+        interactionSource = pressSource,
         shape = RoundedCornerShape(7.dp),
         color = Color.Transparent,
         tonalElevation = 0.dp,
         shadowElevation = 0.dp,
         modifier = modifier
             .fillMaxWidth()
+            .mornyePress(pressSource)
             .testTag("compact_track_${item.id}")
     ) {
         Row(
@@ -461,14 +820,17 @@ private fun VideoCard(
 ) {
     // Tarjeta de video 16:9: se reproduce como video en el
     // reproductor, no como canción de streaming.
+    val pressSource = remember { MutableInteractionSource() }
     Surface(
         onClick = onClick,
+        interactionSource = pressSource,
         shape = RoundedCornerShape(12.dp),
         color = Color.Transparent,
         tonalElevation = 0.dp,
         shadowElevation = 0.dp,
         modifier = modifier
             .width(248.dp)
+            .mornyePress(pressSource)
             .testTag("video_card_${item.id}")
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
@@ -551,14 +913,17 @@ private fun MusicCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val pressSource = remember { MutableInteractionSource() }
     Surface(
         onClick = onClick,
+        interactionSource = pressSource,
         shape = RoundedCornerShape(12.dp),
         color = Color.Transparent,
         tonalElevation = 0.dp,
         shadowElevation = 0.dp,
         modifier = modifier
             .width(SHELF_CARD_WIDTH)
+            .mornyePress(pressSource)
             .testTag("music_card_${item.id}")
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
@@ -604,18 +969,3 @@ private fun MusicCard(
         }
     }
 }
-
-// OMITIDO EXPLÍCITAMENTE (v1.10.5, verificado 2026-12-07 con el home
-// real de music.youtube.com, FEmusic_home, cliente WEB_REMIX):
-// - "Top Picks for You": tarjetas altas 3:4 (TOP_PICK_RATIO 0.75,
-//   ancho min(60%, 280dp), radio 12dp, caption con eyebrow 13sp y
-//   título 17sp SemiBold). FEmusic_home NO trae ninguna estantería
-//   con ese título ni datos de "top picks": las secciones reales que
-//   llegan son carruseles ("Entra en el espíritu navideño", "Mixes
-//   de canciones", ...) y listas. Inventarla sería inventar datos.
-// - "Find Your Mood": mosaicos cuadrados 150dp después de la 1ª
-//   estantería, con enlace "Show all". FEmusic_home NO trae sección
-//   de moods (el parser solo extrae musicCarouselShelfRenderer /
-//   musicShelfRenderer) y no hay datos reales de moods que mostrar.
-// Si el servidor llega a traerlas, se agregan con los valores de
-// BitChord ya documentados arriba.

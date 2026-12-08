@@ -9,6 +9,7 @@ import android.os.Environment
 import android.provider.MediaStore
 import android.webkit.MimeTypeMap
 import com.example.LiquidDropApp
+import com.example.model.AudioFormatOption
 import com.example.model.DownloadConfig
 import com.example.model.DownloadMode
 import com.example.model.MediaItem
@@ -1009,6 +1010,12 @@ class YoutubeDlRepository(private val context: Context) {
             result.lists.firstOrNull { item ->
                 item.channel == "Artista" && isExactArtistMatch(item.title, name)
             }?.browseId
+                // (v1.12.0): si YTM no marca el resultado como
+                // "Artista", aceptar cualquier CANAL (browseId UC)
+                // cuyo título sea el nombre exacto.
+                ?: result.lists.firstOrNull { item ->
+                    item.browseId.startsWith("UC") && isExactArtistMatch(item.title, name)
+                }?.browseId
         }
         found.onSuccess { id ->
             synchronized(artistPageIdCache) { artistPageIdCache[name] = id }
@@ -2727,6 +2734,20 @@ class YoutubeDlRepository(private val context: Context) {
                         else -> "0"
                     }
                     addOption("--audio-quality", qualityFlag)
+                    // Profundidad de bits FLAC (v1.12.0): se pasa a
+                    // ffmpeg con --postprocessor-args. Mapeo según el
+                    // codificador FLAC de ffmpeg (flacenc.c): s16 →
+                    // 16 bit; s32 + bits_per_raw_sample 24 → 24 bit;
+                    // 32 bit es EXPERIMENTAL en ffmpeg y exige
+                    // -strict experimental + bits_per_raw_sample 32.
+                    if (config.audioFormat == AudioFormatOption.FLAC) {
+                        val ppArgs = when (config.flacBitDepth) {
+                            24 -> "-sample_fmt s32 -bits_per_raw_sample 24"
+                            32 -> "-sample_fmt s32 -bits_per_raw_sample 32 -strict experimental"
+                            else -> "-sample_fmt s16"
+                        }
+                        addOption("--postprocessor-args", "ffmpeg:$ppArgs")
+                    }
                 }
 
                 if (config.embedMetadata) {
@@ -2741,16 +2762,7 @@ class YoutubeDlRepository(private val context: Context) {
                     }
                 }
 
-                // Título forzado (v1.12.0, descargas de
-                // Spotify/Deezer): el nombre de archivo es el título
-                // de la fuente externa, saneado; si no viene, el de
-                // YouTube de siempre.
-                val outputTemplate = config.titleOverride
-                    ?.let { sanitizeFileName(it) }
-                    ?.takeIf { it.isNotBlank() }
-                    ?.let { "${stagingDir.absolutePath}/$it.%(ext)s" }
-                    ?: "${stagingDir.absolutePath}/%(title).80s.%(ext)s"
-                addOption("-o", outputTemplate)
+                addOption("-o", "${stagingDir.absolutePath}/%(title).80s.%(ext)s")
             }
 
             AppLog.logAction(
@@ -2780,14 +2792,6 @@ class YoutubeDlRepository(private val context: Context) {
         runCatching {
             YoutubeDL.getInstance().destroyProcessById(downloadId)
         }
-    }
-
-    // Nombre de archivo seguro (v1.12.0): sin los caracteres que
-    // prohíben los filesystems ni "%" (que yt-dlp interpretaría como
-    // plantilla en el -o), recortado a 80 caracteres.
-    private fun sanitizeFileName(raw: String): String {
-        val cleaned = raw.replace(Regex("""[/\\:*?"<>|%]"""), "").trim()
-        return cleaned.take(80).trim()
     }
 
     private fun parseEntries(dump: YtDlpDumpDto): List<MediaItem> {
@@ -2984,28 +2988,64 @@ fun normalizedArtistName(raw: String): String =
 
 // Si un resultado de búsqueda es el artista pedido, exactamente
 // (BitChord isExactArtistMatch). Un nombre vacío no acepta nada.
+// (v1.12.0): también se compara sin espacios — los canales VEVO
+// pegan el nombre ("TaylorSwiftVEVO" → "TaylorSwift") y sin eso
+// casi ningún artista resolvía.
 fun isExactArtistMatch(answer: String, wanted: String): Boolean {
     val name = normalizedArtistName(wanted)
     if (name.isEmpty()) return false
-    return normalizedArtistName(answer) == name
+    val ans = normalizedArtistName(answer)
+    if (ans == name) return true
+    return ans.replace(" ", "") == name.replace(" ", "")
 }
 
+// (v1.12.0): más separadores reales de los créditos de YTM —
+// "featuring", "con", "vs."/"versus", "×", "·", "•", "+", comas
+// de ancho completo (、，) y "&" de ancho completo (＆) — además de
+// los que ya había (, & ; / and y x with feat. ft.).
 private val ARTIST_NAME_SEPARATORS = Regex(
-    """\s*(?:,|&|;|/|\s+and\s+|\s+y\s+|\s+x\s+|\s+with\s+|\s+feat\.?\s+|\s+ft\.?\s+)\s*""",
+    """\s*(?:,|&|;|/|×|·|•|、|，|＆|\s+and\s+|\s+y\s+|\s+x\s+|\s+with\s+|\s+con\s+|\s+feat\.?\s+|\s+featuring\s+|\s+ft\.?\s+|\s+vs\.?\s+|\s+versus\s+|\s+\+\s+)\s*""",
     RegexOption.IGNORE_CASE
 )
 
-// Nombres de artista de una cadena de crédito (v1.11.0, punto 6):
-// "Artista", "Artista And Artista", "Artista, Artista", "Artista,
-// Artista, Artista, Artista and Artista". Se corta también el sufijo
-// " • ..." que traen los subtítulos de YTM ("Artista • 3:12").
+// Segmentos finales de un subtítulo de YTM que NO son artistas:
+// año, duración o tipo de lanzamiento.
+private val NON_ARTIST_SEGMENT = Regex(
+    """(?i)^(\d{4}|\d+:\d{2}|álbum|album|sencillo|single|ep|playlist|compilación|compilation|video|vídeo)$"""
+)
+
+// Limpieza de un nombre de artista (v1.12.0): quita el sufijo
+// " - Topic" de los canales autogenerados de YouTube ("Artista -
+// Topic" es el canal, el artista es "Artista"), el sufijo VEVO y
+// los paréntesis/corchetes que deja "(feat. X)".
+private fun cleanArtistName(raw: String): String {
+    var name = raw.trim()
+    name = name.removeSuffix(" - Topic").removeSuffix(" – Topic")
+    if (name.endsWith("VEVO", ignoreCase = true) && name.length > 4) {
+        name = name.dropLast(4).trim()
+    }
+    name = name.trimStart('(', '[', '“', '"').trimEnd(')', ']', '”', '"')
+    return name.trim()
+}
+
+// Nombres de artista de una cadena de crédito (v1.11.0, punto 6;
+// v1.12.0: por qué casi ninguno era tocable): los subtítulos de YTM
+// separan con " • " ("Artista1 • Artista2 • Álbum • 2024") y el
+// código viejo cortaba en el PRIMER " • ", así que el 2º artista en
+// adelante se perdía; además "Artista - Topic" y "(feat. X)" no se
+// limpiaban y el match exacto fallaba. Ahora los segmentos
+// iniciales " • " son artistas (se tiran solo los finales que son
+// año/duración/tipo) y cada grupo se parte por los separadores.
 // Cada nombre es un enlace a SU artista (se resuelve por nombre con
 // findArtistPageId); el que no resuelve se muestra sin enlace.
 fun splitArtistNames(channel: String): List<String> {
-    val clean = channel.substringBefore(" • ").trim()
-    if (clean.isEmpty()) return emptyList()
-    return clean.split(ARTIST_NAME_SEPARATORS)
-        .map { it.trim() }
+    if (channel.isBlank()) return emptyList()
+    val segments = channel.split(" • ").map { it.trim() }.filter { it.isNotEmpty() }
+    if (segments.isEmpty()) return emptyList()
+    val artistSegments = segments.dropLastWhile { NON_ARTIST_SEGMENT.matches(it) }
+    val groups = if (artistSegments.isEmpty()) segments.take(1) else artistSegments
+    return groups.flatMap { it.split(ARTIST_NAME_SEPARATORS) }
+        .map { cleanArtistName(it) }
         .filter { it.isNotEmpty() }
         .distinct()
 }

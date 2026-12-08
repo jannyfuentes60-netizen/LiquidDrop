@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import android.webkit.MimeTypeMap
 import androidx.compose.foundation.background
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -45,6 +46,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -60,6 +62,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import coil.compose.AsyncImage
 import com.example.R
+import com.example.ui.components.mornyePress
 import com.example.data.local.DownloadEntity
 import com.example.model.DownloadMode
 import com.example.model.DownloadStatus
@@ -249,6 +252,14 @@ private fun DownloadFlatCard(
     // backdrop graba). La fallida se queda en Surface roja para que
     // el error no se pierda entre el vidrio.
     val body: @Composable () -> Unit = {
+        // Press Mornye (v1.12.0): cada botón de la tarjeta responde con
+        // escala/rebote; la fuente se comparte con el botón.
+        val cancelSource = remember { MutableInteractionSource() }
+        val deleteSource = remember { MutableInteractionSource() }
+        val playSource = remember { MutableInteractionSource() }
+        val openSource = remember { MutableInteractionSource() }
+        val shareSource = remember { MutableInteractionSource() }
+        val retrySource = remember { MutableInteractionSource() }
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -322,7 +333,10 @@ private fun DownloadFlatCard(
                 if (isActive) {
                     IconButton(
                         onClick = onCancel,
-                        modifier = Modifier.testTag("cancel_download_${record.id}")
+                        interactionSource = cancelSource,
+                        modifier = Modifier
+                            .mornyePress(cancelSource)
+                            .testTag("cancel_download_${record.id}")
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Close,
@@ -333,7 +347,10 @@ private fun DownloadFlatCard(
                 } else {
                     IconButton(
                         onClick = onDelete,
-                        modifier = Modifier.testTag("delete_download_${record.id}")
+                        interactionSource = deleteSource,
+                        modifier = Modifier
+                            .mornyePress(deleteSource)
+                            .testTag("delete_download_${record.id}")
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Delete,
@@ -411,7 +428,10 @@ private fun DownloadFlatCard(
                         FilledTonalButton(
                             onClick = onPlay,
                             contentPadding = PaddingValues(horizontal = 12.dp),
-                            modifier = Modifier.height(36.dp)
+                            interactionSource = playSource,
+                            modifier = Modifier
+                                .height(36.dp)
+                                .mornyePress(playSource)
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.PlayArrow,
@@ -427,7 +447,10 @@ private fun DownloadFlatCard(
                         FilledTonalButton(
                             onClick = onOpen,
                             contentPadding = PaddingValues(horizontal = 12.dp),
-                            modifier = Modifier.height(36.dp)
+                            interactionSource = openSource,
+                            modifier = Modifier
+                                .height(36.dp)
+                                .mornyePress(openSource)
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.OpenInNew,
@@ -443,7 +466,10 @@ private fun DownloadFlatCard(
                         FilledTonalButton(
                             onClick = onShare,
                             contentPadding = PaddingValues(horizontal = 12.dp),
-                            modifier = Modifier.height(36.dp)
+                            interactionSource = shareSource,
+                            modifier = Modifier
+                                .height(36.dp)
+                                .mornyePress(shareSource)
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Share,
@@ -487,7 +513,10 @@ private fun DownloadFlatCard(
                     FilledTonalButton(
                         onClick = onRetry,
                         contentPadding = PaddingValues(horizontal = 12.dp),
-                        modifier = Modifier.height(36.dp)
+                        interactionSource = retrySource,
+                        modifier = Modifier
+                            .height(36.dp)
+                            .mornyePress(retrySource)
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Refresh,

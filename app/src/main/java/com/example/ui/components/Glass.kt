@@ -1,6 +1,8 @@
 package com.example.ui.components
 
 import android.os.Build
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.shape.CornerBasedShape
@@ -8,11 +10,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.graphics.drawscope.DrawScope
@@ -43,6 +47,15 @@ import com.example.ui.backdrop.shadow.Shadow
 // vidrio vuelve a dibujar su rebanada de ahí con blur + lente + tinte.
 // El vidrio NUNCA va dentro de lo que difumina (sería un bucle) — las
 // superficies son hermanas del contenido, dibujadas después de él.
+//
+// (v1.12.0) Los PRESETS son los de Mornye (LGPL-3.0-only, Copyright
+// 2026 zarzet, mornyeapp/Mornye): tintes, saturación, frost,
+// thickness y brillo de borde (ver MORNYE_* abajo). La refracción
+// paraxial de Mornye (displacement = -(n-1)*normalLen*baseHeight,
+// baseHeight = thickness×8) se aproxima con la lente de Kyant:
+// altura y desplazamiento = thickness × 0.5. El blur 0.6 de Mornye
+// es un factor de su shader; aquí equivale al blur de 8 dp del
+// backdrop (misma lectura visual). Atribución completa en NOTICE.
 //
 // MODO SEGURO (el A07 es gama baja): sin RenderEffect (API < 31) o
 // sin backdrop, la superficie cae a un fondo sólido — nunca crashear.
@@ -113,13 +126,23 @@ internal val LocalGlassExport = compositionLocalOf<LayerBackdrop?> { null }
  */
 fun isGlassSupported(sdkInt: Int = Build.VERSION.SDK_INT): Boolean = sdkInt >= Build.VERSION_CODES.S
 
-/** Valores de BitChord, medidos contra Apple Music (sin sliders). */
-private const val VIBRANCY = 1f
+/**
+ * Presets de vidrio de Mornye (LGPL-3.0-only, mornyeapp/Mornye):
+ * tinte claro 0x87F8F8F8, oscuro 0x1FFFFFFF (el alfa YA es la
+ * opacidad: 0x87 ≈ 0.53 en claro, 0x1F ≈ 0.12 en oscuro, con
+ * bodyShade 0.55 en oscuro); saturación 2.1 en claro / 1.4 en
+ * oscuro; frost 8; thickness 32 (la lente es thickness × 0.5);
+ * n = 1.24. Los valores viejos de BitChord (blur 8, lente 24 dp,
+ * tinte 0.4) se reemplazan por estos.
+ */
+private const val MORNYE_TINT_LIGHT = 0x87F8F8F8
+private const val MORNYE_TINT_DARK = 0x1FFFFFFF
+private const val MORNYE_SATURATION_LIGHT = 2.1f
+private const val MORNYE_SATURATION_DARK = 1.4f
+private const val MORNYE_FROST_DP = 8f
+private const val MORNYE_THICKNESS_DP = 32f
+private const val MORNYE_LENS_FACTOR = 0.5f
 private const val BLUR_RADIUS_DP = 8f
-private const val LENS_HEIGHT = 0.5f
-private const val LENS_AMOUNT = 0.5f
-private const val LENS_MAX_DP = 48f
-private const val SURFACE_OPACITY = 0.4f
 
 /**
  * Fracción de resolución a la que el vidrio graba y procesa su
@@ -130,14 +153,33 @@ private const val GLASS_RESOLUTION_SCALE = 0.33f
 
 /**
  * Sin lente que doble lo de atrás, el esmerilado solo tiene que romper
- * el texto de la página: el doble de radio y una grabación aún menor.
+ * el texto de la página: el radio es el frost de Mornye (8 dp) y una
+ * grabación aún menor.
  */
-private const val FROST_BLUR_RADIUS_DP = 16f
+private const val FROST_BLUR_RADIUS_DP = MORNYE_FROST_DP
 private const val FROST_RESOLUTION_SCALE = 0.25f
 
-/** El filete de 0.5dp blanco 10% del borde de cada superficie. */
+/** El filete de 0.5dp del borde de cada superficie. */
 val GLASS_EDGE_WIDTH = 0.5.dp
+/** Color de borde viejo (uniforme blanco 10%): lo reemplaza el
+ * degradado vertical de Mornye (mornyeRimBrush). Se conserva por
+ * compatibilidad, sin uso. */
+@Deprecated("Usar mornyeRimBrush()")
 val GLASS_EDGE_COLOR = Color.White.copy(alpha = 0.10f)
+
+/**
+ * Brillo de borde de Mornye: degradado vertical con paradas
+ * [0, 0.14, 0.5, 0.86, 1] y alfas 0x40 / 0x0d / negro 0x0a / 0x0d /
+ * 0x26 — luz arriba, sombra suave al centro, luz abajo. [amount]
+ * anima el borde al cambiar el modo de vidrio (FULL 1 → FROST 0.6).
+ */
+fun mornyeRimBrush(amount: Float = 1f): Brush = Brush.verticalGradient(
+    0.00f to Color.White.copy(alpha = 0.25f * amount),
+    0.14f to Color.White.copy(alpha = 0.05f * amount),
+    0.50f to Color.Black.copy(alpha = 0.04f * amount),
+    0.86f to Color.White.copy(alpha = 0.05f * amount),
+    1.00f to Color.White.copy(alpha = 0.15f * amount)
+)
 
 /**
  * Color del contenido sobre una superficie de vidrio. El vidrio muestra
@@ -259,21 +301,39 @@ fun Modifier.liquidGlass(
     backdrop: Backdrop? = null,
 ): Modifier {
     // OFF (interruptor de Ajustes): sólido, sin vidrio. FROST
-    // (desplazando una lista): sin lente, solo esmerilado 16dp @ 0.25.
+    // (desplazando una lista): sin lente, solo esmerilado 8dp @ 0.25.
     val glassMode = LocalGlassMode.current
     val effectiveFrost = frost || glassMode == GlassMode.FROST
+    // (v1.12.0) Animación del vidrio: al cambiar el modo, el tinte
+    // y el borde se funden en 250 ms (FULL 1 → FROST 0.6). Solo se
+    // anima la superficie (un drawRect barato): el blur y la lente
+    // cambian de golpe como antes, para no reconstruir el
+    // RenderEffect en cada frame del scroll.
+    val modeAmount by animateFloatAsState(
+        targetValue = when (glassMode) {
+            GlassMode.FULL -> 1f
+            GlassMode.FROST -> 0.6f
+            GlassMode.OFF -> 0f
+        },
+        animationSpec = tween(250),
+        label = "glassModeAmount"
+    )
     val density = LocalDensity.current
     val resolutionScale = if (effectiveFrost) FROST_RESOLUTION_SCALE else GLASS_RESOLUTION_SCALE
     val blurRadiusDp = if (effectiveFrost) FROST_BLUR_RADIUS_DP else BLUR_RADIUS_DP
     val blurPx = with(density) { blurRadiusDp.dp.toPx() } * resolutionScale
-    val lensHeightPx = with(density) { (LENS_HEIGHT * LENS_MAX_DP).dp.toPx() } * resolutionScale
-    val lensAmountPx = with(density) { (LENS_AMOUNT * LENS_MAX_DP).dp.toPx() } * resolutionScale
-    val themeTint = if (MaterialTheme.colorScheme.surface.luminance() > 0.5f) {
-        Color(0xFFFAFAFA)
-    } else {
-        Color(0xFF121212)
-    }
-    val surfaceTintColor = surfaceTint ?: themeTint.copy(alpha = SURFACE_OPACITY)
+    val lensHeightPx = with(density) {
+        (MORNYE_LENS_FACTOR * MORNYE_THICKNESS_DP).dp.toPx()
+    } * resolutionScale
+    val lensAmountPx = with(density) {
+        (MORNYE_LENS_FACTOR * MORNYE_THICKNESS_DP).dp.toPx()
+    } * resolutionScale
+    val isLight = MaterialTheme.colorScheme.surface.luminance() > 0.5f
+    val themeTint = if (isLight) Color(MORNYE_TINT_LIGHT) else Color(MORNYE_TINT_DARK)
+    val saturation = if (isLight) MORNYE_SATURATION_LIGHT else MORNYE_SATURATION_DARK
+    val surfaceTintColor = (surfaceTint ?: themeTint).copy(
+        alpha = (surfaceTint?.alpha ?: themeTint.alpha) * (0.4f + 0.6f * modeAmount)
+    )
     // (v1.11.0, punto 9): las lambdas que se pasan a drawBackdrop se
     // recuerdan por sus entradas reales y se calculan ANTES de los
     // retornos tempranos (si no, el remember quedaría condicional).
@@ -284,9 +344,9 @@ fun Modifier.liquidGlass(
     // arrastraba hasta soltarla.
     val rememberedShape = remember(shape) { { shape } }
     val rememberedEffects: BackdropEffectScope.() -> Unit =
-        remember(blurPx, lensHeightPx, lensAmountPx, effectiveFrost) {
+        remember(blurPx, lensHeightPx, lensAmountPx, effectiveFrost, saturation) {
             {
-                colorControls(saturation = 1f + 0.5f * VIBRANCY)
+                colorControls(saturation = saturation)
                 blur(blurPx)
                 if (!effectiveFrost && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                     lens(
@@ -306,11 +366,11 @@ fun Modifier.liquidGlass(
     }
     if (!LocalLiquidGlassEnabled.current || !isGlassSupported() || glassMode == GlassMode.OFF) {
         return background(MaterialTheme.colorScheme.surface, shape)
-            .border(GLASS_EDGE_WIDTH, GLASS_EDGE_COLOR, shape)
+            .border(GLASS_EDGE_WIDTH, mornyeRimBrush(), shape)
     }
     val sampledBackdrop = backdrop ?: LocalAppBackdrop.current
         ?: return background(MaterialTheme.colorScheme.surface, shape)
-            .border(GLASS_EDGE_WIDTH, GLASS_EDGE_COLOR, shape)
+            .border(GLASS_EDGE_WIDTH, mornyeRimBrush(), shape)
     val exportedBackdrop = LocalGlassExport.current
 
     return drawBackdrop(
@@ -349,11 +409,12 @@ fun Modifier.menuFrost(
     backdrop: Backdrop? = null,
 ): Modifier {
     val dark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+    // (v1.12.0) Losa de menú con el tinte de panel de Mornye (0.60
+    // en ambos temas) y su saturación (2.1 claro / 1.4 oscuro).
     val fill = if (dark) Color(0xFF1C1C1E).copy(alpha = 0.60f)
-        else Color(0xFFF6F6F7).copy(alpha = 0.72f)
+        else Color(0xFFF6F6F7).copy(alpha = 0.60f)
     val solid = if (dark) Color(0xFF1C1C1E) else Color(0xFFF6F6F7)
-    val rim = if (dark) Color.White.copy(alpha = 0.10f)
-        else Color.Black.copy(alpha = 0.06f)
+    val rim = mornyeRimBrush()
     val shadowed: Modifier = shadow(
         elevation = 24.dp,
         shape = shape,
@@ -365,12 +426,14 @@ fun Modifier.menuFrost(
     val density = LocalDensity.current
     val blurPx = with(density) { 24.dp.toPx() } * 0.25f
     val rememberedShape = remember(shape) { { shape } }
-    val rememberedEffects: BackdropEffectScope.() -> Unit = remember(blurPx) {
-        {
-            colorControls(saturation = 1.8f)
-            blur(blurPx)
+    val menuSaturation = if (dark) MORNYE_SATURATION_DARK else MORNYE_SATURATION_LIGHT
+    val rememberedEffects: BackdropEffectScope.() -> Unit =
+        remember(blurPx, menuSaturation) {
+            {
+                colorControls(saturation = menuSaturation)
+                blur(blurPx)
+            }
         }
-    }
     val rememberedSurface: DrawScope.() -> Unit = remember(fill) {
         { drawRect(fill) }
     }
@@ -411,15 +474,15 @@ fun Modifier.lightweightLiquidGlass(
     }
     val useGlass = LocalLiquidGlassEnabled.current && isGlassSupported()
     val glassTint = if (MaterialTheme.colorScheme.surface.luminance() > 0.5f) {
-        Color(0xFFFAFAFA)
+        Color(MORNYE_TINT_LIGHT)
     } else {
-        Color(0xFF121212)
+        Color(MORNYE_TINT_DARK)
     }
     val shapeProvider = ShapeProvider { shape }
 
     return clip(shape)
         .background(
-            color = if (useGlass) glassTint.copy(alpha = SURFACE_OPACITY) else fallbackColor,
+            color = if (useGlass) glassTint else fallbackColor,
             shape = shape,
         )
         .then(
@@ -432,7 +495,7 @@ fun Modifier.lightweightLiquidGlass(
                 Modifier
             },
         )
-        .border(GLASS_EDGE_WIDTH, GLASS_EDGE_COLOR, shape)
+        .border(GLASS_EDGE_WIDTH, mornyeRimBrush(), shape)
 }
 
 /**

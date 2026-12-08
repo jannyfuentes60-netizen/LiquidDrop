@@ -1,10 +1,16 @@
 package com.example.ui.components
 
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -13,6 +19,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -22,9 +29,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -32,7 +37,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
@@ -44,7 +51,11 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
 
 /**
  * Flat Material 3 Expressive connected mode selector with spring corner morphing.
@@ -89,49 +100,42 @@ fun <T> ExpressiveModeToggleGroup(
                 )
                 else -> RoundedCornerShape(innerCorner)
             }
-            val containerColor by animateColorAsState(
-                targetValue = if (checked) {
-                    MaterialTheme.colorScheme.primaryContainer
-                } else {
-                    MaterialTheme.colorScheme.surfaceContainerHigh
-                },
-                label = "mode_bg"
-            )
-            val contentColor by animateColorAsState(
-                targetValue = if (checked) {
-                    MaterialTheme.colorScheme.onPrimaryContainer
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                },
-                label = "mode_fg"
-            )
-
-            // (v1.11.0, punto 7) Vidrio en los segmentos: el no
-            // seleccionado es vidrio LIGERO (tinte translúcido +
-            // highlight + filete, sin muestrear backdrop) y el
-            // seleccionado conserva su relleno primaryContainer y
-            // solo suma el filete de vidrio, para que la selección
-            // siga distinguiéndose. Vidrio real (liquidGlass) NO:
-            // los segmentos viven SOBRE superficies de vidrio (la
-            // hoja de descarga) y muestrear el backdrop de app les
-            // haría mostrar la página de atrás como agujeros en la
-            // hoja. Con el vidrio en OFF, lightweightLiquidGlass
-            // usa containerColor: se ve exactamente como antes.
-            Surface(
-                onClick = { onItemSelected(item) },
-                shape = shape,
-                color = if (checked) containerColor else Color.Transparent,
-                contentColor = contentColor,
-                tonalElevation = 0.dp,
-                shadowElevation = 0.dp,
+            // (v1.12.0, iOS 27): sin Surface ni colores tonales de
+            // Material 3. Segmento seleccionado = píldora sólida con
+            // el acento de la app; no seleccionado = vidrio ligero
+            // (tinte translúcido + highlight + filete, sin muestrear
+            // backdrop — los segmentos viven SOBRE la hoja de vidrio
+            // y el vidrio real les mostraría la página de atrás como
+            // agujeros). Con el vidrio en OFF, el fallback es el
+            // relleno translúcido de antes.
+            val contentColor = if (checked) MaterialTheme.colorScheme.onPrimary
+            else MaterialTheme.colorScheme.onSurfaceVariant
+            val pressSource = remember { MutableInteractionSource() }
+            Box(
                 modifier = Modifier
                     .weight(1f)
                     .height(48.dp)
                     .testTag("${testTagPrefix}_$index")
                     .then(
-                        if (checked) Modifier.liquidGlassRim(shape)
-                        else Modifier.lightweightLiquidGlass(shape, containerColor)
+                        if (checked) {
+                            Modifier
+                                .clip(shape)
+                                .background(MaterialTheme.colorScheme.primary, shape)
+                                .liquidGlassRim(shape)
+                        } else {
+                            Modifier.lightweightLiquidGlass(
+                                shape,
+                                MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
+                            )
+                        }
                     )
+                    .mornyePress(pressSource)
+                    .clickable(
+                        interactionSource = pressSource,
+                        indication = null,
+                        onClick = { onItemSelected(item) }
+                    ),
+                contentAlignment = Alignment.Center
             ) {
                 Row(
                     horizontalArrangement = Arrangement.Center,
@@ -141,6 +145,7 @@ fun <T> ExpressiveModeToggleGroup(
                     Icon(
                         imageVector = iconProvider(item),
                         contentDescription = null,
+                        tint = contentColor,
                         modifier = Modifier.size(18.dp)
                     )
                     Spacer(modifier = Modifier.width(8.dp))
@@ -148,6 +153,7 @@ fun <T> ExpressiveModeToggleGroup(
                         text = labelProvider(item),
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = if (checked) FontWeight.Bold else FontWeight.Medium,
+                        color = contentColor,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -177,44 +183,36 @@ fun ExpressiveSelectableChip(
         ),
         label = "chip_corner"
     )
-    val containerColor by animateColorAsState(
-        targetValue = if (selected) {
-            MaterialTheme.colorScheme.primaryContainer
-        } else {
-            MaterialTheme.colorScheme.surfaceContainerHigh
-        },
-        label = "chip_container"
-    )
-    val contentColor by animateColorAsState(
-        targetValue = if (selected) {
-            MaterialTheme.colorScheme.onPrimaryContainer
-        } else {
-            MaterialTheme.colorScheme.onSurfaceVariant
-        },
-        label = "chip_content"
-    )
-
-    // (v1.11.0, punto 7) Vidrio ligero como en los segmentos del
-    // toggle (ver ExpressiveModeToggleGroup): el no seleccionado es
-    // tinte translúcido + highlight + filete sin muestrear backdrop
-    // — los chips viven sobre la hoja de vidrio y el vidrio real les
-    // mostraría la página de atrás — y el seleccionado conserva su
-    // relleno primaryContainer con solo el filete de vidrio. Con el
-    // vidrio en OFF, el fallback es el color plano de antes.
+    // (v1.12.0, iOS 27): sin Surface ni colores tonales de
+    // Material 3. Chip seleccionado = acento sólido; no seleccionado
+    // = vidrio ligero (mismo motivo que en el toggle).
+    val contentColor = if (selected) MaterialTheme.colorScheme.onPrimary
+    else MaterialTheme.colorScheme.onSurfaceVariant
     val chipShape = RoundedCornerShape(cornerRadius)
-    Surface(
-        onClick = onClick,
-        shape = chipShape,
-        color = if (selected) containerColor else Color.Transparent,
-        contentColor = contentColor,
-        tonalElevation = 0.dp,
-        shadowElevation = 0.dp,
+    val pressSource = remember { MutableInteractionSource() }
+    Box(
         modifier = modifier
             .height(44.dp)
             .then(
-                if (selected) Modifier.liquidGlassRim(chipShape)
-                else Modifier.lightweightLiquidGlass(chipShape, containerColor)
+                if (selected) {
+                    Modifier
+                        .clip(chipShape)
+                        .background(MaterialTheme.colorScheme.primary, chipShape)
+                        .liquidGlassRim(chipShape)
+                } else {
+                    Modifier.lightweightLiquidGlass(
+                        chipShape,
+                        MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
+                    )
+                }
             )
+            .mornyePress(pressSource)
+            .clickable(
+                interactionSource = pressSource,
+                indication = null,
+                onClick = onClick
+            ),
+        contentAlignment = Alignment.Center
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 14.dp),
@@ -225,6 +223,7 @@ fun ExpressiveSelectableChip(
                 Icon(
                     imageVector = leadingIcon,
                     contentDescription = null,
+                    tint = contentColor,
                     modifier = Modifier.size(16.dp)
                 )
                 Spacer(modifier = Modifier.width(6.dp))
@@ -233,6 +232,7 @@ fun ExpressiveSelectableChip(
                 text = label,
                 style = MaterialTheme.typography.labelLarge,
                 fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                color = contentColor,
                 maxLines = 1
             )
             if (!subLabel.isNullOrBlank()) {
@@ -350,7 +350,7 @@ fun IosSwitch(
     )
     Box(
         modifier = modifier
-            .minimumInteractiveComponentSize()
+            .defaultMinSize(minHeight = 48.dp)
             .size(width = 64.dp, height = 28.dp)
             .graphicsLayer { alpha = if (enabled) 1f else 0.45f }
             .clip(RoundedCornerShape(percent = 50))
@@ -383,5 +383,101 @@ fun IosSwitch(
                 .clip(RoundedCornerShape(percent = 50))
                 .background(Color.White)
         )
+    }
+}
+
+/**
+ * Indicador de carga estilo iOS (v1.12.0): 12 rayos que se apagan
+ * en secuencia, como el UIActivityIndicatorView. Sin Material 3.
+ */
+@Composable
+fun IosSpinner(
+    modifier: Modifier = Modifier,
+    color: Color = MaterialTheme.colorScheme.primary,
+    size: Dp = 20.dp
+) {
+    val transition = rememberInfiniteTransition(label = "iosSpinner")
+    val head by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 12f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 900, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "iosSpinnerHead"
+    )
+    Canvas(modifier = modifier.size(size)) {
+        val cx = size.width / 2f
+        val cy = size.height / 2f
+        val rOuter = size.minDimension / 2f
+        val rInner = rOuter * 0.62f
+        val stroke = (size.minDimension * 0.11f).coerceAtLeast(1.5.dp.toPx())
+        for (i in 0 until 12) {
+            val age = ((head - i) % 12f + 12f) % 12f
+            val alpha = 1f - (age / 12f) * 0.85f
+            val angle = (i * 30f - 90f) * (PI / 180f)
+            val cosA = cos(angle).toFloat()
+            val sinA = sin(angle).toFloat()
+            drawLine(
+                color = color.copy(alpha = alpha),
+                start = Offset(cx + cosA * rInner, cy + sinA * rInner),
+                end = Offset(cx + cosA * rOuter, cy + sinA * rOuter),
+                strokeWidth = stroke,
+                cap = StrokeCap.Round
+            )
+        }
+    }
+}
+
+/**
+ * Botón primario estilo iOS 27 (v1.12.0): píldora sólida con el
+ * color de acento de la app y press con rebote (mornyePress).
+ * Sin Material 3.
+ */
+@Composable
+fun IosGlassButton(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    icon: ImageVector? = null,
+    enabled: Boolean = true
+) {
+    val source = remember { MutableInteractionSource() }
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(56.dp)
+            .clip(RoundedCornerShape(20.dp))
+            .background(MaterialTheme.colorScheme.primary)
+            .mornyePress(source)
+            .clickable(
+                interactionSource = source,
+                indication = null,
+                enabled = enabled,
+                onClick = onClick
+            )
+            .graphicsLayer { alpha = if (enabled) 1f else 0.5f },
+        contentAlignment = Alignment.Center
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center
+        ) {
+            if (icon != null) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onPrimary,
+                    modifier = Modifier.size(20.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+            }
+            Text(
+                text = text,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onPrimary
+            )
+        }
     }
 }

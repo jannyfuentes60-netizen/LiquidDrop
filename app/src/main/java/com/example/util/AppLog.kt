@@ -1,10 +1,12 @@
 package com.example.util
 
+import android.app.ActivityManager
 import android.content.ContentValues
 import android.content.Context
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.os.Process
 import android.provider.MediaStore
 import android.util.Log
 import java.io.File
@@ -62,8 +64,21 @@ object AppLog {
 
     /**
      * Instala el handler global de excepciones no controladas. Escribe el
-     * fallo en crash.log (y una línea en last_action.log) y después deja
-     * que el handler anterior haga lo normal (mostrar el diálogo de cierre).
+     * fallo en crash.log (y una línea en last_action.log) y después:
+     *
+     * - App en PRIMER PLANO o visible: deja que el handler anterior haga
+     *   lo normal (mostrar el diálogo de cierre) — el usuario está
+     *   mirando y tiene que enterarse.
+     * - App en SEGUNDO PLANO (v1.12.0): mata el proceso en silencio con
+     *   killProcess, SIN delegar al handler anterior. Sin esto, un crash
+     *   al restaurar el proceso tras una muerte por falta de RAM (el
+     *   sistema reinicia el servicio de reproducción y algo falla al
+     *   arrancar) se convierte en el diálogo "PocoyiTUBE Music continúa
+     *   fallando": el sistema lo muestra cuando la app muere y vuelve a
+     *   fallar al reiniciarse. Matar el proceso directamente NO es un
+     *   crash para el sistema (no hay diálogo, no hay "keeps stopping"),
+     *   así que el cierre por RAM es limpio: solo se cierra y ya. El
+     *   fallo queda igual registrado en crash.log para diagnosticarlo.
      */
     fun installCrashHandler(context: Context) {
         val appContext = context.applicationContext
@@ -77,8 +92,28 @@ object AppLog {
                         "${throwable::class.java.simpleName}: ${throwable.message}"
                 )
             }
-            previous?.uncaughtException(thread, throwable)
+            if (isAppInForeground(appContext)) {
+                previous?.uncaughtException(thread, throwable)
+                    ?: Process.killProcess(Process.myPid())
+            } else {
+                Process.killProcess(Process.myPid())
+            }
         }
+    }
+
+    /** ¿La app está en primer plano o visible ahora mismo? */
+    private fun isAppInForeground(context: Context): Boolean {
+        val am = context.getSystemService(Context.ACTIVITY_SERVICE)
+            as? ActivityManager ?: return false
+        val pid = Process.myPid()
+        return am.runningAppProcesses?.any {
+            it.pid == pid && (
+                it.importance ==
+                    ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND ||
+                    it.importance ==
+                        ActivityManager.RunningAppProcessInfo.IMPORTANCE_VISIBLE
+                )
+        } ?: false
     }
 
     // SimpleDateFormat no es thread-safe, pero todo pasa por `lock`.

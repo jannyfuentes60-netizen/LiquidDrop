@@ -24,14 +24,17 @@ data class UserDownloadPreferences(
     val defaultAudioBitrate: String = "320K",
     val embedMetadata: Boolean = true,
     val includeSubtitles: Boolean = false,
-    // Credenciales de Spotify (v1.12.0): las pone el usuario en
-    // Ajustes, nunca hardcodeadas. Vacías = Spotify no configurado.
-    val spotifyClientId: String = "",
-    val spotifyClientSecret: String = "",
     // Vidrio líquido en barra, pastilla, mini reproductor y reproductor
     // (v1.8): apagado deja las superficies en sólido, más rápido en
     // teléfonos lentos. El esmerilado al desplazar es automático aparte.
-    val glassEnabled: Boolean = true
+    val glassEnabled: Boolean = true,
+    // Inicio estilo Mornye (v1.12.0): secciones visibles en orden
+    // (ids separados por coma; vacío = orden de fábrica).
+    val homeLayout: List<String> = emptyList(),
+    // Historial real de reproducidas (v1.12.0, Recently Played de
+    // Mornye): máx. 10, la más reciente primero. Cada entrada es
+    // id, título, canal, portada, url y duración separados por \t.
+    val recentlyPlayedRaw: String = ""
 )
 
 class UserPreferencesRepository(private val context: Context) {
@@ -44,8 +47,8 @@ class UserPreferencesRepository(private val context: Context) {
         val EMBED_METADATA = booleanPreferencesKey("embed_metadata")
         val INCLUDE_SUBTITLES = booleanPreferencesKey("include_subtitles")
         val GLASS_ENABLED = booleanPreferencesKey("glass_enabled")
-        val SPOTIFY_CLIENT_ID = stringPreferencesKey("spotify_client_id")
-        val SPOTIFY_CLIENT_SECRET = stringPreferencesKey("spotify_client_secret")
+        val HOME_LAYOUT = stringPreferencesKey("home_layout_v1")
+        val RECENTLY_PLAYED = stringPreferencesKey("recently_played_v1")
     }
 
     val preferencesFlow: Flow<UserDownloadPreferences> = context.dataStore.data.map { prefs ->
@@ -64,9 +67,19 @@ class UserPreferencesRepository(private val context: Context) {
             embedMetadata = prefs[Keys.EMBED_METADATA] ?: true,
             includeSubtitles = prefs[Keys.INCLUDE_SUBTITLES] ?: false,
             glassEnabled = prefs[Keys.GLASS_ENABLED] ?: true,
-            spotifyClientId = prefs[Keys.SPOTIFY_CLIENT_ID] ?: "",
-            spotifyClientSecret = prefs[Keys.SPOTIFY_CLIENT_SECRET] ?: ""
+            homeLayout = prefs[Keys.HOME_LAYOUT]
+                ?.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+                ?: emptyList(),
+            recentlyPlayedRaw = prefs[Keys.RECENTLY_PLAYED] ?: ""
         )
+    }
+
+    suspend fun setHomeLayout(ids: List<String>) {
+        context.dataStore.edit { it[Keys.HOME_LAYOUT] = ids.joinToString(",") }
+    }
+
+    suspend fun setRecentlyPlayed(raw: String) {
+        context.dataStore.edit { it[Keys.RECENTLY_PLAYED] = raw }
     }
 
     suspend fun setDefaultMode(mode: DownloadMode) {
@@ -99,13 +112,5 @@ class UserPreferencesRepository(private val context: Context) {
 
     suspend fun setGlassEnabled(enabled: Boolean) {
         context.dataStore.edit { it[Keys.GLASS_ENABLED] = enabled }
-    }
-
-    suspend fun setSpotifyClientId(id: String) {
-        context.dataStore.edit { it[Keys.SPOTIFY_CLIENT_ID] = id }
-    }
-
-    suspend fun setSpotifyClientSecret(secret: String) {
-        context.dataStore.edit { it[Keys.SPOTIFY_CLIENT_SECRET] = secret }
     }
 }

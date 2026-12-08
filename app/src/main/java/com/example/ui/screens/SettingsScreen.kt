@@ -28,8 +28,6 @@ import androidx.compose.material.icons.rounded.Clear
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -39,7 +37,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -48,9 +45,6 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
@@ -63,7 +57,6 @@ import com.example.ui.components.ExpressiveModeToggleGroup
 import com.example.ui.components.ExpressiveSelectableChip
 import com.example.ui.components.ExpressiveSwitchRow
 import com.example.ui.components.glassCard
-import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -78,17 +71,6 @@ fun SettingsScreen(
     onEmbedMetadataChange: (Boolean) -> Unit,
     onIncludeSubtitlesChange: (Boolean) -> Unit,
     onGlassEnabledChange: (Boolean) -> Unit,
-    // Credenciales de Spotify (v1.12.0): las pone el usuario, nunca
-    // hardcodeadas. onTestSpotifyCredentials es suspend y devuelve
-    // "OK" o el error. spotifySectionNonce > 0 abre esta pantalla
-    // filtrada a la sección de Spotify (desde el aviso de búsqueda).
-    spotifyClientId: String = "",
-    spotifyClientSecret: String = "",
-    spotifyConfigured: Boolean = false,
-    onSpotifyClientIdChange: (String) -> Unit = {},
-    onSpotifyClientSecretChange: (String) -> Unit = {},
-    onTestSpotifyCredentials: suspend () -> Result<String> = { Result.success("OK") },
-    spotifySectionNonce: Int = 0,
     onScrollingChanged: (Boolean) -> Unit = {},
     bottomContentPadding: PaddingValues = PaddingValues(bottom = 104.dp),
     modifier: Modifier = Modifier
@@ -114,20 +96,14 @@ fun SettingsScreen(
         "audio", "formato", "bitrate", "calidad", "metadatos",
         "subtítulos", "subtitulos", "vidrio", "post", "procesado"
     )
-    val showSpotify = matches(
-        "spotify", "deezer", "credenciales", "client", "secret",
-        "fuente", "fuentes"
-    )
     val showEngine = matches(
         "archivo", "archivos", "destino", "motor", "yt-dlp",
         "ffmpeg", "carpeta", "movies", "music"
     )
-
-    // Abrir en la sección Spotify (v1.12.0): desde el aviso de
-    // búsqueda se filtra por "spotify" y solo queda este grupo.
-    LaunchedEffect(spotifySectionNonce) {
-        if (spotifySectionNonce > 0) settingsQuery = "spotify"
-    }
+    val showAbout = matches(
+        "acerca", "about", "mornye", "licencia", "licencias", "créditos",
+        "creditos", "versión", "version"
+    )
 
     LazyColumn(
         state = listState,
@@ -322,23 +298,6 @@ fun SettingsScreen(
             }
         }
 
-        if (showSpotify) {
-            item {
-                SettingsGroupHeader(text = "SPOTIFY Y DEEZER")
-            }
-
-            item {
-                SpotifyCredentialsSection(
-                    spotifyClientId = spotifyClientId,
-                    spotifyClientSecret = spotifyClientSecret,
-                    spotifyConfigured = spotifyConfigured,
-                    onSpotifyClientIdChange = onSpotifyClientIdChange,
-                    onSpotifyClientSecretChange = onSpotifyClientSecretChange,
-                    onTestSpotifyCredentials = onTestSpotifyCredentials
-                )
-            }
-        }
-
         if (showEngine) {
             item {
                 SettingsGroupHeader(text = "ARCHIVOS Y MOTOR")
@@ -399,7 +358,55 @@ fun SettingsScreen(
             }
         }
 
-        if (!showDownloads && !showAudio && !showSpotify && !showEngine) {
+        // Acerca de (v1.12.0): atribución que exige la licencia
+        // LGPL-3.0 de Mornye (pantalla de inicio, liquid glass y
+        // barra inferior adaptados de su código abierto).
+        if (showAbout) {
+                item {
+                    SettingsGroupHeader(text = "ACERCA DE")
+                }
+                item {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .glassCard(
+                                shape = RoundedCornerShape(14.dp),
+                                fallbackColor = MaterialTheme.colorScheme.surfaceVariant
+                            )
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "PocoyiTUBE Music 1.12.0",
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "Partes de la pantalla de inicio, del efecto " +
+                                    "liquid glass y del comportamiento de la barra " +
+                                    "inferior están adaptadas de Mornye " +
+                                    "(https://github.com/mornyeapp/Mornye), " +
+                                    "Copyright 2026 zarzet, bajo la GNU Lesser " +
+                                    "General Public License v3.0 (LGPL-3.0-only). " +
+                                    "Ver NOTICE en el repositorio para los términos completos.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = "El efecto liquid glass usa la librería de " +
+                                    "backdrop de Kyant (Apache-2.0) y el liquid " +
+                                    "glass de liquid_glass_widgets (MIT).",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+
+        if (!showDownloads && !showAudio && !showEngine && !showAbout) {
             item {
                 MessageState(text = "Sin resultados para \"$settingsQuery\"")
             }
@@ -503,216 +510,6 @@ private fun SettingsSearchField(
                         modifier = Modifier.size(16.dp)
                     )
                 }
-            }
-        }
-    }
-}
-
-// Sección "Spotify y Deezer" (v1.12.0): Client ID y Client Secret
-// de Spotify, botón Probar y aviso de privacidad. Los campos se
-// guardan en cuanto se escribe (como los demás ajustes); el texto
-// local no se re-inicializa con el valor guardado para no borrar lo
-// que se está escribiendo mientras llega el flujo de prefs.
-@Composable
-private fun SpotifyCredentialsSection(
-    spotifyClientId: String,
-    spotifyClientSecret: String,
-    spotifyConfigured: Boolean,
-    onSpotifyClientIdChange: (String) -> Unit,
-    onSpotifyClientSecretChange: (String) -> Unit,
-    onTestSpotifyCredentials: suspend () -> Result<String>,
-    modifier: Modifier = Modifier
-) {
-    var clientIdText by remember { mutableStateOf(spotifyClientId) }
-    var secretText by remember { mutableStateOf(spotifyClientSecret) }
-    var testing by remember { mutableStateOf(false) }
-    var testMessage by remember { mutableStateOf<String?>(null) }
-    var testOk by remember { mutableStateOf(false) }
-    val scope = rememberCoroutineScope()
-
-    Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .glassCard(
-                shape = RoundedCornerShape(14.dp),
-                fallbackColor = MaterialTheme.colorScheme.surfaceVariant
-            )
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
-        ) {
-            Text(
-                text = "Spotify usa tus propias credenciales gratuitas de " +
-                    "developer.spotify.com/dashboard. Solo viven en este " +
-                    "teléfono, nunca se suben a ningún lado. Deezer no " +
-                    "necesita credenciales.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-
-            SettingsTextField(
-                label = "Client ID de Spotify",
-                placeholder = "Tu Client ID",
-                value = clientIdText,
-                onValueChange = {
-                    clientIdText = it
-                    testMessage = null
-                    onSpotifyClientIdChange(it)
-                },
-                testTag = "settings_spotify_client_id"
-            )
-
-            SettingsTextField(
-                label = "Client Secret de Spotify",
-                placeholder = "Tu Client Secret",
-                value = secretText,
-                onValueChange = {
-                    secretText = it
-                    testMessage = null
-                    onSpotifyClientSecretChange(it)
-                },
-                password = true,
-                testTag = "settings_spotify_client_secret"
-            )
-
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                FilledTonalButton(
-                    onClick = {
-                        scope.launch {
-                            testing = true
-                            testMessage = null
-                            val result = onTestSpotifyCredentials()
-                            testing = false
-                            result.fold(
-                                onSuccess = { value ->
-                                    testOk = true
-                                    testMessage =
-                                        if (value.isNotBlank() && value != "OK") {
-                                            "Credenciales correctas: $value"
-                                        } else {
-                                            "Credenciales correctas"
-                                        }
-                                },
-                                onFailure = { error ->
-                                    testOk = false
-                                    testMessage = error.message
-                                        ?: "No se pudieron probar las credenciales"
-                                }
-                            )
-                        }
-                    },
-                    enabled = !testing,
-                    modifier = Modifier
-                        .height(48.dp)
-                        .testTag("settings_spotify_test_button")
-                ) {
-                    Text(text = "Probar")
-                }
-
-                if (testing) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(20.dp),
-                        strokeWidth = 2.dp
-                    )
-                } else if (testMessage != null) {
-                    Text(
-                        text = testMessage.orEmpty(),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = if (testOk) MaterialTheme.colorScheme.primary
-                        else MaterialTheme.colorScheme.error,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-            }
-
-            Text(
-                text = if (spotifyConfigured) {
-                    "Spotify configurado"
-                } else {
-                    "Spotify sin configurar: faltan el Client ID o el Client Secret."
-                },
-                style = MaterialTheme.typography.labelMedium,
-                color = if (spotifyConfigured) MaterialTheme.colorScheme.primary
-                else MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
-    }
-}
-
-// Campo de texto de ajustes (v1.12.0): etiqueta arriba y campo de
-// 46dp con el mismo fondo y radio que el buscador de ajustes. Con
-// password, el texto va oculto.
-@Composable
-private fun SettingsTextField(
-    label: String,
-    placeholder: String,
-    value: String,
-    onValueChange: (String) -> Unit,
-    password: Boolean = false,
-    testTag: String,
-    modifier: Modifier = Modifier
-) {
-    Column(
-        modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(6.dp)
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelLarge,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        Surface(
-            shape = RoundedCornerShape(11.dp),
-            color = MaterialTheme.colorScheme.surfaceVariant,
-            tonalElevation = 0.dp,
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(46.dp)
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(start = 12.dp, end = 12.dp),
-                contentAlignment = Alignment.CenterStart
-            ) {
-                if (value.isEmpty()) {
-                    Text(
-                        text = placeholder,
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                BasicTextField(
-                    value = value,
-                    onValueChange = onValueChange,
-                    singleLine = true,
-                    textStyle = MaterialTheme.typography.bodyLarge.copy(
-                        color = MaterialTheme.colorScheme.onSurface
-                    ),
-                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                    visualTransformation = if (password) {
-                        PasswordVisualTransformation()
-                    } else {
-                        VisualTransformation.None
-                    },
-                    keyboardOptions = KeyboardOptions(
-                        keyboardType = if (password) KeyboardType.Password
-                        else KeyboardType.Text,
-                        imeAction = ImeAction.Done
-                    ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag(testTag)
-                )
             }
         }
     }
