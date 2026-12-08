@@ -24,6 +24,10 @@ data class UserDownloadPreferences(
     val defaultAudioBitrate: String = "320K",
     val embedMetadata: Boolean = true,
     val includeSubtitles: Boolean = false,
+    // Credenciales de Spotify (v1.12.0): las pone el usuario en
+    // Ajustes, nunca hardcodeadas. Vacías = Spotify no configurado.
+    val spotifyClientId: String = "",
+    val spotifyClientSecret: String = "",
     // Vidrio líquido en barra, pastilla, mini reproductor y reproductor
     // (v1.8): apagado deja las superficies en sólido, más rápido en
     // teléfonos lentos. El esmerilado al desplazar es automático aparte.
@@ -40,6 +44,8 @@ class UserPreferencesRepository(private val context: Context) {
         val EMBED_METADATA = booleanPreferencesKey("embed_metadata")
         val INCLUDE_SUBTITLES = booleanPreferencesKey("include_subtitles")
         val GLASS_ENABLED = booleanPreferencesKey("glass_enabled")
+        val SPOTIFY_CLIENT_ID = stringPreferencesKey("spotify_client_id")
+        val SPOTIFY_CLIENT_SECRET = stringPreferencesKey("spotify_client_secret")
     }
 
     val preferencesFlow: Flow<UserDownloadPreferences> = context.dataStore.data.map { prefs ->
@@ -57,7 +63,9 @@ class UserPreferencesRepository(private val context: Context) {
             defaultAudioBitrate = prefs[Keys.DEFAULT_AUDIO_BITRATE] ?: "320K",
             embedMetadata = prefs[Keys.EMBED_METADATA] ?: true,
             includeSubtitles = prefs[Keys.INCLUDE_SUBTITLES] ?: false,
-            glassEnabled = prefs[Keys.GLASS_ENABLED] ?: true
+            glassEnabled = prefs[Keys.GLASS_ENABLED] ?: true,
+            spotifyClientId = prefs[Keys.SPOTIFY_CLIENT_ID] ?: "",
+            spotifyClientSecret = prefs[Keys.SPOTIFY_CLIENT_SECRET] ?: ""
         )
     }
 
@@ -91,5 +99,13 @@ class UserPreferencesRepository(private val context: Context) {
 
     suspend fun setGlassEnabled(enabled: Boolean) {
         context.dataStore.edit { it[Keys.GLASS_ENABLED] = enabled }
+    }
+
+    suspend fun setSpotifyClientId(id: String) {
+        context.dataStore.edit { it[Keys.SPOTIFY_CLIENT_ID] = id }
+    }
+
+    suspend fun setSpotifyClientSecret(secret: String) {
+        context.dataStore.edit { it[Keys.SPOTIFY_CLIENT_SECRET] = secret }
     }
 }

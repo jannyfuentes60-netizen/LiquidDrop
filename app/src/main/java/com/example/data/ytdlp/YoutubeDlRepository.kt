@@ -2741,7 +2741,16 @@ class YoutubeDlRepository(private val context: Context) {
                     }
                 }
 
-                addOption("-o", "${stagingDir.absolutePath}/%(title).80s.%(ext)s")
+                // Título forzado (v1.12.0, descargas de
+                // Spotify/Deezer): el nombre de archivo es el título
+                // de la fuente externa, saneado; si no viene, el de
+                // YouTube de siempre.
+                val outputTemplate = config.titleOverride
+                    ?.let { sanitizeFileName(it) }
+                    ?.takeIf { it.isNotBlank() }
+                    ?.let { "${stagingDir.absolutePath}/$it.%(ext)s" }
+                    ?: "${stagingDir.absolutePath}/%(title).80s.%(ext)s"
+                addOption("-o", outputTemplate)
             }
 
             AppLog.logAction(
@@ -2771,6 +2780,14 @@ class YoutubeDlRepository(private val context: Context) {
         runCatching {
             YoutubeDL.getInstance().destroyProcessById(downloadId)
         }
+    }
+
+    // Nombre de archivo seguro (v1.12.0): sin los caracteres que
+    // prohíben los filesystems ni "%" (que yt-dlp interpretaría como
+    // plantilla en el -o), recortado a 80 caracteres.
+    private fun sanitizeFileName(raw: String): String {
+        val cleaned = raw.replace(Regex("""[/\\:*?"<>|%]"""), "").trim()
+        return cleaned.take(80).trim()
     }
 
     private fun parseEntries(dump: YtDlpDumpDto): List<MediaItem> {

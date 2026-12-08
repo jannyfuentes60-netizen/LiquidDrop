@@ -52,7 +52,11 @@ data class DownloadConfig(
     val audioFormat: AudioFormatOption,
     val selectedQuality: QualityOption,
     val embedMetadata: Boolean,
-    val includeSubtitles: Boolean
+    val includeSubtitles: Boolean,
+    // Título de archivo forzado (v1.12.0): cuando viene, el -o usa
+    // este título saneado en vez de %(title).80s. Lo usan las
+    // descargas de Spotify/Deezer (nombre de la fuente externa).
+    val titleOverride: String? = null
 )
 
 enum class DownloadStatus(val value: String) {

@@ -125,6 +125,9 @@ import com.example.ui.screens.SettingsScreen
 import com.example.ui.theme.LiquidDropTheme
 import com.example.ui.viewmodel.MainViewModel
 import com.example.ui.viewmodel.QueueOrigin
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 import kotlin.math.abs
@@ -141,6 +144,13 @@ data object DownloadsRoute
 
 @Serializable
 data object SettingsRoute
+
+// Descargas externas (v1.12.0): downloadExternalTrack espera hasta
+// que la descarga termina; si se lanzara en el scope de la pantalla,
+// al salir de la app se cancelaría la descarga. Este scope vive lo
+// que el proceso para que la descarga sobreviva como las de YouTube.
+private val externalDownloadScope =
+    CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
 private data class NavDestinationItem<T : Any>(
     val route: T,
@@ -191,6 +201,16 @@ private fun LiquidDropMainApp(viewModel: MainViewModel) {
     val playerState by viewModel.playerState.collectAsStateWithLifecycle()
     val isPlayerExpanded by viewModel.isPlayerExpanded.collectAsStateWithLifecycle()
     val lyricsState by viewModel.lyricsState.collectAsStateWithLifecycle()
+
+    // Fuentes externas (v1.12.0): fuente activa, resultados del
+    // catálogo de Spotify/Deezer y si Spotify ya tiene credenciales.
+    val searchSource by viewModel.searchSource.collectAsStateWithLifecycle()
+    val externalSearchState by viewModel.externalSearchState.collectAsStateWithLifecycle()
+    val spotifyConfigured by viewModel.spotifyConfigured.collectAsStateWithLifecycle()
+
+    // Ir a Ajustes en la sección Spotify (v1.12.0): cada aviso de
+    // "faltan credenciales" sube el nonce y Ajustes se filtra.
+    var spotifySettingsNonce by remember { mutableStateOf(0) }
 
     // Letra de la rola que suena (v1.10): se pide cuando cambia el
     // videoId de la rola actual; en locales (sin videoId) se limpia.
@@ -445,6 +465,54 @@ private fun LiquidDropMainApp(viewModel: MainViewModel) {
                                     onArtistClick = viewModel::openArtistById,
                                     onResolveArtists = viewModel::resolveArtistNames,
                                     onScrollingChanged = { isScrolling = it },
+                                    // Fuentes externas (v1.12.0).
+                                    searchSource = searchSource,
+                                    externalSearchState = externalSearchState,
+                                    userPreferences = userPrefs,
+                                    onSearchSourceChange = viewModel::setSearchSource,
+                                    onSubmitExternalQuery = viewModel::submitExternalQuery,
+                                    onResolveExternalLink = viewModel::resolveExternalLink,
+                                    onPlayExternalTrack = viewModel::playExternalTrack,
+                                    onDownloadExternalTrack = { track, mode, videoFormat, audioFormat, selectedQuality ->
+                                        externalDownloadScope.launch {
+                                            var announced = false
+                                            val result = viewModel.downloadExternalTrack(
+                                                track, mode, videoFormat, audioFormat,
+                                                selectedQuality
+                                            ) { _, _, _ ->
+                                                if (!announced) {
+                                                    announced = true
+                                                    externalDownloadScope.launch {
+                                                        snackbarHostState.showSnackbar(
+                                                            "Descarga iniciada: ${track.title}"
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                            // Sin fold: sus lambdas no son suspend y
+                                            // showSnackbar sí lo es.
+                                            if (result.isSuccess) {
+                                                snackbarHostState.showSnackbar(
+                                                    "Descarga terminada: ${track.title}"
+                                                )
+                                            } else {
+                                                snackbarHostState.showSnackbar(
+                                                    result.exceptionOrNull()?.message
+                                                        ?: "Falló la descarga"
+                                                )
+                                            }
+                                        }
+                                    },
+                                    onOpenSpotifySettings = {
+                                        spotifySettingsNonce++
+                                        navController.navigate(SettingsRoute) {
+                                            popUpTo(navController.graph.findStartDestination().id) {
+                                                saveState = true
+                                            }
+                                            launchSingleTop = true
+                                            restoreState = true
+                                        }
+                                    },
                                     bottomContentPadding = PaddingValues(
                                         bottom = bottomContentPad
                                     )
@@ -478,6 +546,14 @@ private fun LiquidDropMainApp(viewModel: MainViewModel) {
                                     onEmbedMetadataChange = viewModel::updateEmbedMetadata,
                                     onIncludeSubtitlesChange = viewModel::updateIncludeSubtitles,
                                     onGlassEnabledChange = viewModel::updateGlassEnabled,
+                                    // Credenciales de Spotify (v1.12.0).
+                                    spotifyClientId = userPrefs.spotifyClientId,
+                                    spotifyClientSecret = userPrefs.spotifyClientSecret,
+                                    spotifyConfigured = spotifyConfigured,
+                                    onSpotifyClientIdChange = viewModel::setSpotifyClientId,
+                                    onSpotifyClientSecretChange = viewModel::setSpotifyClientSecret,
+                                    onTestSpotifyCredentials = viewModel::testSpotifyCredentials,
+                                    spotifySectionNonce = spotifySettingsNonce,
                                     onScrollingChanged = { isScrolling = it },
                                     bottomContentPadding = PaddingValues(
                                         bottom = bottomContentPad
