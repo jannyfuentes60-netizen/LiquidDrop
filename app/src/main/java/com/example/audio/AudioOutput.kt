@@ -14,6 +14,7 @@ import com.google.android.gms.cast.framework.CastContext
 import com.google.android.gms.cast.framework.CastOptions
 import com.google.android.gms.cast.framework.OptionsProvider
 import com.google.android.gms.cast.framework.SessionProvider
+import com.google.android.gms.cast.framework.media.CastMediaOptions
 import com.google.android.gms.cast.CastMediaControlIntent
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -275,7 +276,9 @@ class LocalMediaServer(private val context: Context) {
 // ---------------------------------------------------------------------
 class CastSink(context: Context) : RemoteSink {
     private val castPlayer: CastPlayer? = runCatching {
-        CastPlayer(context.applicationContext)
+        // CastPlayer pide CastContext, no Context: se obtiene la instancia
+        // compartida (requiere el CastOptionsProvider del manifiesto).
+        CastPlayer(CastContext.getSharedInstance(context))
     }.getOrNull()
 
     /** true cuando hay sesión Cast activa (lo avisa el listener). */
@@ -957,7 +960,12 @@ class PocoyiCastOptionsProvider : OptionsProvider {
     override fun getCastOptions(context: Context): CastOptions {
         return CastOptions.Builder()
             .setReceiverApplicationId(CastMediaControlIntent.DEFAULT_MEDIA_RECEIVER_APPLICATION_ID)
-            .setEnableMediaSession(false)
+            // mediaSessionEnabled NO es de CastOptions.Builder: vive en
+            // CastMediaOptions (la app ya tiene su propia MediaSession, la
+            // del Cast SDK no debe crear otra).
+            .setCastMediaOptions(
+                CastMediaOptions.Builder().setMediaSessionEnabled(false).build()
+            )
             .setResumeSavedSession(false)
             .setStopReceiverApplicationWhenEndingSession(true)
             .build()
