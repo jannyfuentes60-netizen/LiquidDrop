@@ -2,6 +2,7 @@ package com.example
 
 import android.app.Application
 import android.content.Context
+import android.util.Log
 import com.example.audio.AudioOutputManager
 import com.example.data.DownloadManager
 import com.example.data.local.AppDatabase
@@ -21,6 +22,11 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import java.io.File
+import java.io.FileOutputStream
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 class AppContainer(val application: Application) {
     val database: AppDatabase = AppDatabase.getInstance(application)
@@ -28,7 +34,12 @@ class AppContainer(val application: Application) {
     val youtubeDlRepository = YoutubeDlRepository(application)
     val playerManager = PlayerManager(application)
     // Salida de audio (v1.12.0, Mornye §10): Cast/DLNA/FCast.
-    val audioOutputManager = AudioOutputManager(application)
+    // (v1.12.0 fix3) PEREZOSA: no se construye al arrancar la app
+    // (CastContext/CastPlayer en el constructor tumbaban el arranque
+    // sin dejar rastro en crash.log). Solo existe tras el primer uso
+    // real: abrir la hoja "Salida de audio". Antes de eso no hay sink
+    // remoto y la ruta es la del teléfono.
+    val audioOutputManager: AudioOutputManager by lazy { AudioOutputManager(application) }
     val downloadManager = DownloadManager(
         context = application,
         downloadDao = database.downloadDao(),
@@ -49,11 +60,41 @@ class LiquidDropApp : Application() {
         // Descargas/"PocoyiTUBE Music"/crash.log antes de que el proceso muera.
         AppLog.installCrashHandler(this)
         appInstance = this
-        container = AppContainer(this)
+        // Breadcrumb de arranque (v1.12.0 fix3): no depende de
+        // MediaStore (los writes de AppLog pueden fallar en silencio).
+        // Si la app muere al abrirla, este archivo dice hasta dónde
+        // llegó: Android/data/<package>/files/startup.log
+        startupLog("onCreate: antes de AppContainer")
+        try {
+            container = AppContainer(this)
+            startupLog("onCreate: AppContainer OK")
+        } catch (t: Throwable) {
+            startupLog(
+                "onCreate: AppContainer FALLO: ${t::class.java.name}: ${t.message}\n" +
+                    Log.getStackTraceString(t)
+            )
+            throw t
+        }
         // El motor yt-dlp ya NO arranca aquí: se inicializa perezoso en el
         // primer uso real (buscar, analizar un enlace o descargar), para
         // que la app abra y reproduzca archivos locales sin cargar Python.
         AppLog.logAction(this, "app iniciada (motor yt-dlp en espera)")
+    }
+
+    /**
+     * Escribe una línea en Android/data/<package>/files/startup.log con
+     * FileOutputStream (siempre escribible, sin permisos, sin MediaStore).
+     * Nunca tumba la app: todo va en runCatching.
+     */
+    private fun startupLog(line: String) {
+        runCatching {
+            val stamp = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
+            val file = File(getExternalFilesDir(null), "startup.log")
+            FileOutputStream(file, true).use { out ->
+                out.write("$stamp $line\n".toByteArray(Charsets.UTF_8))
+                out.flush()
+            }
+        }
     }
 
     companion object {

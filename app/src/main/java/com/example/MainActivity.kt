@@ -108,6 +108,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import coil.compose.AsyncImage
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavDestination.Companion.hasRoute
@@ -117,6 +118,8 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.example.audio.AudioOutputManager
+import com.example.audio.AudioRouteInfo
+import com.example.audio.RemoteSink
 import com.example.model.DownloadConfig
 import com.example.model.MediaItem
 import com.example.ui.backdrop.backdrops.layerBackdrop
@@ -186,7 +189,7 @@ class MainActivity : ComponentActivity() {
             LiquidDropTheme {
                 LiquidDropMainApp(
                     viewModel = viewModel,
-                    audioOutputManager = (application as LiquidDropApp).container.audioOutputManager
+                    audioOutputManager = { (application as LiquidDropApp).container.audioOutputManager }
                 )
             }
         }
@@ -196,7 +199,7 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun LiquidDropMainApp(
     viewModel: MainViewModel,
-    audioOutputManager: AudioOutputManager
+    audioOutputManager: () -> AudioOutputManager
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -223,8 +226,20 @@ private fun LiquidDropMainApp(
     val playerPanel by viewModel.playerPanel.collectAsStateWithLifecycle()
     val recentlyPlayed by viewModel.recentlyPlayed.collectAsStateWithLifecycle()
     val homeLayout by viewModel.homeLayoutEntries.collectAsStateWithLifecycle()
-    val outputRoute by audioOutputManager.route.collectAsStateWithLifecycle()
-    val remoteSink by audioOutputManager.remoteSinkFlow.collectAsStateWithLifecycle()
+    // Salida de audio perezosa (v1.12.0 fix3): el manager no existe
+    // hasta el primer uso real (abrir la hoja "Salida de audio", que
+    // lo construye en su onClick). Antes de eso no hay sink remoto y
+    // la ruta es la del teléfono; los flujos cambian al del manager
+    // en cuanto se construye.
+    val outputManagerRef = remember { mutableStateOf<AudioOutputManager?>(null) }
+    fun ensureOutputManager(): AudioOutputManager =
+        outputManagerRef.value ?: audioOutputManager().also { outputManagerRef.value = it }
+    val noRemoteSinkFlow = remember { MutableStateFlow<RemoteSink?>(null) }
+    val remoteSink by (outputManagerRef.value?.remoteSinkFlow ?: noRemoteSinkFlow)
+        .collectAsStateWithLifecycle()
+    val noRouteFlow = remember { MutableStateFlow(AudioRouteInfo.default()) }
+    val outputRoute by (outputManagerRef.value?.route ?: noRouteFlow)
+        .collectAsStateWithLifecycle()
     val density = LocalDensity.current
     var showAudioOutputSheet by remember { mutableStateOf(false) }
 
@@ -263,10 +278,20 @@ private fun LiquidDropMainApp(
 
     // Salida remota (v1.12.0, Mornye §10): espejar el sink al
     // PlayerManager; al desconectar, reanudar en local con la
-    // posición que tenía el receptor.
+    // posición que tenía el receptor. La primera composición con
+    // sink null NO reanuda nada (fix3: antes llamaba a
+    // resumeLocalAfterCast() al arrancar y eso tocaba el manager).
+    var hadRemoteSink by remember { mutableStateOf(false) }
     LaunchedEffect(remoteSink) {
         viewModel.setRemoteSink(remoteSink)
-        if (remoteSink == null) viewModel.resumeLocalAfterCast()
+        if (remoteSink == null) {
+            if (hadRemoteSink) {
+                hadRemoteSink = false
+                viewModel.resumeLocalAfterCast()
+            }
+        } else {
+            hadRemoteSink = true
+        }
     }
 
     // Letra de la rola que suena (v1.10): se pide cuando cambia el
@@ -1190,7 +1215,7 @@ private fun LiquidDropMainApp(
                     panel = playerPanel,
                     onPanelChange = viewModel::setPlayerPanel,
                     outputRoute = outputRoute,
-                    onAudioOutputClick = { showAudioOutputSheet = true },
+                    onAudioOutputClick = { ensureOutputManager(); showAudioOutputSheet = true },
                     onShareTrack = ::shareTrack,
                     onShareLyrics = ::shareLyrics,
                     onOpenExternal = ::openExternal,
@@ -1254,10 +1279,12 @@ private fun LiquidDropMainApp(
                     slideOutVertically(animationSpec = tween(180)) { it }
             ) {
                 BackHandler { showAudioOutputSheet = false }
-                AudioOutputSheet(
-                    manager = audioOutputManager,
-                    onDismiss = { showAudioOutputSheet = false }
-                )
+                outputManagerRef.value?.let { manager ->
+                    AudioOutputSheet(
+                        manager = manager,
+                        onDismiss = { showAudioOutputSheet = false }
+                    )
+                }
             }
 
             // Portada voladora del morph de minimizar (v1.12.0,
