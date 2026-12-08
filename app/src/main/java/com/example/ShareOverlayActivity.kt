@@ -155,7 +155,7 @@ class ShareOverlayActivity : ComponentActivity() {
     private var overlayPlaybackEnded: (() -> Unit)? = null
     private var externalVmCallbacksSaved = false
 
-    private fun getExternalViewModel(): MainViewModel {
+    private fun resolveExternalViewModel(): MainViewModel {
         val container = (application as LiquidDropApp).container
         if (!externalVmCallbacksSaved) {
             externalVmCallbacksSaved = true
@@ -244,7 +244,7 @@ class ShareOverlayActivity : ComponentActivity() {
                 ShareOverlayScreen(
                     targetUrl = targetUrl,
                     container = container,
-                    getExternalViewModel = ::getExternalViewModel,
+                    getExternalViewModel = ::resolveExternalViewModel,
                     onStartExternalDownload = ::startExternalDownload,
                     onClose = { finish() },
                     onDownloadEnqueued = {
