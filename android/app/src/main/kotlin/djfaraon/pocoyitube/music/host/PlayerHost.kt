@@ -15,6 +15,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -264,7 +265,7 @@ class PlayerHost(
         scope.launch {
             runCatching {
                 val prefs = container.preferencesRepository.preferencesFlow
-                val current = kotlinx.coroutines.flow.first(prefs).recentlyPlayedRaw
+                val current = prefs.first().recentlyPlayedRaw
                 val entries = current.lines().filter { it.isNotBlank() }.toMutableList()
                 val clean = { s: String -> s.replace("\t", " ").replace("\n", " ") }
                 val encoded = listOf(

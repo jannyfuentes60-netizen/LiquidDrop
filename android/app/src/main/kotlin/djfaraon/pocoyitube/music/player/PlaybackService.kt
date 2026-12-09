@@ -65,7 +65,6 @@ class PlaybackService : MediaSessionService() {
             DefaultMediaNotificationProvider.Builder(this)
                 .setNotificationId(NOTIFICATION_ID)
                 .setChannelId(CHANNEL_ID)
-                .setChannelName("PocoyiTUBE Music")
                 .build()
         )
         // Sesión creada desde el arranque (no perezosa): los controles
