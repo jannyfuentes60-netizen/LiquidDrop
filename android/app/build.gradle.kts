@@ -61,6 +61,21 @@ android {
             keyAlias = "androiddebugkey"
             keyPassword = "android"
         }
+        // OJO (2026-12-08 23:22 CST): el release del run #101 salió
+        // firmado con OTRO certificado (8E:BB:…:01C), no con el fijo
+        // (72:6B:…:90:42). La causa: el release usaba
+        // signingConfigs.getByName("debug") (config "debug" por defecto
+        // de AGP), que en CI resolvió a un debug keystore autogenerado
+        // por el runner, NO a ~/.android/debug.keystore. Por eso el
+        // release lleva config EXPLÍCITA con la misma ruta que
+        // fixedDebug: sin esto, cada run firmaría el release con un
+        // certificado distinto y las actualizaciones fallarían.
+        create("fixedRelease") {
+            storeFile = file("${System.getProperty("user.home")}/.android/debug.keystore")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
     }
 
     buildTypes {
@@ -71,10 +86,15 @@ android {
             }
         }
         release {
-            // TODO (fase 6, release 2.0 pública): signingConfig release
-            // con el mismo keystore. Por ahora la 2.0 pública es debug,
-            // como todas las versiones 1.x.
-            signingConfig = signingConfigs.getByName("debug")
+            // Firma fija explícita (ver fixedRelease arriba). Antes
+            // usaba la config "debug" de AGP y el run #101 firmó el
+            // release con un certificado autogenerado distinto.
+            val fixedKeystore = File(System.getProperty("user.home"), ".android/debug.keystore")
+            if (fixedKeystore.exists()) {
+                signingConfig = signingConfigs.getByName("fixedRelease")
+            } else {
+                signingConfig = signingConfigs.getByName("debug")
+            }
         }
     }
 }
