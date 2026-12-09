@@ -42,10 +42,10 @@ jobs:
           echo "$KEYSTORE_BASE64" | base64 -d > ~/.android/debug.keystore
 
       - name: Install Android SDK platform
-        # compileSdk del host: fase 2 lo sube a 37 (InnerTubeX 0.13.2).
-        # Entonces esta línea pasa a: sdkmanager "platforms;android-37.0"
+        # compileSdk del host: fase 2 lo subió a 37 (InnerTubeX 0.13.2).
+        # El paquete correcto es platforms;android-37.0 (no android-37).
         run: |
-          echo "y" | sdkmanager "platforms;android-36.0" || true
+          echo "y" | sdkmanager "platforms;android-37.0" || true
 
       - name: pub get
         run: flutter pub get
@@ -60,6 +60,17 @@ jobs:
         run: |
           ls -lh build/app/outputs/flutter-apk/app-debug.apk
           sha256sum build/app/outputs/flutter-apk/app-debug.apk
+
+      # Artefacto descargable (fase 2): el APK debug se puede bajar
+      # desde la página del run y probar en el A07. NO es la
+      # publicación en el release debug-latest (eso sigue guardado
+      # solo para main, para no pisar el APK Kotlin).
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: PocoyiTUBE-Flutter-debug
+          path: build/app/outputs/flutter-apk/app-debug.apk
+          retention-days: 30
 
       - name: Publish to debug-latest release
         if: github.ref == 'refs/heads/main'
