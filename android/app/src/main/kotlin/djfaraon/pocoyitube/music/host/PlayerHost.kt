@@ -15,6 +15,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
@@ -31,9 +32,10 @@ import kotlinx.coroutines.sync.withPermit
  *   el stream, suena, y rellena la cola con el autoplay REAL de YouTube
  *   Music (next "A continuación"; si falla, radio RDAMVM barajado; si
  *   eso también falla, el resto de la lista de donde salió la rola).
- * - `refillAutoplay`: cuando la rola que empieza es la última de la cola
- *   o el reproductor se quedó sin rolas, pide el autoplay de la rola que
- *   suena y lo agrega (mismo prefetch que al inicio).
+ * - `refillAutoplay`: cuando la rola que empieza es la penúltima de
+ *   la cola (margen fase 3.1) o el reproductor se quedó sin rolas,
+ *   pide el autoplay de la rola que suena y lo agrega (mismo
+ *   prefetch que al inicio).
  * - `playLocal`: reproduce un archivo descargado (Room) por su URI.
  * - `formatInfo`: formato/muestreo/kbps del archivo local actual, para
  *   la pastilla de formato (qualityLabel en Dart). En streams es null:
@@ -51,6 +53,13 @@ class PlayerHost(
     private var autoplayJob: Job? = null
     private var lastAutoplaySeed: String? = null
     private var refillConnected = false
+    // Contexto de lista de la rola que suena (rola + siguientes de su
+    // sección): la "siguiente conocida" para el prefetch (H1a) y el
+    // refill (H2d). Se actualiza en cada playStream.
+    private var lastQueueContext: List<MediaItem> = emptyList()
+    // Seed del refill en vuelo (H2b): si el aviso es para la misma
+    // rola que suena, el job en curso NO se cancela.
+    private var refillSeed: String? = null
 
     /** Formato del archivo local que suena (null en streams). */
     @Volatile
@@ -60,8 +69,8 @@ class PlayerHost(
     private fun connectAutoplayRefill() {
         if (refillConnected) return
         refillConnected = true
-        playerManager.onQueueRunningLow = { refillAutoplay() }
-        playerManager.onPlaybackEnded = { refillAutoplay() }
+        playerManager.onQueueRunningLow = { refillAutoplay(fromEnded = false) }
+        playerManager.onPlaybackEnded = { refillAutoplay(fromEnded = true) }
     }
 
     fun playStream(
@@ -86,6 +95,7 @@ class PlayerHost(
                 .filter { it.browseId == null && it.id != item.id }
                 .take(10)
         }
+        lastQueueContext = queueItems
         // La pastilla sale AL INSTANTE con la rola y "Cargando…": el
         // reproductor completo se abre al picar la pastilla.
         playerManager.showLoadingTrack(
@@ -101,18 +111,38 @@ class PlayerHost(
                         isVideo, item.id
                     )
                     onDone(true, null)
-                    val autoplay = repo.fetchAutoplay(item.id, 15)
-                    val recommendations = if (autoplay.isEmpty()) {
-                        repo.fetchRecommendations(item.id, 15)
-                    } else {
-                        emptyList()
+                    // Fase 3.1 (H1a): la siguiente rola conocida se
+                    // resuelve EN PARALELO al fetch de autoplay, sin
+                    // esperar a sus 15. Si hay contexto de lista, es
+                    // queueItems[1]; si no (búsqueda), el primer item
+                    // del autoplay en cuanto llegue (resolveAndAppendTail
+                    // ya resuelve la primera en serie antes del resto).
+                    // El dedupe vive en resolveAndAppendTail: un videoId
+                    // que ya está en la cola no se apenda dos veces.
+                    coroutineScope {
+                        val prefetchKnown = async {
+                            val nextKnown = queueItems.drop(1).firstOrNull()
+                            if (nextKnown != null) {
+                                resolveAndAppendTail(listOf(nextKnown), isVideo)
+                            }
+                        }
+                        val tailJob = async {
+                            val autoplay = repo.fetchAutoplay(item.id, 15)
+                            val recommendations = if (autoplay.isEmpty()) {
+                                repo.fetchRecommendations(item.id, 15)
+                            } else {
+                                emptyList()
+                            }
+                            val tail = when {
+                                autoplay.isNotEmpty() -> autoplay
+                                recommendations.isNotEmpty() -> recommendations.shuffled()
+                                else -> queueItems.drop(1)
+                            }
+                            resolveAndAppendTail(tail, isVideo)
+                        }
+                        prefetchKnown.await()
+                        tailJob.await()
                     }
-                    val tail = when {
-                        autoplay.isNotEmpty() -> autoplay
-                        recommendations.isNotEmpty() -> recommendations.shuffled()
-                        else -> queueItems.drop(1)
-                    }
-                    resolveAndAppendTail(tail, isVideo)
                 },
                 onFailure = { error ->
                     failStream(item, error.message ?: "error")
@@ -169,7 +199,14 @@ class PlayerHost(
         isVideo: Boolean,
     ) {
         if (items.isEmpty()) return
-        val next = items.first()
+        // Dedupe (fase 3.1, H1a): el prefetch paralelo y el tail del
+        // autoplay pueden traer el mismo videoId (p. ej. el fallback
+        // queueItems.drop(1)); un videoId que ya está en la cola del
+        // PlayerManager no se resuelve ni se apenda dos veces.
+        val queuedIds = playerManager.state.value.queue.map { it.videoId }.toSet()
+        val pending = items.filter { it.id !in queuedIds }
+        if (pending.isEmpty()) return
+        val next = pending.first()
         if (playerManager.state.value.current != null) {
             val url = repo.resolveStreamUrl(next, isVideo).getOrNull()
             if (url != null && playerManager.state.value.current != null) {
@@ -179,7 +216,7 @@ class PlayerHost(
                 )
             }
         }
-        val rest = items.drop(1)
+        val rest = pending.drop(1)
         if (rest.isEmpty()) return
         val semaphore = Semaphore(3)
         coroutineScope {
@@ -208,47 +245,119 @@ class PlayerHost(
         autoplayJob?.cancel()
         autoplayJob = null
         lastAutoplaySeed = null
+        refillSeed = null
+        lastQueueContext = emptyList()
     }
 
     // Rellena la cola con el autoplay real de la rola que suena (se lee
     // el estado al ejecutar, no al dispararse el aviso). Solo si no es
     // local (videoId vacío), no hay repetición y no se rellenó ya para
     // esta misma rola.
-    private fun refillAutoplay() {
+    // Fase 3.1 (H2): margen de 2 rolas (guarda `> 2` en
+    // refillAutoplayOnce); no se cancela un refill en vuelo para la
+    // misma seed (H2b); la siguiente conocida se resuelve ANTES del
+    // autoplay (H2d); y si el refill disparado por ENDED falla, se
+    // reintenta con backoff (5 s, 15 s) antes de rendirse (H2c).
+    private fun refillAutoplay(fromEnded: Boolean = false) {
+        val state = playerManager.state.value
+        val seed = state.current?.takeIf { it.videoId.isNotBlank() }
+            ?: return
+        if (state.repeatMode != RepeatMode.OFF) return
+        if (lastAutoplaySeed == seed.videoId) return
+        // H2b: un refill en vuelo para la MISMA seed no se cancela: el
+        // aviso nuevo (p. ej. ENDED tras RunningLow) lo deja terminar.
+        if (autoplayJob?.isActive == true && refillSeed == seed.videoId) return
+        refillSeed = seed.videoId
         autoplayJob?.cancel()
         autoplayJob = scope.launch {
-            val state = playerManager.state.value
-            val seed = state.current?.takeIf { it.videoId.isNotBlank() }
-                ?: return@launch
-            if (state.repeatMode != RepeatMode.OFF) return@launch
-            if (lastAutoplaySeed == seed.videoId) return@launch
-            val before = state.queue.size
-            val autoplay = repo.fetchAutoplay(seed.videoId, 15)
-            val tail = if (autoplay.isNotEmpty()) {
-                autoplay
-            } else {
-                repo.fetchRecommendations(seed.videoId, 15).shuffled()
-            }
-            if (tail.isEmpty()) return@launch
-            val freshState = playerManager.state.value
-            val freshCurrent = freshState.current ?: return@launch
-            if (freshCurrent.videoId != seed.videoId) return@launch
-            if (freshState.queue.size - 1 - freshState.currentIndex > 1) {
-                return@launch
-            }
-            val queuedIds = freshState.queue.map { it.videoId }.toSet()
-            val fresh = tail.filter { it.id != seed.videoId && it.id !in queuedIds }
-            if (fresh.isEmpty()) return@launch
-            resolveAndAppendTail(fresh, seed.isVideo)
-            if (playerManager.state.value.queue.size > before) {
-                lastAutoplaySeed = seed.videoId
+            val added = refillAutoplayOnce(seed.videoId, seed.title, seed.isVideo)
+            if (!added && fromEnded) {
+                // H2c: la música está parada y el refill falló: reintento
+                // con backoff antes de dejar la cola muerta en silencio.
+                for (attempt in 1..2) {
+                    val waitMs = if (attempt == 1) 5_000L else 15_000L
+                    AppLog.logAction(
+                        context,
+                        "autoplay: reintento $attempt en ${waitMs / 1000}s " +
+                            "(${seed.title})"
+                    )
+                    delay(waitMs)
+                    if (playerManager.state.value.current?.videoId != seed.videoId) {
+                        return@launch
+                    }
+                    if (refillAutoplayOnce(seed.videoId, seed.title, seed.isVideo)) {
+                        return@launch
+                    }
+                }
                 AppLog.logAction(
                     context,
-                    "autoplay: cola rellenada con ${fresh.size} similares " +
-                        "de ${seed.title}"
+                    "autoplay: refill fallido tras reintentos, se queda en ENDED"
                 )
             }
+            if (refillSeed == seed.videoId) refillSeed = null
         }
+    }
+
+    // Un intento de refill para [seedVideoId]. Devuelve true si la cola
+    // creció (se apendó al menos una rola nueva).
+    private suspend fun refillAutoplayOnce(
+        seedVideoId: String,
+        seedTitle: String,
+        seedIsVideo: Boolean,
+    ): Boolean {
+        val state = playerManager.state.value
+        val seed = state.current?.takeIf { it.videoId == seedVideoId }
+            ?: return false
+        if (state.repeatMode != RepeatMode.OFF) return false
+        if (lastAutoplaySeed == seedVideoId) return false
+        val before = state.queue.size
+        // H2d: si la siguiente rola ya es conocida (la que sigue a la
+        // seed en el contexto de lista de donde salió), se resuelve y
+        // se apenda ANTES de pedir el autoplay: la sucesora no espera
+        // a los 2 POSTs de youtubei/v1/next.
+        val seedIndex = lastQueueContext.indexOfFirst { it.id == seedVideoId }
+        val knownNext = if (seedIndex >= 0) {
+            lastQueueContext.getOrNull(seedIndex + 1)?.takeIf { known ->
+                state.queue.none { it.videoId == known.id }
+            }
+        } else {
+            null
+        }
+        if (knownNext != null) {
+            resolveAndAppendTail(listOf(knownNext), seedIsVideo)
+        }
+        val autoplay = repo.fetchAutoplay(seedVideoId, 15)
+        val tail = if (autoplay.isNotEmpty()) {
+            autoplay
+        } else {
+            repo.fetchRecommendations(seedVideoId, 15).shuffled()
+        }
+        if (tail.isEmpty()) {
+            return playerManager.state.value.queue.size > before
+        }
+        val freshState = playerManager.state.value
+        val freshCurrent = freshState.current ?: return false
+        if (freshCurrent.videoId != seedVideoId) return false
+        // H2a: margen de 2 rolas — rellenar cuando quedan ≤2 después de
+        // la actual (antes: ≤1, solo cuando sonaba la última).
+        if (freshState.queue.size - 1 - freshState.currentIndex > 2) {
+            return playerManager.state.value.queue.size > before
+        }
+        val queuedIds = freshState.queue.map { it.videoId }.toSet()
+        val fresh = tail.filter { it.id != seedVideoId && it.id !in queuedIds }
+        if (fresh.isEmpty()) {
+            return playerManager.state.value.queue.size > before
+        }
+        resolveAndAppendTail(fresh, seedIsVideo)
+        val grown = playerManager.state.value.queue.size > before
+        if (grown) {
+            lastAutoplaySeed = seedVideoId
+            AppLog.logAction(
+                context,
+                "autoplay: cola rellenada con ${fresh.size} similares de $seedTitle"
+            )
+        }
+        return grown
     }
 
     private fun failStream(item: MediaItem, detail: String) {

@@ -1,9 +1,10 @@
 import 'package:flutter/material.dart';
 
 import '../core/theme/mornye_motion.dart';
+import '../core/theme/mornye_theme.dart';
 import '../core/theme/mornye_tokens.dart';
 import '../features/player/mini_player.dart';
-import 'mornye_glass.dart';
+import 'mornye_chrome.dart';
 import 'mornye_selection_pill.dart';
 
 /// Controlador del scroll de la barra (Mornye `MornyeChromeController`).
@@ -176,7 +177,8 @@ class _MornyeBottomBarState extends State<MornyeBottomBar>
                   opacity: t,
                   child: MornyeGlass.navigation(
                     radius: MornyeRadii.compactCircle,
-                    enabled: widget.glassEnabled,
+                    blurEnabled: widget.glassEnabled,
+                    tintOpacity: MornyeTheme.navigationOpacity(context),
                     child: const SizedBox.expand(),
                   ),
                 ),
@@ -191,14 +193,19 @@ class _MornyeBottomBarState extends State<MornyeBottomBar>
                   opacity: 1 - t,
                   child: MornyeGlass.navigation(
                     radius: MornyeRadii.navBar,
-                    enabled: widget.glassEnabled,
+                    blurEnabled: widget.glassEnabled,
+                    tintOpacity: MornyeTheme.navigationOpacity(context),
                     child: Opacity(
                       opacity: tabOpacity,
+                      // Píldora real de Mornye: recibe `labels` (no
+                      // `count`) y `liquidInteraction` (no `glassEnabled`).
                       child: MornyeSelectionPill(
-                        count: widget.destinations.length,
+                        labels: <String>[
+                          for (final dest in widget.destinations) dest.label,
+                        ],
                         selectedIndex: widget.selectedIndex,
                         onChanged: widget.onSelected,
-                        glassEnabled: widget.glassEnabled,
+                        liquidInteraction: widget.glassEnabled,
                         itemBuilder: (context, index, selected) {
                           final dest = widget.destinations[index];
                           final color = selected

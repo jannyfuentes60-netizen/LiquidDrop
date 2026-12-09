@@ -20,6 +20,30 @@ Partes adaptadas de Mornye (https://github.com/mornyeapp/Mornye):
   este proyecto usa el mismo paquete de vidrio en Flutter, por lo que
   no hay port de shaders AGSL.
 
+  Fase 3.1 — vidrio vendoreado DIRECTO de Mornye (commit a5ee06b1,
+  v5.5.1+182), cada archivo con su encabezado LGPL-3.0-only:
+  lib/widgets/mornye_chrome.dart (MornyeGlass / MornyeGlassPanel /
+  MornyeSegmentedControl / MornyeTabBar / MornyeFilterChip),
+  lib/widgets/mornye_liquid_backdrop.dart,
+  lib/widgets/mornye_glass_press.dart,
+  lib/widgets/mornye_selection_pill.dart,
+  lib/widgets/mornye_squircle_border.dart,
+  lib/widgets/glass_window_space.dart,
+  lib/widgets/repainting_shader_mask.dart,
+  lib/widgets/desktop_platform.dart,
+  lib/widgets/adaptive_ui_scale.dart (mínimo de adaptive_layout.dart),
+  lib/core/providers/runtime_profile_provider.dart,
+  assets/shaders/mornye_selection_mask.frag.
+  Adaptaciones: imports `package:mornye/...` → `package:pocoyitube_music/...`;
+  `material_ui` → `flutter/material.dart`; `app_motion.dart` NO se vendorea
+  (necesita material_3_expressive: solo se extendió `MornyeMotion` con los
+  springs que el vidrio usa); `mornye_theme.dart` NO se vendorea entero
+  (solo las funciones del vidrio en `lib/core/theme/mornye_theme.dart`);
+  providers Riverpod mapeados al ajuste de vidrio FULL/FROST/OFF;
+  ramas de escritorio recortadas (Android only); `AnimatedBadge` es un
+  stub local sin animación de rebote (su archivo, `animation_utils.dart`,
+  no se vendoreó).
+
 Otras licencias:
 
   * liquid_glass_widgets (Sebastian Degenaar): MIT.

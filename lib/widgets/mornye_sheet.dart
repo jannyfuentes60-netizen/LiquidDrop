@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../core/theme/mornye_motion.dart';
-import 'mornye_glass.dart';
+import 'mornye_chrome.dart';
 
 /// Hoja inferior estilo Mornye (`showAppBottomSheet`).
 ///
@@ -30,9 +30,9 @@ Future<T?> showMornyeSheet<T>(
           alignment: Alignment.bottomCenter,
           child: Padding(
             padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
-            child: MornyeGlass(
+            child: MornyeGlass.navigation(
               radius: 32,
-              enabled: glassEnabled,
+              blurEnabled: glassEnabled,
               child: Material(
                 color: Colors.transparent,
                 child: SafeArea(

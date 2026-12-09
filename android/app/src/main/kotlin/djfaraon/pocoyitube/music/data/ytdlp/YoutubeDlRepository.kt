@@ -691,6 +691,7 @@ class YoutubeDlRepository(private val context: Context) {
         }
 
     private suspend fun fetchAutoplayInner(videoId: String, limit: Int): List<MediaItem> {
+        val started = System.currentTimeMillis()
         val first = postYtmusicNext(videoId, playlistId = null, params = null)
             ?: return fetchRecommendations(videoId, limit)
         val panel = upNextPanel(first) ?: return fetchRecommendations(videoId, limit)
@@ -704,7 +705,13 @@ class YoutubeDlRepository(private val context: Context) {
             ?: return fetchRecommendations(videoId, limit)
         val items = parsePlaylistPanelItems(autoplayPanel, videoId, limit)
         if (items.isNotEmpty()) {
-            AppLog.logAction(context, "ytmusic autoplay: $videoId -> ${items.size} rolas")
+            // Fase 3.1 (H3c): tiempo del fetch para medir si el autoplay
+            // es lo que retrasa la siguiente rola.
+            val elapsed = System.currentTimeMillis() - started
+            AppLog.logAction(
+                context,
+                "ytmusic autoplay: $videoId -> ${items.size} rolas (${elapsed}ms)"
+            )
             return items
         }
         return fetchRecommendations(videoId, limit)
@@ -1359,35 +1366,65 @@ class YoutubeDlRepository(private val context: Context) {
         val innerTube: InnerTube
     )
 
-    private val innerTubeXStack: InnerTubeXStack? by lazy {
-        runCatching {
-            // InnerTubeX manda el body del player como JSON (PlayerBody):
-            // sin ContentNegotiation Ktor no puede serializarlo y el
-            // extract falla con NETWORK antes de tocar YouTube. Es el
-            // mismo setup que usan los tests de la librería.
-            val httpClient = HttpClient(OkHttp) {
-                install(ContentNegotiation) {
-                    json(Json { ignoreUnknownKeys = true })
-                }
+    // Fase 3.1 (H3c): el stack ya NO es `by lazy` con el null cacheado
+    // para siempre: si su creación falló una vez (sin red al primer
+    // uso), se reintenta en el siguiente resolve tras 60 s. Sin esto,
+    // un fallo al primer uso dejaba el camino rápido muerto para todo
+    // el proceso y todos los resolves caían a la rotación sin más aviso
+    // que un log.
+    private var innerTubeXStackCache: InnerTubeXStack? = null
+    @Volatile
+    private var innerTubeXStackFailedAtMs: Long = 0L
+    @Volatile
+    private var innerTubeXStackAttempted: Boolean = false
+
+    private val innerTubeXStack: InnerTubeXStack?
+        get() {
+            innerTubeXStackCache?.let { return it }
+            if (innerTubeXStackAttempted) {
+                val sinceFailure = System.currentTimeMillis() - innerTubeXStackFailedAtMs
+                if (sinceFailure < 60_000L) return null
             }
-            val innerTube = InnerTube(httpClient = httpClient)
-            val configStore = RemotePlayerConfigStore(
-                httpClient = innerTube.httpClient,
-                repository = PlayerConfigRepository.disabled(),
-            )
-            val cipher = YouTubeCipherService(innerTube.httpClient, configStore)
-            val extractor = InnerTubeExtractor(
-                configParser = YtConfigParserImpl(
-                    innerTube.httpClient, innerTube, configStore, cipherService = cipher
-                ),
-                cipherService = cipher,
-                innerTube = innerTube,
-            )
-            InnerTubeXStack(extractor, innerTube)
-        }.onFailure {
-            AppLog.logAction(context, "innertubeX: no se pudo crear (${it.message})")
-        }.getOrNull()
-    }
+            synchronized(this) {
+                innerTubeXStackCache?.let { return it }
+                if (innerTubeXStackAttempted) {
+                    val sinceFailure =
+                        System.currentTimeMillis() - innerTubeXStackFailedAtMs
+                    if (sinceFailure < 60_000L) return null
+                }
+                innerTubeXStackAttempted = true
+                val created = runCatching {
+                    // InnerTubeX manda el body del player como JSON (PlayerBody):
+                    // sin ContentNegotiation Ktor no puede serializarlo y el
+                    // extract falla con NETWORK antes de tocar YouTube. Es el
+                    // mismo setup que usan los tests de la librería.
+                    val httpClient = HttpClient(OkHttp) {
+                        install(ContentNegotiation) {
+                            json(Json { ignoreUnknownKeys = true })
+                        }
+                    }
+                    val innerTube = InnerTube(httpClient = httpClient)
+                    val configStore = RemotePlayerConfigStore(
+                        httpClient = innerTube.httpClient,
+                        repository = PlayerConfigRepository.disabled(),
+                    )
+                    val cipher = YouTubeCipherService(innerTube.httpClient, configStore)
+                    val extractor = InnerTubeExtractor(
+                        configParser = YtConfigParserImpl(
+                            innerTube.httpClient, innerTube, configStore, cipherService = cipher
+                        ),
+                        cipherService = cipher,
+                        innerTube = innerTube,
+                    )
+                    InnerTubeXStack(extractor, innerTube)
+                }.onFailure {
+                    AppLog.logAction(context, "innertubeX: no se pudo crear (${it.message})")
+                    innerTubeXStackFailedAtMs = System.currentTimeMillis()
+                }.getOrNull()
+                innerTubeXStackCache = created
+                return created
+            }
+        }
 
     // LETRAS (v1.10.2, cadena de BitChord, verificada en vivo
     // 2026-12-07: LRCLIB /api/get + /api/search, lrc.red
@@ -2148,12 +2185,13 @@ class YoutubeDlRepository(private val context: Context) {
     // Precalienta InnerTubeX al abrir la app (mientras él navega el
     // inicio): la primera extracción descarga la config del player y
     // compila el descifrador; si eso pasara al primer tap, la rola
-    // tardaría segundos de más. Best-effort con timeout de 20 s: si
-    // falla o no termina, el primer resolve lo hace igual en caliente.
+    // tardaría segundos de más. Best-effort con timeout de 8 s (fase
+    // 3.1, H3a: antes 20 s): si falla o no termina, el primer resolve
+    // lo hace igual en caliente.
     suspend fun prewarmInnerTubeX() {
         val stack = innerTubeXStack ?: return
         val ok = runCatching {
-            withTimeout(20_000L) { stack.extractor.prewarm() }
+            withTimeout(8_000L) { stack.extractor.prewarm() }
             true
         }.getOrDefault(false)
         AppLog.logAction(context, "innertubeX: prewarm ${if (ok) "listo" else "no listo"}")
@@ -2175,7 +2213,7 @@ class YoutubeDlRepository(private val context: Context) {
             }
         val started = System.currentTimeMillis()
         val stream = try {
-            withTimeout(20_000L) {
+            withTimeout(8_000L) {
                 stack.extractor.extract(
                     videoId = videoId,
                     hints = ContentHints(wantVideo = false).withStreamCapabilities(
@@ -2188,7 +2226,7 @@ class YoutubeDlRepository(private val context: Context) {
                 )
             }
         } catch (e: TimeoutCancellationException) {
-            AppLog.logAction(context, "innertubeX: timeout 20 s")
+            AppLog.logAction(context, "innertubeX: timeout 8 s")
             return PlayerOutcome.NoUrl
         } catch (e: StreamResolveException) {
             val reason = when (e.reason) {
@@ -2529,6 +2567,100 @@ class YoutubeDlRepository(private val context: Context) {
     // PERMANENTE (age gate, borrada, región) se falla DE INMEDIATO sin
     // quemar yt-dlp; un fallo de cliente (LOGIN_REQUIRED, UNPLAYABLE
     // "recargar la página") cae al siguiente intento.
+    //
+    // Fase 3.1 (H3a/H3b): el camino rápido (InnerTubeX + 2 clientes)
+    // vive en resolveViaFastPath con timeout global de 25 s y los dos
+    // clientes en paralelo (preferencia VISIONOS primero). La escalera
+    // NO cambia de orden: InnerTubeX → VISIONOS → ANDROID_VR → yt-dlp.
+    private suspend fun resolveViaFastPath(
+        videoId: String?,
+        isVideo: Boolean,
+        cacheKey: String,
+        now: Long,
+    ): String? {
+        // Acepta una URL si pasa el probe; la guarda en caché y la devuelve.
+        fun accept(url: String): String? {
+            if (!probeStreamUrl(url, isVideo)) return null
+            synchronized(streamCache) {
+                streamCache[cacheKey] = CachedStream(url, now)
+            }
+            return url
+        }
+
+        // 1) InnerTubeX (v1.9, solo audio): el extractor de
+        // BitChord — cliente, cifrado y PO tokens en proceso,
+        // sin Python. Si da URL directa pasa por el probe igual
+        // que las demás; si falla o no da URL, cae a la
+        // rotación de siempre. El video no pasa por aquí (el
+        // extractor separa video y audio y el reproductor toca
+        // una sola URL: el video quedaría sin sonido).
+        if (!isVideo && videoId != null) {
+            val xOutcome = runCatching {
+                resolveViaInnerTubeX(videoId)
+            }.getOrNull()
+            when (xOutcome) {
+                is PlayerOutcome.Url -> {
+                    accept(xOutcome.url)?.let { return it }
+                    AppLog.logAction(
+                        context,
+                        "innertubeX URL no pasó el probe, cae a la rotación"
+                    )
+                }
+                is PlayerOutcome.NotPlayable -> {
+                    error("No reproducible: ${xOutcome.reason}")
+                }
+                else -> {
+                    AppLog.logAction(
+                        context,
+                        "innertubeX: sin URL, cae a la rotación"
+                    )
+                }
+            }
+        }
+
+        // 2) y 3) InnerTube por HTTP plano (VISIONOS → ANDROID_VR):
+        // rápido y sin motor. Fase 3.1 (H3b): los dos POSTs corren EN
+        // PARALELO (son independientes al mismo endpoint) pero la
+        // PREFERENCIA se mantiene: si VISIONOS da URL válida se usa la
+        // suya aunque ANDROID_VR también haya respondido. La URL pasa
+        // por el probe: si googlevideo no sirve los bytes, se cae al
+        // siguiente intento en vez de dejar la rola cargando para siempre.
+        if (videoId != null) {
+            val fastOutcomes = coroutineScope {
+                listOf(visionOsClient, androidVrClient).map { client ->
+                    async {
+                        client to runCatching {
+                            resolveViaPlayerClient(videoId, isVideo, client)
+                        }.getOrNull()
+                    }
+                }.awaitAll()
+            }
+            for ((client, fastOutcome) in fastOutcomes) {
+                when (fastOutcome) {
+                    is PlayerOutcome.Url -> {
+                        accept(fastOutcome.url)?.let { return it }
+                        AppLog.logAction(
+                            context,
+                            "${client.tag} URL no pasó el probe, cae al siguiente intento"
+                        )
+                    }
+                    is PlayerOutcome.NotPlayable -> {
+                        error("No reproducible: ${fastOutcome.reason}")
+                    }
+                    else -> {
+                        // NoUrl: el cliente no dio URL pero la rola
+                        // puede existir; cae al siguiente cliente.
+                        AppLog.logAction(
+                            context,
+                            "${client.tag} player: sin URL, cae al siguiente cliente"
+                        )
+                    }
+                }
+            }
+        }
+        return null
+    }
+
     private suspend fun doResolveStreamUrl(media: MediaItem, isVideo: Boolean): Result<String> =
         withContext(Dispatchers.IO) {
             runCatching {
@@ -2542,79 +2674,26 @@ class YoutubeDlRepository(private val context: Context) {
                 val videoId = media.id.takeIf { it.matches(Regex("[\\w-]{11}")) }
                     ?: extractVideoId(media.webpageUrl)
 
-                // 1) InnerTubeX (v1.9, solo audio): el extractor de
-                // BitChord — cliente, cifrado y PO tokens en proceso,
-                // sin Python. Si da URL directa pasa por el probe igual
-                // que las demás; si falla o no da URL, cae a la
-                // rotación de siempre. El video no pasa por aquí (el
-                // extractor separa video y audio y el reproductor toca
-                // una sola URL: el video quedaría sin sonido).
-                if (!isVideo && videoId != null) {
-                    val xOutcome = runCatching {
-                        resolveViaInnerTubeX(videoId)
-                    }.getOrNull()
-                    when (xOutcome) {
-                        is PlayerOutcome.Url -> {
-                            if (probeStreamUrl(xOutcome.url, isVideo)) {
-                                synchronized(streamCache) {
-                                    streamCache[cacheKey] = CachedStream(xOutcome.url, now)
-                                }
-                                return@runCatching xOutcome.url
-                            }
-                            AppLog.logAction(
-                                context,
-                                "innertubeX URL no pasó el probe, cae a la rotación"
-                            )
-                        }
-                        is PlayerOutcome.NotPlayable -> {
-                            error("No reproducible: ${xOutcome.reason}")
-                        }
-                        else -> {
-                            AppLog.logAction(
-                                context,
-                                "innertubeX: sin URL, cae a la rotación"
-                            )
-                        }
+                // Camino rápido con timeout global (fase 3.1, H3a): 25 s
+                // para InnerTubeX + los 2 clientes; si se agota, se cae
+                // al plan B (yt-dlp) en vez de quemar el minuto y medio
+                // de timeouts en serie. Solo se traga el timeout de
+                // ESTE withTimeout (TimeoutCancellationException): una
+                // cancelación del job padre es CancellationException y
+                // NO se traga. "No reproducible" permanente tampoco se
+                // traga: sale como error inmediato, como antes.
+                val fastUrl = try {
+                    withTimeout(25_000L) {
+                        resolveViaFastPath(videoId, isVideo, cacheKey, now)
                     }
+                } catch (e: TimeoutCancellationException) {
+                    AppLog.logAction(
+                        context,
+                        "resolve rápido: timeout global 25 s, cae a yt-dlp"
+                    )
+                    null
                 }
-
-                // 2) y 3) InnerTube por HTTP plano (VISIONOS → ANDROID_VR):
-                // rápido y sin motor. La URL pasa por el probe (headers
-                // del cliente que la creó): si googlevideo no sirve los
-                // bytes, se cae al siguiente intento en vez de dejar la
-                // rola cargando para siempre.
-                if (videoId != null) {
-                    for (client in listOf(visionOsClient, androidVrClient)) {
-                        val fastOutcome = runCatching {
-                            resolveViaPlayerClient(videoId, isVideo, client)
-                        }.getOrNull()
-                        when (fastOutcome) {
-                            is PlayerOutcome.Url -> {
-                                if (probeStreamUrl(fastOutcome.url, isVideo)) {
-                                    synchronized(streamCache) {
-                                        streamCache[cacheKey] = CachedStream(fastOutcome.url, now)
-                                    }
-                                    return@runCatching fastOutcome.url
-                                }
-                                AppLog.logAction(
-                                    context,
-                                    "${client.tag} URL no pasó el probe, cae al siguiente intento"
-                                )
-                            }
-                            is PlayerOutcome.NotPlayable -> {
-                                error("No reproducible: ${fastOutcome.reason}")
-                            }
-                            else -> {
-                                // NoUrl: el cliente no dio URL pero la rola
-                                // puede existir; cae al siguiente cliente.
-                                AppLog.logAction(
-                                    context,
-                                    "${client.tag} player: sin URL, cae al siguiente cliente"
-                                )
-                            }
-                        }
-                    }
-                }
+                if (fastUrl != null) return@runCatching fastUrl
 
                 // 4) y 5) Plan B: yt-dlp -g con dos perfiles de cliente
                 // (android, luego web). Cada URL pasa por el probe con

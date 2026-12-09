@@ -41,3 +41,5 @@ dev_dependencies:
 
 flutter:
   uses-material-design: true
+  shaders:
+    - assets/shaders/mornye_selection_mask.frag

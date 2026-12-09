@@ -140,11 +140,12 @@ class PlayerManager(private val context: Context) {
     // Autoplay (v1.11.0): avisos para que el ViewModel rellene la
     // cola con el autoplay real de YouTube Music antes de que se
     // acabe. onQueueRunningLow se dispara cuando la rola que
-    // empieza a sonar es la última de la cola (ya no queda ninguna
-    // después): el ViewModel pide el next del video actual y agrega
-    // las similares. onPlaybackEnded se dispara cuando el
-    // reproductor se quedó sin rolas (STATE_ENDED): último intento
-    // de rellenar y seguir. Las pone el ViewModel en su init.
+    // empieza a sonar es la penúltima de la cola (quedan 2 rolas:
+    // margen fase 3.1 H2a): el ViewModel pide el next del video
+    // actual y agrega las similares. onPlaybackEnded se dispara
+    // cuando el reproductor se quedó sin rolas (STATE_ENDED):
+    // último intento de rellenar y seguir. Las pone el ViewModel
+    // en su init.
     var onQueueRunningLow: ((PlayerTrack) -> Unit)? = null
     var onPlaybackEnded: (() -> Unit)? = null
 
@@ -185,11 +186,12 @@ class PlayerManager(private val context: Context) {
                             isLiked = isLiked(queue[index])
                         )
                     }
-                    // Autoplay (v1.11.0): la rola que empieza es la
-                    // última de la cola: avisar para rellenar con
-                    // similares del autoplay real antes de que se
-                    // acabe la música.
-                    if (index == queue.size - 1) {
+                    // Autoplay (v1.11.0, margen fase 3.1 H2a): la rola
+                    // que empieza es la PENÚLTIMA de la cola (quedan
+                    // 2 en cola): avisar para rellenar con similares
+                    // del autoplay real antes de que se acabe la
+                    // música. Antes avisaba solo en la última rola.
+                    if (index >= queue.size - 2) {
                         onQueueRunningLow?.invoke(queue[index])
                     }
                 }

@@ -76,9 +76,12 @@ class PocoyiTubeApp extends StatelessWidget {
           reverseTransitionDuration: MornyeMotion.playerClose,
           transitionsBuilder:
               (context, animation, secondaryAnimation, child) {
+            // Apertura con slow spring 500 ms / 0 (Mornye): la superficie
+            // nunca rebasa sus límites. `reverseTransitionDuration` sigue
+            // en 300 ms (playerClose).
             final curved = CurvedAnimation(
               parent: animation,
-              curve: Curves.easeOutCubic,
+              curve: SpringCurve.of(MornyeSprings.slow.description),
               reverseCurve: Curves.easeIn,
             );
             return SlideTransition(

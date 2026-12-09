@@ -2,6 +2,8 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
+import 'mornye_theme.dart';
+
 /// Tokens de Mornye + paleta PocoyiTUBE, copiados de la investigación
 /// (`v1.12.0-mornye-investigacion.md` §§2-6) y de la paleta exacta del
 /// Kotlin (`ui/theme/Color.kt`).
@@ -47,6 +49,9 @@ abstract final class PocoyiTheme {
       surfaceContainerHigh: Color(0xFF2C2C2E),
       outline: PocoyiColors.darkOutline,
     ),
+    // Extensión de Mornye (solo vidrio): la leen `MornyeGlass` y la
+    // píldora vendoreados (`glassClarityOf`, `navigationOpacity`, …).
+    extensions: const <ThemeExtension<dynamic>>[MornyeTheme()],
     useMaterial3: true,
   );
 
@@ -63,6 +68,7 @@ abstract final class PocoyiTheme {
       surfaceContainerHigh: Color(0xFFE5E5EA),
       outline: PocoyiColors.lightOutline,
     ),
+    extensions: const <ThemeExtension<dynamic>>[MornyeTheme()],
     useMaterial3: true,
   );
 }

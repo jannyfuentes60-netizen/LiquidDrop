@@ -3,7 +3,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../core/providers/providers.dart';
-import '../../widgets/mornye_glass.dart';
+import '../../core/theme/mornye_theme.dart';
+import '../../widgets/mornye_chrome.dart';
 
 /// La pastilla del mini reproductor (Mornye `mini_player.dart`).
 ///
@@ -141,8 +142,11 @@ class _MiniPlayerState extends ConsumerState<MiniPlayer> {
     if (widget.bare) {
       return Material(color: Colors.transparent, child: content);
     }
-    return MornyeGlass.chrome(
-      enabled: ref.watch(glassActuallyEnabledProvider),
+    // Vidrio chrome de Mornye (tinte 0.60 oscuro / 0.70 claro): la API
+    // real no tiene ctor `.chrome`; es `.navigation` con el tinte chrome.
+    return MornyeGlass.navigation(
+      blurEnabled: ref.watch(glassActuallyEnabledProvider),
+      tintOpacity: MornyeTheme.chromeOpacity(context),
       child: Material(color: Colors.transparent, child: content),
     );
   }
