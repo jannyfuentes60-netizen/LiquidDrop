@@ -105,10 +105,17 @@ val LocalLiquidGlassEnabled = staticCompositionLocalOf { true }
  *   16dp @ 0.25 (el camino barato de `frost`), para no re-grabar el
  *   backdrop ni re-renderizar la lente en cada frame del scroll.
  * - OFF: interruptor de Ajustes — superficies en sólido, sin vidrio.
+ * - SAFE (v1.12.0 fix6): vidrio SEGURO — blur por RenderEffect +
+ *   tinte, SIN RuntimeShader AGSL de lente/dispersión ni de
+ *   highlight. El vidrio completo mataba al RenderThread del A07 al
+ *   prenderse (muerte nativa sin stacktrace, crash_plain.log ni
+ *   existe); este modo discrimina si el asesino es el shader AGSL.
+ *   Se prende tras el primer frame y tapa FULL/FROST mientras dure
+ *   el diagnóstico; OFF del usuario se respeta.
  * MainActivity lo calcula (OFF del usuario, FROST al desplazar) y lo
  * provee a toda la app.
  */
-enum class GlassMode { FULL, FROST, OFF }
+enum class GlassMode { FULL, FROST, OFF, SAFE }
 
 val LocalGlassMode = compositionLocalOf { GlassMode.FULL }
 
@@ -302,8 +309,11 @@ fun Modifier.liquidGlass(
 ): Modifier {
     // OFF (interruptor de Ajustes): sólido, sin vidrio. FROST
     // (desplazando una lista): sin lente, solo esmerilado 8dp @ 0.25.
+    // SAFE (v1.12.0 fix6): como FROST (sin lente) y además SIN el
+    // highlight AGSL de drawBackdrop (ver rememberedHighlight).
     val glassMode = LocalGlassMode.current
-    val effectiveFrost = frost || glassMode == GlassMode.FROST
+    val effectiveFrost = frost || glassMode == GlassMode.FROST ||
+        glassMode == GlassMode.SAFE
     // (v1.12.0) Animación del vidrio: al cambiar el modo, el tinte
     // y el borde se funden en 250 ms (FULL 1 → FROST 0.6). Solo se
     // anima la superficie (un drawRect barato): el blur y la lente
@@ -313,6 +323,7 @@ fun Modifier.liquidGlass(
         targetValue = when (glassMode) {
             GlassMode.FULL -> 1f
             GlassMode.FROST -> 0.6f
+            GlassMode.SAFE -> 0.6f
             GlassMode.OFF -> 0f
         },
         animationSpec = tween(250),
@@ -364,6 +375,18 @@ fun Modifier.liquidGlass(
     val rememberedSurface: DrawScope.() -> Unit = remember(surfaceTintColor) {
         { drawRect(color = surfaceTintColor, size = size) }
     }
+    // (v1.12.0 fix6) SAFE: sin highlight AGSL. drawBackdrop añade
+    // por defecto un HighlightElement (su shader de brillo
+    // DefaultHighlightShaderString se crea en HighlightNode al
+    // dibujar); en SAFE la lambda devuelve null y el nodo solo
+    // dibuja el contenido, sin crear ningún RuntimeShader. La
+    // sombra por defecto se conserva: ShadowElement es solo blur
+    // de framework, sin AGSL. Se recuerda por el modo (v1.11.0,
+    // punto 9: lambdas nuevas en cada recomposición invalidan la
+    // caché de dibujo).
+    val rememberedHighlight: () -> Highlight? = remember(glassMode) {
+        { if (glassMode == GlassMode.SAFE) null else Highlight.Default }
+    }
     if (!LocalLiquidGlassEnabled.current || !isGlassSupported() || glassMode == GlassMode.OFF) {
         return background(MaterialTheme.colorScheme.surface, shape)
             .border(GLASS_EDGE_WIDTH, mornyeRimBrush(), shape)
@@ -377,6 +400,7 @@ fun Modifier.liquidGlass(
         backdrop = sampledBackdrop,
         shape = rememberedShape,
         effects = rememberedEffects,
+        highlight = rememberedHighlight,
         onDrawSurface = rememberedSurface,
         exportedBackdrop = exportedBackdrop,
         backdropScale = resolutionScale,
@@ -469,7 +493,8 @@ fun Modifier.lightweightLiquidGlass(
     shape: CornerBasedShape,
     fallbackColor: Color,
 ): Modifier {
-    if (LocalGlassMode.current == GlassMode.OFF) {
+    val mode = LocalGlassMode.current
+    if (mode == GlassMode.OFF) {
         return background(fallbackColor, shape)
     }
     val useGlass = LocalLiquidGlassEnabled.current && isGlassSupported()
@@ -486,7 +511,9 @@ fun Modifier.lightweightLiquidGlass(
             shape = shape,
         )
         .then(
-            if (useGlass) {
+            // (v1.12.0 fix6) SAFE: sin HighlightElement — su shader
+            // AGSL de brillo; solo tinte + filete.
+            if (useGlass && mode != GlassMode.SAFE) {
                 HighlightElement(
                     shapeProvider = shapeProvider,
                     highlight = { Highlight.Default },
@@ -525,7 +552,11 @@ fun Modifier.glassCard(
  */
 @Composable
 fun Modifier.liquidGlassRim(shape: CornerBasedShape): Modifier {
-    if (!LocalLiquidGlassEnabled.current || !isGlassSupported()) return this
+    // (v1.12.0 fix6) SAFE: sin HighlightElement (shader AGSL de
+    // brillo); el control conserva su propio relleno y borde.
+    if (!LocalLiquidGlassEnabled.current || !isGlassSupported() ||
+        LocalGlassMode.current == GlassMode.SAFE
+    ) return this
     val shapeProvider = remember(shape) { ShapeProvider { shape } }
     return then(
         HighlightElement(

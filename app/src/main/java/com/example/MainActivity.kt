@@ -214,18 +214,19 @@ private fun LiquidDropMainApp(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    // Vidrio apagado en el primer frame (v1.12.0 fix5): la muerte es
-    // NATIVA durante la primera composición (crash_plain.log ni
-    // existe: no hubo excepción Java) y el vidrio Mornye es el
-    // sospechoso principal — sus RuntimeShader AGSL de lente
-    // (RoundedRectRefraction, con dispersión en la pastilla) y de
-    // highlight, más el RenderEffect de blur, se compilan/ejecutan
-    // en el RenderThread al pintar el primer frame; en el Mali-G57
-    // del A07 eso puede tumbar el proceso sin stacktrace. La primera
-    // composición se pinta en sólido (GlassMode.OFF + vidrio
-    // deshabilitado) y el vidrio se prende DESPUÉS de que el primer
-    // frame se dibuje. El modo de Ajustes (FULL/FROST/OFF) se
-    // conserva: solo cambia el arranque.
+    // Vidrio SEGURO tras el primer frame (v1.12.0 fix6): fix5 probó
+    // que la app abre con el vidrio apagado en el primer frame,
+    // PERO se cierra al prenderse el vidrio completo — el vidrio
+    // Mornye en sí no corre en el A07 (muerte NATIVA del
+    // RenderThread sin stacktrace; crash_plain.log ni existe). La
+    // primera composición se pinta en sólido (GlassMode.OFF + vidrio
+    // deshabilitado) y tras el primer frame dibujado se prende solo
+    // el VIDRIO SEGURO (GlassMode.SAFE: blur por RenderEffect +
+    // tinte, sin RuntimeShader AGSL de lente/dispersión ni de
+    // highlight). Si el vidrio seguro aguanta, el asesino es el
+    // shader AGSL; si también muere, es el blur o la maquinaria del
+    // vidrio. El modo de Ajustes (FULL/FROST/OFF) se conserva: solo
+    // se tapa con SAFE mientras dure el diagnóstico.
     var glassArmed by remember { mutableStateOf(false) }
     // Breadcrumb (v1.12.0 fix4): corre una sola vez cuando la primera
     // composición entra; si el startup.log trae esta línea, la primera
@@ -237,7 +238,7 @@ private fun LiquidDropMainApp(
         // recompondría en el mismo frame y el primer frame dibujado
         // ya llevaría vidrio.
         withFrameNanos { }
-        AppLog.startupLog(context, "vidrio Mornye: prendido tras primer frame")
+        AppLog.startupLog(context, "vidrio seguro: prendido tras primer frame")
         glassArmed = true
     }
     val snackbarHostState = remember { SnackbarHostState() }
@@ -581,11 +582,16 @@ private fun LiquidDropMainApp(
     ) {
         CompositionLocalProvider(
             LocalAppBackdrop provides appBackdrop,
-            // (v1.12.0 fix5) Vidrio apagado en el primer frame: OFF
-            // hasta que glassArmed se prenda tras el primer frame
-            // dibujado; LocalLiquidGlassEnabled en false cubre además
-            // liquidGlassRim, que no mira el modo.
-            LocalGlassMode provides if (glassArmed) glassMode else GlassMode.OFF,
+            // (v1.12.0 fix6) Vidrio seguro tras el primer frame: el
+            // modo real (FULL/FROST) se tapa con SAFE mientras dure
+            // el diagnóstico; OFF (primer frame, o interruptor de
+            // Ajustes) se respeta. LocalLiquidGlassEnabled en false
+            // cubre además liquidGlassRim, que no mira el modo.
+            LocalGlassMode provides when {
+                !glassArmed -> GlassMode.OFF
+                glassMode == GlassMode.OFF -> GlassMode.OFF
+                else -> GlassMode.SAFE
+            },
             LocalLiquidGlassEnabled provides glassArmed
         ) {
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
