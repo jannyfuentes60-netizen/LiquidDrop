@@ -180,9 +180,7 @@ private class PocoyiSessionCallback(
         // (`DEFAULT_SESSION_COMMANDS`) y solo se agrega el de rating.
         val commands = MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS
             .buildUpon()
-            .addSessionCommand(
-                SessionCommand(SessionCommand.COMMAND_CODE_SESSION_SET_RATING),
-            )
+            .add(SessionCommand.COMMAND_CODE_SESSION_SET_RATING)
             .build()
         return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
             .setAvailableSessionCommands(commands)
