@@ -72,6 +72,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -134,6 +135,7 @@ import com.example.ui.components.mornyePress
 import com.example.ui.components.LocalAppBackdrop
 import com.example.ui.components.LocalGlassExport
 import com.example.ui.components.LocalGlassMode
+import com.example.ui.components.LocalLiquidGlassEnabled
 import com.example.ui.components.MiniPlayerBar
 import com.example.ui.components.glassContentColor
 import com.example.ui.components.glassSelectionPill
@@ -212,11 +214,31 @@ private fun LiquidDropMainApp(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    // Vidrio apagado en el primer frame (v1.12.0 fix5): la muerte es
+    // NATIVA durante la primera composición (crash_plain.log ni
+    // existe: no hubo excepción Java) y el vidrio Mornye es el
+    // sospechoso principal — sus RuntimeShader AGSL de lente
+    // (RoundedRectRefraction, con dispersión en la pastilla) y de
+    // highlight, más el RenderEffect de blur, se compilan/ejecutan
+    // en el RenderThread al pintar el primer frame; en el Mali-G57
+    // del A07 eso puede tumbar el proceso sin stacktrace. La primera
+    // composición se pinta en sólido (GlassMode.OFF + vidrio
+    // deshabilitado) y el vidrio se prende DESPUÉS de que el primer
+    // frame se dibuje. El modo de Ajustes (FULL/FROST/OFF) se
+    // conserva: solo cambia el arranque.
+    var glassArmed by remember { mutableStateOf(false) }
     // Breadcrumb (v1.12.0 fix4): corre una sola vez cuando la primera
     // composición entra; si el startup.log trae esta línea, la primera
     // composición completó y la muerte fue al renderizar o después.
     LaunchedEffect(Unit) {
         AppLog.startupLog(context, "MainActivity: primera composicion")
+        // Esperar a que el primer frame (en sólido) se dibuje antes
+        // de prender el vidrio: sin esto, el cambio de estado se
+        // recompondría en el mismo frame y el primer frame dibujado
+        // ya llevaría vidrio.
+        withFrameNanos { }
+        AppLog.startupLog(context, "vidrio Mornye: prendido tras primer frame")
+        glassArmed = true
     }
     val snackbarHostState = remember { SnackbarHostState() }
     val navController = rememberNavController()
@@ -559,7 +581,12 @@ private fun LiquidDropMainApp(
     ) {
         CompositionLocalProvider(
             LocalAppBackdrop provides appBackdrop,
-            LocalGlassMode provides glassMode
+            // (v1.12.0 fix5) Vidrio apagado en el primer frame: OFF
+            // hasta que glassArmed se prenda tras el primer frame
+            // dibujado; LocalLiquidGlassEnabled en false cubre además
+            // liquidGlassRim, que no mira el modo.
+            LocalGlassMode provides if (glassArmed) glassMode else GlassMode.OFF,
+            LocalLiquidGlassEnabled provides glassArmed
         ) {
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
             val isExpandedWidth = maxWidth >= 840.dp
