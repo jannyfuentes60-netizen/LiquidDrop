@@ -2,8 +2,9 @@ name: Build Flutter APK (Debug)
 
 # CI de la versión Flutter de PocoyiTUBE Music.
 # Compila el APK debug firmado con el keystore fijo (secreto KEYSTORE_BASE64).
-# En la rama flutter-2.0 solo compila y verifica (no publica en el release
-# `debug-latest`: eso solo pasa en main, para no pisar el APK Kotlin).
+# En la rama flutter-2.0 publica el APK en el release `flutter-2.0-debug`
+# (link directo para probar en el A07); el release `debug-latest` sigue
+# guardado solo para main, para no pisar el APK Kotlin.
 # Cuando se fusione a main, el trigger vuelve a [ main ].
 
 on:
@@ -80,3 +81,16 @@ jobs:
           gh release view debug-latest >/dev/null 2>&1 || \
             gh release create debug-latest --prerelease --title "debug-latest" --notes "APK debug de la versión Flutter (2.0.0)."
           gh release upload debug-latest build/app/outputs/flutter-apk/app-debug.apk --clobber
+
+      # Publicación en el release flutter-2.0-debug (solo en esta rama):
+      # el APK de 285 MB no se puede subir por el navegador ni por el
+      # chat, así que el propio CI lo sube al release y el link directo
+      # queda en .../releases/download/flutter-2.0-debug/app-debug.apk.
+      - name: Publish to flutter-2.0-debug release
+        if: github.ref == 'refs/heads/flutter-2.0'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view flutter-2.0-debug >/dev/null 2>&1 || \
+            gh release create flutter-2.0-debug --prerelease --title "PocoyiTUBE Flutter 2.0 (debug, fase 2)" --notes "APK debug de la versión Flutter fase 2 (home Mornye + motor nativo)."
+          gh release upload flutter-2.0-debug build/app/outputs/flutter-apk/app-debug.apk --clobber
