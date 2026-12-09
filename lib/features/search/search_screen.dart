@@ -100,8 +100,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
               child: Padding(
                 padding: EdgeInsets.all(32),
                 child: Text(
-                  'Sin resultados. El motor nativo (fase 2) aún no está '
-                  'conectado.',
+                  'Sin resultados.',
                   textAlign: TextAlign.center,
                 ),
               ),

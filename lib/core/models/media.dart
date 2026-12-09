@@ -61,6 +61,7 @@ class HomeSection {
     required this.items,
     required this.source,
     this.isList = false,
+    this.kind = 'ytmShelf',
   });
 
   factory HomeSection.fromJson(Map<String, dynamic> json) {
@@ -72,6 +73,7 @@ class HomeSection {
           .toList(),
       source: json['source'] as String? ?? '',
       isList: json['isList'] as bool? ?? false,
+      kind: json['kind'] as String? ?? 'ytmShelf',
     );
   }
 
@@ -79,6 +81,10 @@ class HomeSection {
   final List<MediaItem> items;
   final String source;
   final bool isList;
+
+  /// Tipo de render: 'topPicks', 'recentlyPlayed', 'quickPlay',
+  /// 'recentlyAdded', 'recommended', 'ytmShelf' o 'ytmList'.
+  final String kind;
 }
 
 /// Estado del motor yt-dlp (espejo de `EngineInitState` en Kotlin).

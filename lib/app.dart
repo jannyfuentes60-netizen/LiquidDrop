@@ -5,6 +5,7 @@ import 'package:go_router/go_router.dart';
 import 'core/providers/providers.dart';
 import 'core/theme/mornye_tokens.dart';
 import 'features/downloads/downloads_screen.dart';
+import 'features/home/edit_home_screen.dart';
 import 'features/home/home_screen.dart';
 import 'features/player/mini_player.dart';
 import 'features/player/player_screen.dart';
@@ -62,6 +63,10 @@ class PocoyiTubeApp extends StatelessWidget {
             ],
           ),
         ],
+      ),
+      GoRoute(
+        path: '/edit-home',
+        builder: (context, state) => const EditHomeScreen(),
       ),
       GoRoute(
         path: '/player',
@@ -129,7 +134,16 @@ class _Shell extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final glassEnabled = ref.watch(glassModeProvider) != GlassMode.off;
+    final glassEnabled = ref.watch(glassActuallyEnabledProvider);
+    // Vidrio seguro en primer frame: arranca apagado (flat) y se arma
+    // tras el primer frame, UNA sola vez. El vidrio del primer frame
+    // tumbaba el A07 en la v1.12.0 Kotlin.
+    final armed = ref.watch(glassArmedProvider);
+    if (!armed) {
+      WidgetsBinding.instance.addPostFrameCallback(
+        (_) => ref.read(glassArmedProvider.notifier).set(true),
+      );
+    }
     return Scaffold(
       extendBody: true,
       body: navigationShell,

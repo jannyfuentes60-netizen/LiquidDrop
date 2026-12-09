@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../channels/host_channel.dart';
@@ -27,6 +29,27 @@ class GlassModeNotifier extends Notifier<GlassMode> {
   void set(GlassMode mode) => state = mode;
 }
 
+/// Vidrio armado: false en el primer frame (vidrio apagado/flat) y true
+/// tras él. Lección de la v1.12.0 Kotlin: el vidrio del primer frame
+/// tumbaba el A07, así que el vidrio solo se prende tras el primer frame.
+class GlassArmedNotifier extends Notifier<bool> {
+  @override
+  bool build() => false;
+
+  void set(bool value) => state = value;
+}
+
+final glassArmedProvider =
+    NotifierProvider<GlassArmedNotifier, bool>(GlassArmedNotifier.new);
+
+/// Vidrio realmente activo: modo distinto de OFF y ya armado tras el
+/// primer frame.
+final glassActuallyEnabledProvider = Provider<bool>((ref) {
+  final mode = ref.watch(glassModeProvider);
+  final armed = ref.watch(glassArmedProvider);
+  return mode != GlassMode.off && armed;
+});
+
 /// Estado del reproductor.
 ///
 /// Fase 1: estado local vacío. Fase 3: se suscribe al EventChannel
@@ -53,6 +76,8 @@ final playerStateProvider =
 /// secciones: el inicio muestra su estado vacío, como hace Mornye.
 final homeSectionsProvider = FutureProvider<List<HomeSection>>((ref) async {
   final host = ref.watch(hostChannelProvider);
+  // Calienta el motor sin bloquear la carga de las secciones.
+  unawaited(host.ensureEngineReady());
   return host.getHomeSections();
 });
 

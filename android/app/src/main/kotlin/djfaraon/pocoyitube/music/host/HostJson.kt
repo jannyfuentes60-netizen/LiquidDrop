@@ -1,0 +1,101 @@
+package djfaraon.pocoyitube.music.host
+
+import djfaraon.pocoyitube.music.data.local.DownloadEntity
+import djfaraon.pocoyitube.music.data.ytdlp.YoutubeDlRepository.HomeSection
+import djfaraon.pocoyitube.music.data.ytdlp.YoutubeDlRepository.YtmSearchResult
+import djfaraon.pocoyitube.music.model.MediaItem
+
+// Mapeo a JSON (Map) para Dart: todo lo que cruza el MethodChannel
+// va como tipos que el canal entiende (String, Number, Boolean, List,
+// Map). Nada de clases Kotlin del otro lado.
+
+// MediaItem de stream: duración en ms para Dart.
+fun mediaToMap(media: MediaItem): Map<String, Any?> = mapOf(
+    "id" to media.id,
+    "title" to media.title,
+    "channel" to media.channel,
+    "thumbnailUrl" to media.thumbnailUrl,
+    "webpageUrl" to media.webpageUrl,
+    "browseId" to media.browseId,
+    "durationMs" to media.durationSeconds * 1000L,
+    "isVideo" to false,
+    "isLocal" to false
+)
+
+// Archivo local descargado: id "local:<entityId>", sin duración
+// (la duración real la lee el reproductor del archivo).
+fun localToMap(entity: DownloadEntity): Map<String, Any?> = mapOf(
+    "id" to "local:${entity.id}",
+    "title" to entity.title,
+    "channel" to entity.channel,
+    "thumbnailUrl" to entity.thumbnailUrl,
+    "webpageUrl" to (entity.filePath ?: entity.fileUri ?: ""),
+    "browseId" to null,
+    "durationMs" to 0L,
+    "isVideo" to false,
+    "isLocal" to true
+)
+
+fun homeCardToMap(item: HomeCardItem): Map<String, Any?> = when (item) {
+    is HomeCardItem.Stream -> mediaToMap(item.media)
+    is HomeCardItem.Local -> localToMap(item.entity)
+}
+
+// Sección del inicio ya compuesta (ver HomeComposer.kt).
+fun composedSectionToMap(section: ComposedSection): Map<String, Any?> = mapOf(
+    "title" to section.title,
+    "items" to section.items.map { homeCardToMap(it) },
+    "source" to section.source,
+    "isList" to section.isList,
+    "kind" to section.kind
+)
+
+// Sección cruda de YouTube Music (sin componer): el kind sale de
+// isList, igual que en el compositor.
+fun homeSectionToMap(section: HomeSection): Map<String, Any?> = mapOf(
+    "title" to section.title,
+    "items" to section.items.map { mediaToMap(it) },
+    "source" to section.source,
+    "isList" to section.isList,
+    "kind" to if (section.isList) "ytmList" else "ytmShelf"
+)
+
+// Resultado de búsqueda de YouTube Music con tipos.
+fun ytmSearchResultToMap(result: YtmSearchResult): Map<String, Any?> = mapOf(
+    "songs" to result.songs.map { mediaToMap(it) },
+    "videos" to result.videos.map { mediaToMap(it) },
+    "lists" to result.lists.map { mediaToMap(it) }
+)
+
+// MediaItem que viene de Dart (resolveStreamUrl): el mapa trae
+// durationMs y el host lo guarda en segundos.
+fun mediaFromJson(map: Map<String, Any?>): MediaItem {
+    val durationMs = (map["durationMs"] as? Number)?.toLong() ?: 0L
+    return MediaItem(
+        id = (map["id"] as? String).orEmpty(),
+        title = (map["title"] as? String).orEmpty(),
+        channel = (map["channel"] as? String).orEmpty(),
+        durationSeconds = durationMs / 1000L,
+        thumbnailUrl = (map["thumbnailUrl"] as? String).orEmpty(),
+        webpageUrl = (map["webpageUrl"] as? String).orEmpty(),
+        browseId = map["browseId"] as? String
+    )
+}
+
+// Historial de reproducidas (DataStore, máx. 10): cada línea es
+// id, título, canal, portada, url y duración separados por \t
+// (mismo formato que MainViewModel.recentlyPlayed).
+fun parseRecentlyPlayed(raw: String): List<MediaItem> =
+    raw.lines()
+        .filter { it.isNotBlank() }
+        .mapNotNull { line ->
+            val parts = line.split("\t")
+            if (parts.size < 6) null else MediaItem(
+                id = parts[0],
+                title = parts[1],
+                channel = parts[2],
+                thumbnailUrl = parts[3],
+                webpageUrl = parts[4],
+                durationSeconds = parts[5].toLongOrNull() ?: 0L
+            )
+        }.take(10)

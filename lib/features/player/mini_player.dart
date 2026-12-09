@@ -21,12 +21,11 @@ class MiniPlayer extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final player = ref.watch(playerStateProvider);
-    final glassMode = ref.watch(glassModeProvider);
     if (!player.hasTrack) return const SizedBox.shrink();
 
     final theme = Theme.of(context);
     return MornyeGlass.chrome(
-      enabled: glassMode != GlassMode.off,
+      enabled: ref.watch(glassActuallyEnabledProvider),
       child: Material(
         color: Colors.transparent,
         child: InkWell(

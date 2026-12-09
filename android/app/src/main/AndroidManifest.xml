@@ -16,7 +16,7 @@
 
     <application
         android:label="PocoyiTUBE Music"
-        android:name="${applicationName}"
+        android:name=".LiquidDropApp"
         android:icon="@mipmap/ic_launcher">
         <activity
             android:name=".MainActivity"

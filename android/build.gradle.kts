@@ -2,6 +2,14 @@ allprojects {
     repositories {
         google()
         mavenCentral()
+        // JitPack (igual que la versión Kotlin): solo InnerTubeX +
+        // QuackJS salen de aquí.
+        maven("https://jitpack.io") {
+            content {
+                includeGroup("com.github.MetrolistGroup.innertubex")
+                includeGroup("com.github.MetrolistGroup.quackjs")
+            }
+        }
     }
 }
 

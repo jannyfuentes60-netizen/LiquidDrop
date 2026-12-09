@@ -1,5 +1,8 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 
 import '../../core/models/media.dart';
 import '../../core/providers/providers.dart';
@@ -7,10 +10,12 @@ import '../../core/providers/providers.dart';
 /// Inicio estilo Mornye.
 ///
 /// Cabecera "Inicio" + botón de perfil (→ Ajustes) y secciones reales de
-/// YT Music (Top Picks, Recently Played, Quick play, Añadidos
-/// recientemente, Recommended) servidas por el host nativo. En fase 1 el
-/// host no está conectado: muestra el estado vacío, sin inventar contenido
-/// (igual que Mornye cuando la biblioteca está vacía).
+/// YT Music servidas por el host nativo. Cada sección se renderiza según
+/// su [HomeSection.kind]: 'topPicks' (tarjetas anchas), 'quickPlay'
+/// (cuadrícula 3 columnas), 'ytmList' (filas compactas) y el resto como
+/// estantería horizontal de portadas 120x120.
+///
+/// Al final de la lista va el botón "Edit Home" (→ '/edit-home').
 class HomeScreen extends ConsumerWidget {
   const HomeScreen({super.key});
 
@@ -39,10 +44,13 @@ class HomeScreen extends ConsumerWidget {
             }
             return SliverList(
               delegate: SliverChildBuilderDelegate(
-                (context, index) => _HomeSectionView(
-                  section: sections[index],
-                ),
-                childCount: sections.length,
+                (context, index) {
+                  if (index == sections.length) {
+                    return const _EditHomeButton();
+                  }
+                  return _HomeSectionView(section: sections[index]);
+                },
+                childCount: sections.length + 1,
               ),
             );
           },
@@ -107,13 +115,36 @@ class _EmptyHome extends StatelessWidget {
   }
 }
 
-class _HomeSectionView extends StatelessWidget {
+/// Botón al final del inicio: abre la edición del orden/visibilidad.
+class _EditHomeButton extends StatelessWidget {
+  const _EditHomeButton();
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.only(top: 28, bottom: 24),
+      child: Center(
+        child: TextButton.icon(
+          icon: const Icon(Icons.tune),
+          label: const Text('Edit Home'),
+          onPressed: () => context.push('/edit-home'),
+        ),
+      ),
+    );
+  }
+}
+
+class _HomeSectionView extends ConsumerWidget {
   const _HomeSectionView({required this.section});
 
   final HomeSection section;
 
+  void _play(WidgetRef ref, MediaItem item) {
+    ref.read(hostChannelProvider).playStream(item, isVideo: item.isVideo);
+  }
+
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final theme = Theme.of(context);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -127,63 +158,294 @@ class _HomeSectionView extends StatelessWidget {
             ),
           ),
         ),
-        SizedBox(
-          height: 172,
-          child: ListView.separated(
-            scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.symmetric(horizontal: 16),
-            itemCount: section.items.length,
-            separatorBuilder: (context, _) => const SizedBox(width: 16),
-            itemBuilder: (context, index) =>
-                _CoverCard(item: section.items[index]),
-          ),
-        ),
+        switch (section.kind) {
+          'topPicks' => _TopPicksRow(
+              items: section.items,
+              onTap: (item) => _play(ref, item),
+            ),
+          'quickPlay' => _QuickPlayGrid(
+              items: section.items,
+              onTap: (item) => _play(ref, item),
+            ),
+          'ytmList' => _YtmList(
+              items: section.items,
+              onTap: (item) => _play(ref, item),
+            ),
+          // 'recentlyPlayed', 'recentlyAdded', 'recommended', 'ytmShelf'
+          // y cualquier kind desconocido: estantería horizontal. Si el
+          // host marcó la sección como lista, también va en vertical.
+          _ => section.isList
+              ? _YtmList(
+                  items: section.items,
+                  onTap: (item) => _play(ref, item),
+                )
+              : _ShelfRow(
+                  items: section.items,
+                  onTap: (item) => _play(ref, item),
+                ),
+        },
       ],
     );
   }
 }
 
-class _CoverCard extends StatelessWidget {
-  const _CoverCard({required this.item});
+/// Portada cuadrada con título y artista debajo.
+Widget _coverImage(
+  BuildContext context,
+  MediaItem item, {
+  required double width,
+  required double height,
+  required double radius,
+}) {
+  final theme = Theme.of(context);
+  return ClipRRect(
+    borderRadius: BorderRadius.circular(radius),
+    child: Container(
+      width: width,
+      height: height,
+      color: theme.colorScheme.surfaceContainerHigh,
+      child: item.thumbnailUrl != null
+          ? Image.network(item.thumbnailUrl!, fit: BoxFit.cover)
+          : const Icon(Icons.music_note, size: 40),
+    ),
+  );
+}
 
-  final MediaItem item;
+Widget _titleText(BuildContext context, String text) {
+  final theme = Theme.of(context);
+  return Text(
+    text,
+    maxLines: 1,
+    overflow: TextOverflow.ellipsis,
+    style: theme.textTheme.bodyMedium,
+  );
+}
+
+Widget _artistText(BuildContext context, String text) {
+  final theme = Theme.of(context);
+  return Text(
+    text,
+    maxLines: 1,
+    overflow: TextOverflow.ellipsis,
+    style: theme.textTheme.bodySmall?.copyWith(
+      color: theme.colorScheme.secondary,
+    ),
+  );
+}
+
+/// 'topPicks': tarjetas horizontales anchas, portada 4:3 + título y
+/// artista debajo.
+class _TopPicksRow extends StatelessWidget {
+  const _TopPicksRow({required this.items, required this.onTap});
+
+  final List<MediaItem> items;
+  final void Function(MediaItem item) onTap;
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
+    final screenWidth = MediaQuery.sizeOf(context).width;
+    final cardWidth = math.min(screenWidth * 0.61, 280.0);
+    final coverHeight = cardWidth * 4 / 3;
     return SizedBox(
-      width: 120,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+      // Portada + título + artista.
+      height: coverHeight + 48,
+      child: ListView.separated(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(horizontal: 16),
+        itemCount: items.length,
+        separatorBuilder: (context, _) => const SizedBox(width: 16),
+        itemBuilder: (context, index) {
+          final item = items[index];
+          return SizedBox(
+            width: cardWidth,
+            child: InkWell(
+              onTap: () => onTap(item),
+              borderRadius: BorderRadius.circular(12),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  _coverImage(
+                    context,
+                    item,
+                    width: cardWidth,
+                    height: coverHeight,
+                    radius: 12,
+                  ),
+                  const SizedBox(height: 6),
+                  _titleText(context, item.title),
+                  _artistText(context, item.channel),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+}
+
+/// Estantería horizontal: cover 120x120, radio 10, gap 16, título +
+/// artista debajo (altura total 172).
+class _ShelfRow extends StatelessWidget {
+  const _ShelfRow({required this.items, required this.onTap});
+
+  final List<MediaItem> items;
+  final void Function(MediaItem item) onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      height: 172,
+      child: ListView.separated(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(horizontal: 16),
+        itemCount: items.length,
+        separatorBuilder: (context, _) => const SizedBox(width: 16),
+        itemBuilder: (context, index) {
+          final item = items[index];
+          return SizedBox(
+            width: 120,
+            child: InkWell(
+              onTap: () => onTap(item),
+              borderRadius: BorderRadius.circular(10),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  _coverImage(
+                    context,
+                    item,
+                    width: 120,
+                    height: 120,
+                    radius: 10,
+                  ),
+                  const SizedBox(height: 6),
+                  _titleText(context, item.title),
+                  _artistText(context, item.channel),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+}
+
+/// 'quickPlay': cuadrícula de 3 columnas; cada cuadro es la portada
+/// cuadrada con el título dentro, sobre el borde inferior oscurecido.
+class _QuickPlayGrid extends StatelessWidget {
+  const _QuickPlayGrid({required this.items, required this.onTap});
+
+  final List<MediaItem> items;
+  final void Function(MediaItem item) onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16),
+      child: GridView.count(
+        crossAxisCount: 3,
+        mainAxisSpacing: 4,
+        crossAxisSpacing: 4,
+        childAspectRatio: 1,
+        shrinkWrap: true,
+        physics: const NeverScrollableScrollPhysics(),
         children: <Widget>[
-          ClipRRect(
-            borderRadius: BorderRadius.circular(10),
-            child: Container(
-              width: 120,
-              height: 120,
-              color: theme.colorScheme.surfaceContainerHigh,
-              child: item.thumbnailUrl != null
-                  ? Image.network(item.thumbnailUrl!, fit: BoxFit.cover)
-                  : const Icon(Icons.music_note, size: 40),
+          for (final item in items)
+            InkWell(
+              onTap: () => onTap(item),
+              borderRadius: BorderRadius.circular(10),
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(10),
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: <Widget>[
+                    if (item.thumbnailUrl != null)
+                      Image.network(item.thumbnailUrl!, fit: BoxFit.cover)
+                    else
+                      Container(
+                        color: Theme.of(context)
+                            .colorScheme
+                            .surfaceContainerHigh,
+                        child: const Icon(Icons.music_note, size: 40),
+                      ),
+                    Container(
+                      decoration: const BoxDecoration(
+                        gradient: LinearGradient(
+                          begin: Alignment.topCenter,
+                          end: Alignment.bottomCenter,
+                          colors: <Color>[
+                            Colors.transparent,
+                            Colors.black54,
+                            Colors.black87,
+                          ],
+                          stops: <double>[0.45, 0.75, 1.0],
+                        ),
+                      ),
+                    ),
+                    Align(
+                      alignment: Alignment.bottomLeft,
+                      child: Padding(
+                        padding: const EdgeInsets.all(8),
+                        child: Text(
+                          item.title,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style:
+                              Theme.of(context).textTheme.bodySmall?.copyWith(
+                                    color: Colors.white,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
             ),
-          ),
-          const SizedBox(height: 6),
-          Text(
-            item.title,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: theme.textTheme.bodyMedium,
-          ),
-          Text(
-            item.channel,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: theme.textTheme.bodySmall?.copyWith(
-              color: theme.colorScheme.secondary,
-            ),
-          ),
         ],
       ),
+    );
+  }
+}
+
+/// 'ytmList': lista vertical de filas compactas.
+class _YtmList extends StatelessWidget {
+  const _YtmList({required this.items, required this.onTap});
+
+  final List<MediaItem> items;
+  final void Function(MediaItem item) onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      children: <Widget>[
+        for (final item in items)
+          ListTile(
+            leading: ClipRRect(
+              borderRadius: BorderRadius.circular(6),
+              child: Container(
+                width: 48,
+                height: 48,
+                color: Theme.of(context).colorScheme.surfaceContainerHigh,
+                child: item.thumbnailUrl != null
+                    ? Image.network(item.thumbnailUrl!, fit: BoxFit.cover)
+                    : const Icon(Icons.music_note),
+              ),
+            ),
+            title: Text(
+              item.title,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+            subtitle: Text(
+              item.channel,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+            onTap: () => onTap(item),
+          ),
+      ],
     );
   }
 }

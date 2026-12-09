@@ -1,5 +1,9 @@
 plugins {
     id("com.android.application")
+    // KSP (Room) + kotlinx-serialization (DTOs del motor): versiones
+    // fijadas a Kotlin 2.4.0 en settings.gradle.kts (apply false).
+    id("com.google.devtools.ksp")
+    id("org.jetbrains.kotlin.plugin.serialization")
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
     id("dev.flutter.flutter-gradle-plugin")
 }
@@ -11,7 +15,10 @@ android {
     // Misma firma (keystore SHA-256 72:6B:…:90:42), así que Play Protect
     // la trata igual que a la Kotlin (diálogo "Instalar de todos modos").
     namespace = "djfaraon.pocoyitube.music"
-    compileSdk = flutter.compileSdkVersion
+    // Fase 2: compileSdk 37 FIJO (InnerTubeX 0.13.2 lo exige; el
+    // workflow instala platforms;android-37.0). flutter.compileSdkVersion
+    // es 36 y ya no basta.
+    compileSdk = 37
     ndkVersion = flutter.ndkVersion
 
     compileOptions {
@@ -27,6 +34,20 @@ android {
         // versionCode/versionName vienen de pubspec.yaml (2.0.0+1).
         versionCode = flutter.versionCode
         versionName = flutter.versionName
+
+        // Mismo filtro de ABIs que la versión Kotlin (las .so de
+        // yt-dlp/ffmpeg vienen para las 4).
+        ndk {
+            abiFilters.addAll(setOf("armeabi-v7a", "arm64-v8a", "x86", "x86_64"))
+        }
+    }
+
+    packaging {
+        // Igual que la versión Kotlin: las .so de yt-dlp/ffmpeg usan el
+        // empaquetado clásico.
+        jniLibs {
+            useLegacyPackaging = true
+        }
     }
 
     signingConfigs {
@@ -66,4 +87,26 @@ kotlin {
 
 flutter {
     source = "../.."
+}
+
+// Dependencias del MOTOR nativo (fase 2), mismas versiones que la
+// versión Kotlin (gradle/libs.versions.toml del proyecto Kotlin):
+// SIN Compose, SIN Coil, SIN Firebase, SIN Cast (fase 5), SIN media3
+// (fase 3, reproductor). Solo lo que necesita el motor para home,
+// búsqueda y resolve: Room + DataStore + yt-dlp + InnerTubeX + Ktor.
+dependencies {
+    implementation("androidx.core:core-ktx:1.18.0")
+    implementation("androidx.datastore:datastore-preferences:1.1.7")
+    implementation("androidx.room:room-runtime:2.7.0")
+    implementation("androidx.room:room-ktx:2.7.0")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.10.2")
+    implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.8.0")
+    implementation("io.ktor:ktor-client-okhttp:3.6.0")
+    implementation("io.ktor:ktor-client-content-negotiation:3.6.0")
+    implementation("io.ktor:ktor-serialization-kotlinx-json:3.6.0")
+    implementation("com.github.MetrolistGroup.innertubex:innertubex:0.13.2")
+    implementation("io.github.junkfood02.youtubedl-android:library:0.18.1")
+    implementation("io.github.junkfood02.youtubedl-android:ffmpeg:0.18.1")
+    ksp("androidx.room:room-compiler:2.7.0")
 }

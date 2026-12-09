@@ -101,6 +101,23 @@ class HostChannel {
         .toList();
   }
 
+  Future<List<({String id, bool visible})>> getHomeLayout() async {
+    final result = await _call<List<Object?>>('getHomeLayout');
+    if (result == null) return <({String id, bool visible})>[];
+    return result.map((e) {
+      final map = Map<String, dynamic>.from(e as Map<Object?, Object?>);
+      return (
+        id: map['id'] as String? ?? '',
+        visible: map['visible'] as bool? ?? true,
+      );
+    }).toList();
+  }
+
+  Future<void> setHomeLayout(List<String> ids) => _call<void>(
+        'setHomeLayout',
+        <String, dynamic>{'ids': ids},
+      );
+
   Future<List<MediaItem>> fetchAutoplay(String videoId) async {
     final result = await _call<List<Object?>>(
       'fetchAutoplay',
