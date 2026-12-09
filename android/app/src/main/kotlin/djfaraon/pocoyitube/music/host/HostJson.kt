@@ -67,6 +67,21 @@ fun ytmSearchResultToMap(result: YtmSearchResult): Map<String, Any?> = mapOf(
     "lists" to result.lists.map { mediaToMap(it) }
 )
 
+// Fila de Room para Dart (Descargas): los campos que espera
+// `DownloadEntity.fromJson` en Dart. El progreso en Room ya va de
+// 0 a 100 (igual que en la app Kotlin: `record.progress.toInt()%`),
+// así que se manda tal cual, sin multiplicar.
+fun downloadEntityToMap(entity: DownloadEntity): Map<String, Any?> = mapOf(
+    "id" to entity.id,
+    "title" to entity.title,
+    "channel" to entity.channel,
+    "thumbnailUrl" to entity.thumbnailUrl,
+    "status" to entity.status,
+    "progress" to entity.progress.toInt(),
+    "filePath" to entity.filePath,
+    "errorMessage" to entity.errorMessage
+)
+
 // MediaItem que viene de Dart (resolveStreamUrl): el mapa trae
 // durationMs y el host lo guarda en segundos.
 fun mediaFromJson(map: Map<String, Any?>): MediaItem {

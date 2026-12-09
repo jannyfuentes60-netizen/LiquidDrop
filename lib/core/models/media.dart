@@ -69,7 +69,11 @@ class HomeSection {
     return HomeSection(
       title: json['title'] as String? ?? '',
       items: rawItems
-          .map((e) => MediaItem.fromJson(e as Map<String, dynamic>))
+          // OJO: los mapas anidados cruzan el MethodChannel como
+          // `Map<Object?, Object?>`; el cast directo `as Map<String,
+          // dynamic>` truena y eso vaciaba el inicio. `.from` sí los
+          // convierte.
+          .map((e) => MediaItem.fromJson(Map<String, dynamic>.from(e as Map)))
           .toList(),
       source: json['source'] as String? ?? '',
       isList: json['isList'] as bool? ?? false,

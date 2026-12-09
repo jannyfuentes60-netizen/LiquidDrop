@@ -4,6 +4,7 @@ import android.util.Log
 import djfaraon.pocoyitube.music.data.local.SearchHistoryEntity
 import djfaraon.pocoyitube.music.host.composeHomeSections
 import djfaraon.pocoyitube.music.host.composedSectionToMap
+import djfaraon.pocoyitube.music.host.downloadEntityToMap
 import djfaraon.pocoyitube.music.host.mediaFromJson
 import djfaraon.pocoyitube.music.host.mediaToMap
 import djfaraon.pocoyitube.music.host.parseHomeLayout
@@ -17,6 +18,7 @@ import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
@@ -34,8 +36,9 @@ import kotlinx.coroutines.launch
  * Fase 2: el canal host despacha al motor real, copiado del proyecto
  * Kotlin (`~/workspace/liquiddrop/`, SIN tocarlo): `AppContainer`
  * (Room, `YoutubeDlRepository`) + `HomeComposer` (home Mornye).
- * Los EventChannels siguen vacíos por ahora (fases 3/4/5: estado del
- * reproductor, descargas y ruta de audio).
+ * El EventChannel de descargas ya emite la lista real de Room; los
+ * de estado del reproductor y ruta de audio siguen vacíos hasta las
+ * fases 3 y 5.
  */
 class MainActivity : FlutterActivity() {
 
@@ -91,10 +94,11 @@ class MainActivity : FlutterActivity() {
         }
 
         // Canales de eventos: el host empuja el estado; Dart solo escucha.
-        // Fase 2: vacíos todavía; cada uno emite su Flow nativo en
-        // las fases 3 (playerState), 4 (downloads) y 5 (audioRoute).
+        // Descargas ya emite la lista real de Room (fix2 fase 2: el canal
+        // vacío dejaba la pestaña en "cargando" para siempre). Los otros
+        // dos siguen vacíos hasta las fases 3 (playerState) y 5 (audioRoute).
         registerEmptyEventChannel(flutterEngine, PLAYER_STATE_CHANNEL)
-        registerEmptyEventChannel(flutterEngine, DOWNLOADS_CHANNEL)
+        registerDownloadsEventChannel(flutterEngine)
         registerEmptyEventChannel(flutterEngine, AUDIO_ROUTE_CHANNEL)
     }
 
@@ -279,6 +283,39 @@ class MainActivity : FlutterActivity() {
         "videos" to emptyList<Any>(),
         "lists" to emptyList<Any>()
     )
+
+    // Descargas: emite la lista actual de Room al suscribirse y cada
+    // cambio después. Sin esto Dart se queda en "cargando" para siempre
+    // (el canal vacío no emitía nada). La fase 4 lo amplía con las
+    // acciones cancelar/borrar/reintentar.
+    private fun registerDownloadsEventChannel(flutterEngine: FlutterEngine) {
+        EventChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            DOWNLOADS_CHANNEL,
+        ).setStreamHandler(object : EventChannel.StreamHandler {
+            private var job: Job? = null
+
+            override fun onListen(arguments: Any?, events: EventChannel.EventSink) {
+                job = hostScope.launch {
+                    try {
+                        container().database.downloadDao().observeAllDownloads()
+                            .collect { list ->
+                                runCatching {
+                                    events.success(list.map { downloadEntityToMap(it) })
+                                }
+                            }
+                    } catch (t: Throwable) {
+                        runCatching { events.success(emptyList<Map<String, Any?>>()) }
+                    }
+                }
+            }
+
+            override fun onCancel(arguments: Any?) {
+                job?.cancel()
+                job = null
+            }
+        })
+    }
 
     private fun registerEmptyEventChannel(
         flutterEngine: FlutterEngine,

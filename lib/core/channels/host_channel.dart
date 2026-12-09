@@ -54,6 +54,24 @@ class HostChannel {
     }
   }
 
+  /// Convierte un valor que cruzó el MethodChannel a tipos Dart puros.
+  ///
+  /// Los mapas anidados llegan como `Map<Object?, Object?>` y el cast
+  /// directo `as Map<String, dynamic>` truena: eso era lo que vaciaba
+  /// el inicio (el error de tipo `_Map` que salía en la pantalla).
+  /// Se aplica al resultado COMPLETO antes de parsearlo, no solo al
+  /// nivel de arriba.
+  static dynamic _deepCast(dynamic value) {
+    if (value is Map) {
+      return <String, dynamic>{
+        for (final entry in value.entries)
+          entry.key.toString(): _deepCast(entry.value),
+      };
+    }
+    if (value is List) return value.map(_deepCast).toList();
+    return value;
+  }
+
   // ---- Motor / streaming (YoutubeDlRepository en Kotlin) ----
 
   Future<EngineState> ensureEngineReady() async {
@@ -74,16 +92,14 @@ class HostChannel {
       <String, dynamic>{...media.toJson(), 'isVideo': isVideo},
     );
     if (result == null) return null;
-    return result['url'] as String?;
+    return (_deepCast(result) as Map<String, dynamic>)['url'] as String?;
   }
 
   Future<List<HomeSection>> getHomeSections() async {
     final result = await _call<List<Object?>>('getHomeSections');
     if (result == null) return <HomeSection>[];
-    return result
-        .map((e) => HomeSection.fromJson(
-              Map<String, dynamic>.from(e as Map<Object?, Object?>),
-            ))
+    return (_deepCast(result) as List<dynamic>)
+        .map((e) => HomeSection.fromJson(e as Map<String, dynamic>))
         .toList();
   }
 
@@ -93,19 +109,18 @@ class HostChannel {
       <String, dynamic>{'query': query, 'limit': 12},
     );
     if (result == null) return <MediaItem>[];
-    final songs = result['songs'] as List<dynamic>? ?? <dynamic>[];
+    final decoded = _deepCast(result) as Map<String, dynamic>;
+    final songs = decoded['songs'] as List<dynamic>? ?? <dynamic>[];
     return songs
-        .map((e) => MediaItem.fromJson(
-              Map<String, dynamic>.from(e as Map<Object?, Object?>),
-            ))
+        .map((e) => MediaItem.fromJson(e as Map<String, dynamic>))
         .toList();
   }
 
   Future<List<({String id, bool visible})>> getHomeLayout() async {
     final result = await _call<List<Object?>>('getHomeLayout');
     if (result == null) return <({String id, bool visible})>[];
-    return result.map((e) {
-      final map = Map<String, dynamic>.from(e as Map<Object?, Object?>);
+    return (_deepCast(result) as List<dynamic>).map((e) {
+      final map = e as Map<String, dynamic>;
       return (
         id: map['id'] as String? ?? '',
         visible: map['visible'] as bool? ?? true,
@@ -124,10 +139,8 @@ class HostChannel {
       <String, dynamic>{'videoId': videoId, 'limit': 15},
     );
     if (result == null) return <MediaItem>[];
-    return result
-        .map((e) => MediaItem.fromJson(
-              Map<String, dynamic>.from(e as Map<Object?, Object?>),
-            ))
+    return (_deepCast(result) as List<dynamic>)
+        .map((e) => MediaItem.fromJson(e as Map<String, dynamic>))
         .toList();
   }
 
@@ -158,7 +171,7 @@ class HostChannel {
       const EventChannel(playerStateChannelName)
           .receiveBroadcastStream()
           .map((event) => PlayerState.fromJson(
-                Map<String, dynamic>.from(event as Map<Object?, Object?>),
+                _deepCast(event) as Map<String, dynamic>,
               ));
 
   // ---- Descargas (DownloadManager en Kotlin) ----
@@ -188,11 +201,9 @@ class HostChannel {
       const EventChannel(downloadsChannelName)
           .receiveBroadcastStream()
           .map((event) {
-        final list = event as List<dynamic>? ?? <dynamic>[];
+        final list = _deepCast(event) as List<dynamic>? ?? <dynamic>[];
         return list
-            .map((e) => DownloadEntity.fromJson(
-                  Map<String, dynamic>.from(e as Map<Object?, Object?>),
-                ))
+            .map((e) => DownloadEntity.fromJson(e as Map<String, dynamic>))
             .toList();
       });
 
@@ -204,7 +215,7 @@ class HostChannel {
       <String, dynamic>{'uri': uri},
     );
     if (result == null) return null;
-    return Map<String, dynamic>.from(result);
+    return _deepCast(result) as Map<String, dynamic>;
   }
 
   Future<void> showSystemOutputSwitcher() =>
