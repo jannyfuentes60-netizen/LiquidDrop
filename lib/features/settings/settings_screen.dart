@@ -1,0 +1,73 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../../core/providers/providers.dart';
+
+/// Ajustes: vidrio, descargas por defecto, acerca de / licencias.
+///
+/// El modo de vidrio (FULL / FROST / OFF) es el mismo de Kotlin. La
+/// sección "ACERCA DE" lleva la atribución de Mornye (LGPL-3.0-only,
+/// Copyright 2026 zarzet) igual que en la versión Kotlin.
+class SettingsScreen extends ConsumerWidget {
+  const SettingsScreen({super.key});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final glassMode = ref.watch(glassModeProvider);
+    final theme = Theme.of(context);
+    return Scaffold(
+      appBar: AppBar(title: const Text('Ajustes')),
+      body: ListView(
+        children: <Widget>[
+          ListTile(
+            title: const Text('Modo de vidrio'),
+            subtitle: const Text(
+              'FULL: vidrio líquido completo. FROST: solo escarcha. '
+              'OFF: sin vidrio.',
+            ),
+          ),
+          RadioGroup<GlassMode>(
+            groupValue: glassMode,
+            onChanged: (value) {
+              if (value != null) {
+                ref.read(glassModeProvider.notifier).set(value);
+              }
+            },
+            child: Column(
+              children: <Widget>[
+                RadioListTile<GlassMode>(
+                  title: const Text('FULL'),
+                  value: GlassMode.full,
+                ),
+                RadioListTile<GlassMode>(
+                  title: const Text('FROST'),
+                  value: GlassMode.frost,
+                ),
+                RadioListTile<GlassMode>(
+                  title: const Text('OFF'),
+                  value: GlassMode.off,
+                ),
+              ],
+            ),
+          ),
+          const Divider(),
+          ListTile(
+            title: const Text('ACERCA DE'),
+            subtitle: Text(
+              'PocoyiTUBE Music 2.0.0 (Flutter)\n'
+              'App ID: djfaraon.pocoyitube.music\n'
+              'Licencia: GPL-3.0\n\n'
+              'El inicio, el liquid glass y la barra inferior están '
+              'adaptados de Mornye (https://github.com/mornyeapp/Mornye), '
+              'Copyright 2026 zarzet, bajo GNU Lesser General Public '
+              'License v3.0 only (LGPL-3.0-only).',
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: theme.colorScheme.secondary,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}

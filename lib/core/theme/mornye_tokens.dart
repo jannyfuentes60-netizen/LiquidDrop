@@ -1,0 +1,148 @@
+import 'dart:math' as math;
+
+import 'package:flutter/material.dart';
+
+/// Tokens de Mornye + paleta PocoyiTUBE, copiados de la investigación
+/// (`v1.12.0-mornye-investigacion.md` §§2-6) y de la paleta exacta del
+/// Kotlin (`ui/theme/Color.kt`).
+///
+/// En Flutter NO se portan fórmulas a AGSL: el vidrio es el paquete
+/// `liquid_glass_widgets` (el mismo que usa Mornye), así que estos tokens
+/// son configuración, no shaders reescritos.
+
+/// Paleta PocoyiTUBE (exacta del Kotlin v1.6+).
+///
+/// Superficies neutras estilo Apple Music: el primary es blanco en oscuro
+/// y negro en claro. El aqua vive SOLO en tertiary (progreso y descargas).
+abstract final class PocoyiColors {
+  static const Color darkBackground = Color(0xFF000000);
+  static const Color darkSurface = Color(0xFF0D0D0F);
+  static const Color darkSurfaceVariant = Color(0xFF1C1C1E);
+  static const Color darkSecondary = Color(0xFF8E8E93);
+  static const Color darkOutline = Color(0xFF2C2C2E);
+  static const Color darkTertiary = Color(0xFF7ED6E8); // aqua
+  static const Color darkOnTertiary = Color(0xFF00344A);
+
+  static const Color lightBackground = Color(0xFFFFFFFF);
+  static const Color lightSurface = Color(0xFFF7F7F9);
+  static const Color lightSurfaceVariant = Color(0xFFF2F2F7);
+  static const Color lightSecondary = Color(0xFF6E6E73);
+  static const Color lightOutline = Color(0xFFE5E5EA);
+  static const Color lightTertiary = Color(0xFF0088B5); // aqua
+}
+
+/// Tema claro/oscuro de la app.
+abstract final class PocoyiTheme {
+  static final ThemeData dark = ThemeData(
+    brightness: Brightness.dark,
+    scaffoldBackgroundColor: PocoyiColors.darkBackground,
+    colorScheme: const ColorScheme.dark(
+      primary: Colors.white,
+      onPrimary: Colors.black,
+      secondary: PocoyiColors.darkSecondary,
+      tertiary: PocoyiColors.darkTertiary,
+      onTertiary: PocoyiColors.darkOnTertiary,
+      surface: PocoyiColors.darkSurface,
+      onSurface: Colors.white,
+      surfaceContainerHigh: Color(0xFF2C2C2E),
+      outline: PocoyiColors.darkOutline,
+    ),
+    useMaterial3: true,
+  );
+
+  static final ThemeData light = ThemeData(
+    brightness: Brightness.light,
+    scaffoldBackgroundColor: PocoyiColors.lightBackground,
+    colorScheme: const ColorScheme.light(
+      primary: Colors.black,
+      onPrimary: Colors.white,
+      secondary: PocoyiColors.lightSecondary,
+      tertiary: PocoyiColors.lightTertiary,
+      surface: PocoyiColors.lightSurface,
+      onSurface: Colors.black,
+      surfaceContainerHigh: Color(0xFFE5E5EA),
+      outline: PocoyiColors.lightOutline,
+    ),
+    useMaterial3: true,
+  );
+}
+
+/// Radios Mornye (§6.4).
+abstract final class MornyeRadii {
+  static const double panel = 32;
+  static const double navBar = 32;
+  static const double compactCircle = 26;
+  static const double miniPlayer = 32;
+  static const double topPicksCard = 12;
+  static const double shelfCover = 10;
+  static const double quickPlay = 10;
+  static const double sheet = 32;
+  static const double chip = 24;
+  static const double miniCover = 12;
+}
+
+/// Opacidades de tinte Mornye (§2.2).
+/// navigation: oscuro 0.36 / claro 0.49; chrome: oscuro 0.60 / claro 0.70;
+/// panel 0.60 (fuerte 0.80); con color de portada: navegación 0.24, chrome 0.36.
+/// Claridad por defecto 0.75.
+abstract final class MornyeTint {
+  static const double navigationDark = 0.36;
+  static const double navigationLight = 0.49;
+  static const double chromeDark = 0.60;
+  static const double chromeLight = 0.70;
+  static const double panel = 0.60;
+  static const double panelStrong = 0.80;
+  static const double navigationWithCover = 0.24;
+  static const double chromeWithCover = 0.36;
+  static const double defaultClarity = 0.75;
+}
+
+/// Muelles de Mornye (`lib/theme/app_motion.dart`).
+///
+/// En Flutter los muelles se expresan como [SpringDescription] para usar
+/// con [SpringSimulation]: rigidez = (2π/T)² (masa 1),
+/// amortiguación = 2 · dampingRatio · √(rigidez),
+/// dampingRatio ≈ 1 − rebote.
+class MornyeSpring {
+  const MornyeSpring(this.durationMs, this.bounce);
+
+  /// Muelle a partir de duración (ms) y rebote (0-1) estilo SwiftUI.
+  SpringDescription get description {
+    final t = durationMs / 1000.0;
+    final stiffness = math.pow(2 * math.pi / t, 2).toDouble();
+    final dampingRatio = 1.0 - bounce;
+    final damping =
+        2 * dampingRatio * math.sqrt(stiffness); // masa 1
+    return SpringDescription(mass: 1, stiffness: stiffness, damping: damping);
+  }
+
+  final int durationMs;
+  final double bounce;
+}
+
+abstract final class MornyeSprings {
+  static const fast = MornyeSpring(250, 0);
+  static const standard = MornyeSpring(350, 0);
+  static const slow = MornyeSpring(500, 0);
+  static const snappy = MornyeSpring(350, 0.15);
+  static const carry = MornyeSpring(480, 0.15);
+  static const landing = MornyeSpring(500, 0.22);
+  static const glassPress = MornyeSpring(300, 0.25);
+  static const glassMorph = MornyeSpring(480, 0.22);
+  static const effectsFast = MornyeSpring(150, 0);
+  static const effects = MornyeSpring(250, 0);
+}
+
+/// Tamaños de la barra inferior Mornye (§6.4).
+abstract final class MornyeBarSizes {
+  static const double sideMargin = 20;
+  static const double bottomMargin = 8;
+  static const double maxWidth = 600;
+  static const double iconSize = 25;
+  static const double labelSize = 11;
+  static const double minItemHeight = 54;
+  static const double compactCircle = 52;
+  static const double playerRowHeight = 48;
+  static const double miniCover = 38;
+  static const double foldThresholdDp = 28;
+}

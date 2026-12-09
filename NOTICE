@@ -1,21 +1,30 @@
-PocoyiTUBE Music — NOTICE
+NOTICE — PocoyiTUBE Music (versión Flutter)
 
-This app is free software under the GNU General Public License v3.0
-(see LICENSE).
+Este proyecto está licenciado bajo la GNU General Public License v3.0
+(ver LICENSE).
 
-Portions of the home screen, liquid glass effect, bottom-bar behavior,
-player animations and audio output selector are adapted from Mornye
-(https://github.com/mornyeapp/Mornye), Copyright 2026 zarzet,
-licensed under the GNU Lesser General Public License v3.0 only
-(LGPL-3.0-only). See licenses/Mornye-LGPL-3.0.txt for the complete
-terms, and LICENSE (GPL-3.0) for the incorporated GPL terms.
+Partes adaptadas de Mornye (https://github.com/mornyeapp/Mornye):
 
-The liquid glass lens technique and the iOS 27 material values are
-adapted from the liquid_glass_widgets package
-(https://pub.dev/packages/liquid_glass_widgets), MIT License,
-Copyright (c) 2024-2026 Sebastian Degenaar.
+  Copyright 2026 zarzet
+  Licencia: GNU Lesser General Public License v3.0 only (LGPL-3.0-only)
+  Texto completo: licenses/Mornye-LGPL-3.0.txt
 
-The in-app liquid glass backdrop engine is vendored from Kyant's
-backdrop library (Apache-2.0), see app/src/main/java/com/example/ui/backdrop.
+  De Mornye se adaptan (con sus valores exactos, no de memoria):
+  la pantalla de inicio (Inicio, Top Picks for You, Recently Played,
+  Quick play, Añadidos recientemente, Recommended for you, Edit Home),
+  el liquid glass (configuración del paquete liquid_glass_widgets:
+  presets ios27Light / ios27Dark / ios27Indicator, bodyShade oscuro
+  0.55), la barra inferior de dos estados, los springs de animación,
+  el morph del reproductor, el barrido de letra, la hoja de salida de
+  audio y la hoja de Audio info. Mornye corre en Flutter con Impeller;
+  este proyecto usa el mismo paquete de vidrio en Flutter, por lo que
+  no hay port de shaders AGSL.
 
-Third-party components retain their own copyrights and licenses.
+Otras licencias:
+
+  * liquid_glass_widgets (Sebastian Degenaar): MIT.
+    https://pub.dev/packages/liquid_glass_widgets
+  * InnerTubeX (motor de streaming, fase 2): GPL-3.0.
+  * youtubedl-android / yt-dlp (motor de descargas, fase 2): Unlicense.
+  * Kyant/backdrop (vidrio de la versión Kotlin, NO se usa en Flutter):
+    Apache-2.0.

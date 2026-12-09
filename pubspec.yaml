@@ -1,0 +1,43 @@
+name: pocoyitube_music
+description: "PocoyiTUBE Music — reproductor y descargador de YouTube Music con liquid glass estilo Mornye (Flutter + motor nativo Kotlin)."
+# NO publicar en pub.dev: app privada del usuario (GPL-3.0, repo público en GitHub).
+publish_to: 'none'
+
+# Versión 2.0.0+1: la app Flutter es una app DISTINTA en Android
+# (applicationId djfaraon.pocoyitube.music, no com.aistudio.liquiddrop.vrmxkp),
+# así que el versionCode arranca en 1. Es el hito "2.0 pública" del plan.
+version: 2.0.0+1
+
+environment:
+  sdk: ^3.13.7
+  flutter: ">=3.41.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+
+  # Iconos estilo iOS (los que usa Mornye para Inicio/Biblioteca/Repo/Buscar).
+  cupertino_icons: ^1.0.8
+
+  # Estado (el mismo patrón que Mornye: Riverpod).
+  flutter_riverpod: ^3.5.0
+
+  # Navegación entre pantallas (el mismo que Mornye).
+  go_router: ^18.2.0
+
+  # Portadas en caché (equivalente a Coil en Kotlin).
+  cached_network_image: ^4.1.1
+
+  # EL VIDRIO, DE VERDAD: el mismo paquete que usa Mornye (MIT).
+  # Mornye lo fijó en 1.23.0; aquí va la última verificada con Flutter 3.47.9.
+  # Si el aspecto difiere de Mornye, el fallback es 1.23.0 (su versión exacta).
+  liquid_glass_widgets: ^1.26.1
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+
+  flutter_lints: ^6.0.0
+
+flutter:
+  uses-material-design: true
