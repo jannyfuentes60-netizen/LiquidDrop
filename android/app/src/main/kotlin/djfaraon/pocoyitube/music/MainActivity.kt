@@ -5,10 +5,13 @@ import djfaraon.pocoyitube.music.data.local.SearchHistoryEntity
 import djfaraon.pocoyitube.music.host.composeHomeSections
 import djfaraon.pocoyitube.music.host.composedSectionToMap
 import djfaraon.pocoyitube.music.host.downloadEntityToMap
+import djfaraon.pocoyitube.music.host.lyricsResultToMap
 import djfaraon.pocoyitube.music.host.mediaFromJson
 import djfaraon.pocoyitube.music.host.mediaToMap
 import djfaraon.pocoyitube.music.host.parseHomeLayout
 import djfaraon.pocoyitube.music.host.parseRecentlyPlayed
+import djfaraon.pocoyitube.music.host.playerStateToMap
+import djfaraon.pocoyitube.music.host.PlayerHost
 import djfaraon.pocoyitube.music.host.ytmSearchResultToMap
 import djfaraon.pocoyitube.music.util.AppLog
 import io.flutter.embedding.android.FlutterActivity
@@ -23,6 +26,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
@@ -57,6 +61,14 @@ class MainActivity : FlutterActivity() {
     // proceso y dos contenedores romperían la caché y el estado.
     private var container: AppContainer? = null
 
+    // Lógica de reproducción (fase 3): un solo PlayerHost por actividad.
+    private var playerHost: PlayerHost? = null
+
+    private fun playerHost(): PlayerHost {
+        playerHost?.let { return it }
+        return PlayerHost(applicationContext, container()).also { playerHost = it }
+    }
+
     private fun container(): AppContainer {
         container?.let { return it }
         return try {
@@ -89,15 +101,58 @@ class MainActivity : FlutterActivity() {
                 "resolveStreamUrl" -> resolveStreamUrl(call, result)
                 "getHomeLayout" -> getHomeLayout(result)
                 "setHomeLayout" -> setHomeLayout(call, result)
+                // Reproductor (fase 3): PlayerManager + PlayerHost.
+                "playStream" -> playStream(call, result)
+                "togglePlay" -> runPlayerOp(result) {
+                    container().playerManager.togglePlay()
+                }
+                "seekTo" -> runPlayerOp(result) {
+                    val ms = (call.arguments as? Map<*, *>)?.get("ms") as? Number
+                    container().playerManager.seekTo(ms?.toLong() ?: 0L)
+                }
+                "next" -> runPlayerOp(result) { container().playerManager.next() }
+                "previous" -> runPlayerOp(result) {
+                    container().playerManager.previous()
+                }
+                "cycleRepeatMode" -> runPlayerOp(result) {
+                    container().playerManager.cycleRepeatMode()
+                }
+                "toggleShuffle" -> runPlayerOp(result) {
+                    container().playerManager.toggleShuffle()
+                }
+                "setPlaybackSpeed" -> runPlayerOp(result) {
+                    val speed = (call.arguments as? Map<*, *>)?.get("speed") as? Number
+                    container().playerManager.setPlaybackSpeed(
+                        speed?.toFloat() ?: 1f
+                    )
+                }
+                "setVolume" -> runPlayerOp(result) {
+                    val volume = (call.arguments as? Map<*, *>)?.get("volume") as? Number
+                    container().playerManager.setVolume(volume?.toFloat() ?: 1f)
+                }
+                "playAt" -> runPlayerOp(result) {
+                    val index = (call.arguments as? Map<*, *>)?.get("index") as? Number
+                    container().playerManager.playAt(index?.toInt() ?: 0)
+                }
+                "toggleLike" -> runPlayerOp(result) {
+                    container().playerManager.toggleLike()
+                }
+                "stopPlayback" -> runPlayerOp(result) {
+                    container().playerManager.stop()
+                }
+                "fetchAutoplay" -> fetchAutoplay(call, result)
+                "fetchLyrics" -> fetchLyrics(call, result)
                 else -> result.notImplemented()
             }
         }
 
         // Canales de eventos: el host empuja el estado; Dart solo escucha.
         // Descargas ya emite la lista real de Room (fix2 fase 2: el canal
-        // vacío dejaba la pestaña en "cargando" para siempre). Los otros
-        // dos siguen vacíos hasta las fases 3 (playerState) y 5 (audioRoute).
-        registerEmptyEventChannel(flutterEngine, PLAYER_STATE_CHANNEL)
+        // vacío dejaba la pestaña en "cargando" para siempre). El estado
+        // del reproductor emite de verdad desde la fase 3 (ticker 250 ms,
+        // solo si algo cambió); la ruta de audio sigue vacía hasta la
+        // fase 5.
+        registerPlayerStateEventChannel(flutterEngine)
         registerDownloadsEventChannel(flutterEngine)
         registerEmptyEventChannel(flutterEngine, AUDIO_ROUTE_CHANNEL)
     }
@@ -269,6 +324,164 @@ class MainActivity : FlutterActivity() {
                 )
             }
         }
+    }
+
+    // ---- Reproductor (fase 3) ----
+
+    // Operación simple del reproductor (sin respuesta de datos): corre
+    // en el scope del host y contesta true al terminar.
+    private fun runPlayerOp(
+        result: MethodChannel.Result,
+        op: () -> Unit,
+    ) {
+        hostScope.launch {
+            try {
+                op()
+                result.success(true)
+            } catch (t: Throwable) {
+                result.error(
+                    "PLAYER_FAILED",
+                    t.message ?: "Falló la operación del reproductor",
+                    null
+                )
+            }
+        }
+    }
+
+    private fun playStream(call: MethodCall, result: MethodChannel.Result) {
+        val args = callArgs(call)
+        val media = mediaFromJson(args)
+        val isVideo = args["isVideo"] as? Boolean ?: false
+        val fromSearch = args["fromSearch"] as? Boolean ?: false
+        val queueContext = (args["queue"] as? List<*>)
+            ?.mapNotNull { (it as? Map<*, *>)?.entries?.associate { (k, v) -> k.toString() to v } }
+            ?.map { mediaFromJson(it) }
+            .orEmpty()
+        // Una playlist/álbum/artista (browseId) no es una rola: Dart ya
+        // no lo manda a reproducir; si llega, error visible, no silencio.
+        if (media.browseId != null) {
+            result.error("BROWSE", "Es una lista, no una rola", null)
+            return
+        }
+        // Locales: id "local:<entityId>" → archivo de Room, no stream.
+        val isLocal = (args["isLocal"] as? Boolean) == true ||
+            media.id.startsWith("local:")
+        if (isLocal) {
+            val downloadId = media.id.removePrefix("local:")
+            playerHost().playLocal(downloadId) { ok, message ->
+                if (ok) result.success(true)
+                else result.error("PLAY_FAILED", message ?: "No se pudo reproducir", null)
+            }
+            return
+        }
+        playerHost().playStream(media, isVideo, queueContext, fromSearch) { ok, message ->
+            if (ok) result.success(true)
+            else result.error("PLAY_FAILED", message ?: "No se pudo cargar la rola", null)
+        }
+    }
+
+    private fun fetchAutoplay(call: MethodCall, result: MethodChannel.Result) {
+        hostScope.launch {
+            try {
+                val args = callArgs(call)
+                val videoId = (args["videoId"] as? String).orEmpty()
+                val limit = (args["limit"] as? Number)?.toInt() ?: 15
+                if (videoId.isBlank()) {
+                    result.success(emptyList<Map<String, Any?>>())
+                    return@launch
+                }
+                val items = container().youtubeDlRepository
+                    .fetchAutoplay(videoId, limit)
+                result.success(items.map { mediaToMap(it) })
+            } catch (t: Throwable) {
+                result.success(emptyList<Map<String, Any?>>())
+            }
+        }
+    }
+
+    private fun fetchLyrics(call: MethodCall, result: MethodChannel.Result) {
+        hostScope.launch {
+            try {
+                val args = callArgs(call)
+                val videoId = (args["videoId"] as? String).orEmpty()
+                val title = (args["title"] as? String).orEmpty()
+                val artist = (args["artist"] as? String).orEmpty()
+                val durationMs = (args["durationMs"] as? Number)?.toLong() ?: 0L
+                if (videoId.isBlank()) {
+                    result.error("NO_LYRICS", "Sin videoId, no hay letra", null)
+                    return@launch
+                }
+                val lyrics = container().youtubeDlRepository
+                    .fetchLyrics(videoId, title, artist, durationMs)
+                lyrics.fold(
+                    onSuccess = { result.success(lyricsResultToMap(it)) },
+                    onFailure = {
+                        result.error(
+                            "NO_LYRICS",
+                            it.message ?: "Sin letra para esta rola",
+                            null
+                        )
+                    }
+                )
+            } catch (t: Throwable) {
+                result.error(
+                    "NO_LYRICS",
+                    t.message ?: "No se pudo pedir la letra",
+                    null
+                )
+            }
+        }
+    }
+
+    // Estado del reproductor: ticker de 250 ms que emite el mapa
+    // completo SOLO si algo cambió (sin pista: emite una vez el estado
+    // vacío y luego calla, para no recomponer Dart 4 veces por segundo
+    // sin motivo). La letra interpola la posición en Dart desde estos
+    // anclajes, así que 250 ms bastan.
+    private fun registerPlayerStateEventChannel(flutterEngine: FlutterEngine) {
+        EventChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            PLAYER_STATE_CHANNEL,
+        ).setStreamHandler(object : EventChannel.StreamHandler {
+            private var job: Job? = null
+
+            override fun onListen(arguments: Any?, events: EventChannel.EventSink) {
+                job = hostScope.launch {
+                    var last: Map<String, Any?>? = null
+                    try {
+                        val pm = container().playerManager
+                        val host = playerHost()
+                        while (true) {
+                            val map = playerStateToMap(
+                                pm.state.value,
+                                pm.positionMs.value,
+                                host.currentFormatInfo
+                            )
+                            if (map != last) {
+                                last = map
+                                runCatching { events.success(map) }
+                            }
+                            delay(250)
+                        }
+                    } catch (t: Throwable) {
+                        runCatching {
+                            events.success(
+                                playerStateToMap(
+                                    djfaraon.pocoyitube.music.player.PlayerState(),
+                                    0L,
+                                    null
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+
+            override fun onCancel(arguments: Any?) {
+                job?.cancel()
+                job = null
+            }
+        })
     }
 
     // ---- Utilidades ----

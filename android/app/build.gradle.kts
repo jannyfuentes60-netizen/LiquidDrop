@@ -128,5 +128,9 @@ dependencies {
     implementation("com.github.MetrolistGroup.innertubex:innertubex:0.13.2")
     implementation("io.github.junkfood02.youtubedl-android:library:0.18.1")
     implementation("io.github.junkfood02.youtubedl-android:ffmpeg:0.18.1")
+    // Reproductor (fase 3): ExoPlayer + MediaSession, mismas versiones
+    // que la app Kotlin (media3 1.5.1). SIN media3-cast (fase 5).
+    implementation("androidx.media3:media3-exoplayer:1.5.1")
+    implementation("androidx.media3:media3-session:1.5.1")
     ksp("androidx.room:room-compiler:2.7.0")
 }

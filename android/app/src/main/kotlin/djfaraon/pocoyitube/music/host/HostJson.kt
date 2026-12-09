@@ -2,8 +2,13 @@ package djfaraon.pocoyitube.music.host
 
 import djfaraon.pocoyitube.music.data.local.DownloadEntity
 import djfaraon.pocoyitube.music.data.ytdlp.YoutubeDlRepository.HomeSection
+import djfaraon.pocoyitube.music.data.ytdlp.YoutubeDlRepository.LyricLine
+import djfaraon.pocoyitube.music.data.ytdlp.YoutubeDlRepository.LyricsResult
 import djfaraon.pocoyitube.music.data.ytdlp.YoutubeDlRepository.YtmSearchResult
 import djfaraon.pocoyitube.music.model.MediaItem
+import djfaraon.pocoyitube.music.player.PlayerState
+import djfaraon.pocoyitube.music.player.PlayerTrack
+import djfaraon.pocoyitube.music.player.RepeatMode
 
 // Mapeo a JSON (Map) para Dart: todo lo que cruza el MethodChannel
 // va como tipos que el canal entiende (String, Number, Boolean, List,
@@ -96,6 +101,67 @@ fun mediaFromJson(map: Map<String, Any?>): MediaItem {
         browseId = map["browseId"] as? String
     )
 }
+
+// Estado del reproductor para Dart (PlayerState.fromJson): la posición
+// va aparte porque el ticker la actualiza cada ~250 ms, y la cola lleva
+// los PlayerTrack completos para "Seguir escuchando".
+fun playerTrackToMap(track: PlayerTrack): Map<String, Any?> = mapOf(
+    "title" to track.title,
+    "channel" to track.channel,
+    "thumbnailUrl" to track.thumbnailUrl,
+    "videoId" to track.videoId,
+    "isVideo" to track.isVideo
+)
+
+fun playerStateToMap(
+    state: PlayerState,
+    positionMs: Long,
+    formatInfo: Map<String, Any?>?,
+): Map<String, Any?> = mapOf(
+    "title" to state.current?.title,
+    "channel" to state.current?.channel,
+    "thumbnailUrl" to state.current?.thumbnailUrl,
+    "videoId" to (state.current?.videoId ?: ""),
+    "isVideo" to (state.current?.isVideo ?: false),
+    "durationMs" to state.durationMs,
+    "positionMs" to positionMs,
+    "isPlaying" to state.isPlaying,
+    "isBuffering" to state.isBuffering,
+    "isLoadingStream" to state.isLoadingStream,
+    "isSeeking" to state.isSeeking,
+    "repeatMode" to when (state.repeatMode) {
+        RepeatMode.OFF -> 0
+        RepeatMode.ALL -> 1
+        RepeatMode.ONE -> 2
+    },
+    "shuffle" to state.shuffle,
+    "playbackSpeed" to state.playbackSpeed.toDouble(),
+    "volume" to state.volume.toDouble(),
+    "isLiked" to state.isLiked,
+    "currentIndex" to state.currentIndex,
+    "queue" to state.queue.map { playerTrackToMap(it) },
+    "formatInfo" to formatInfo
+)
+
+// Letra para Dart (SyncedLyricsView): líneas con tiempos y palabras
+// con tiempos (las 5 fuentes ya se pidieron en paralelo en el repo).
+fun lyricsResultToMap(result: LyricsResult): Map<String, Any?> = mapOf(
+    "source" to result.source,
+    "lines" to result.lines.map { line: LyricLine ->
+        mapOf<String, Any?>(
+            "text" to line.text,
+            "startMs" to line.startMs,
+            "endMs" to line.endMs,
+            "words" to line.words.map { word ->
+                mapOf<String, Any?>(
+                    "text" to word.text,
+                    "startMs" to word.startMs,
+                    "endMs" to word.endMs
+                )
+            }
+        )
+    }
+)
 
 // Historial de reproducidas (DataStore, máx. 10): cada línea es
 // id, título, canal, portada, url y duración separados por \t

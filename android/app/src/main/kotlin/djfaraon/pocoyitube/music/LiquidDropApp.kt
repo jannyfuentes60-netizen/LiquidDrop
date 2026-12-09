@@ -7,6 +7,7 @@ import djfaraon.pocoyitube.music.data.local.AppDatabase
 import djfaraon.pocoyitube.music.data.local.UserPreferencesRepository
 import djfaraon.pocoyitube.music.data.ytdlp.YoutubeDlRepository
 import djfaraon.pocoyitube.music.model.EngineInitState
+import djfaraon.pocoyitube.music.player.PlayerManager
 import djfaraon.pocoyitube.music.util.AppLog
 import com.yausername.ffmpeg.FFmpeg
 import com.yausername.youtubedl_android.YoutubeDL
@@ -22,14 +23,19 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
- * Contenedor del motor (fase 2, RECORTADO): solo base de datos,
- * preferencias y repositorio yt-dlp. playerManager, downloadManager y
- * audioOutputManager llegan en las fases 3/4/5.
+ * Contenedor del motor (fase 3): base de datos, preferencias,
+ * repositorio yt-dlp y reproductor (PlayerManager, perezoso).
+ * downloadManager y audioOutputManager llegan en las fases 4/5.
  */
 class AppContainer(val application: Application) {
     val database: AppDatabase = AppDatabase.getInstance(application)
     val preferencesRepository = UserPreferencesRepository(application)
     val youtubeDlRepository = YoutubeDlRepository(application)
+
+    // Reproductor (fase 3): perezoso — crear el ExoPlayer no cuesta
+    // hasta que se usa, y la app debe abrir sin cargar el motor de
+    // audio. PlaybackService lo toca al arrancar el servicio.
+    val playerManager: PlayerManager by lazy { PlayerManager(application) }
 }
 
 class LiquidDropApp : FlutterApplication() {

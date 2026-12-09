@@ -52,23 +52,87 @@ final glassActuallyEnabledProvider = Provider<bool>((ref) {
 
 /// Estado del reproductor.
 ///
-/// Fase 1: estado local vacío. Fase 3: se suscribe al EventChannel
-/// `playerState` del host (el ticker nativo ya emite ~cada 250 ms).
+/// Fase 3: se suscribe al EventChannel `playerState` del host (el ticker
+/// nativo emite ~cada 250 ms, solo si algo cambió). Sin conexión, estado
+/// vacío y la pastilla no se muestra.
 class PlayerStateNotifier extends Notifier<PlayerState> {
+  StreamSubscription<PlayerState>? _subscription;
+
   @override
-  PlayerState build() => const PlayerState();
+  PlayerState build() {
+    final host = ref.watch(hostChannelProvider);
+    _subscription?.cancel();
+    _subscription = host.playerStateStream.listen(
+      (next) => state = next,
+      // Sin host (o canal caído): quedarse en el estado vacío, sin
+      // crashear. El EventChannel emite el error al suscribirse.
+      onError: (_) {},
+    );
+    ref.onDispose(() => _subscription?.cancel());
+    return const PlayerState();
+  }
 
   void setState(PlayerState next) => state = next;
-
-  void togglePlay() {
-    state = state.copyWith(isPlaying: !state.isPlaying);
-  }
 }
 
 final playerStateProvider =
     NotifierProvider<PlayerStateNotifier, PlayerState>(
   PlayerStateNotifier.new,
 );
+
+/// Letra de una rola (por videoId; título/artista/duración para los
+/// proveedores que buscan por texto). Null si no hay letra.
+typedef LyricsRequest = ({
+  String videoId,
+  String title,
+  String artist,
+  int durationMs,
+});
+
+final lyricsProvider =
+    FutureProvider.family<LyricsResult?, LyricsRequest>((ref, request) async {
+  final host = ref.watch(hostChannelProvider);
+  return host.fetchLyrics(
+    request.videoId,
+    request.title,
+    request.artist,
+    request.durationMs,
+  );
+});
+
+/// Barra inferior colapsada (MornyeChromeController).
+///
+/// El shell la observa y pliega la barra con glassMorph; el scroll de
+/// cada pestaña la maneja con `MornyeChrome.handleScroll`.
+class ChromeCollapsedNotifier extends Notifier<bool> {
+  @override
+  bool build() => false;
+
+  void set(bool value) {
+    if (state != value) state = value;
+  }
+}
+
+final chromeCollapsedProvider =
+    NotifierProvider<ChromeCollapsedNotifier, bool>(
+  ChromeCollapsedNotifier.new,
+);
+
+/// Impulso de aterrizaje de la portada (dip de la pastilla).
+///
+/// El reproductor completo incrementa el contador al minimizarse; la
+/// pastilla lo observa y baja con el spring de aterrizaje (landing
+/// 500 ms / 0.22) lo que el cierre haya pasado — el "rebote" de la
+/// portada al pegarse a la pastilla (Mornye `landingDip`).
+class LandingDipNotifier extends Notifier<int> {
+  @override
+  int build() => 0;
+
+  void trigger() => state++;
+}
+
+final landingDipProvider =
+    NotifierProvider<LandingDipNotifier, int>(LandingDipNotifier.new);
 
 /// Secciones del inicio (YT Music real, vía host).
 ///

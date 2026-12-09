@@ -72,8 +72,22 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/file_paths" />
         </provider>
-        <!-- TODO (fase 2): PlaybackService (MediaSession, mediaPlayback) y
-             DownloadForegroundService (dataSync) del motor Kotlin.
+        <!-- Reproductor en segundo plano (fase 3): MediaSessionService de
+             Media3 con notificación de medios (id 1001). El servicio se
+             pone en primer plano al arrancar (PlaybackService.onCreate) y
+             la sesión se registra con addSession (v1.10.1: sin eso One UI
+             no ve la tarjeta). Sin diálogo de "continúa fallando" al
+             morir por RAM: onCreate se apaga solo si algo falla. -->
+        <service
+            android:name=".player.PlaybackService"
+            android:foregroundServiceType="mediaPlayback"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="androidx.media3.session.MediaSessionService" />
+            </intent-filter>
+        </service>
+        <!-- TODO (fase 4): DownloadForegroundService (dataSync) del motor
+             Kotlin.
              TODO (fase 5): meta-data Cast OPTIONS_PROVIDER_CLASS_NAME con
              el PocoyiCastOptionsProvider del motor. -->
     </application>

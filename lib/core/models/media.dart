@@ -94,72 +94,279 @@ class HomeSection {
 /// Estado del motor yt-dlp (espejo de `EngineInitState` en Kotlin).
 enum EngineState { idle, initializing, updating, ready, error }
 
+/// Una rola en la cola del reproductor (espejo de `PlayerTrack` en Kotlin).
+class PlayerTrack {
+  const PlayerTrack({
+    required this.title,
+    required this.channel,
+    this.thumbnailUrl,
+    this.videoId = '',
+    this.isVideo = false,
+  });
+
+  factory PlayerTrack.fromJson(Map<String, dynamic> json) => PlayerTrack(
+        title: json['title'] as String? ?? '',
+        channel: json['channel'] as String? ?? '',
+        thumbnailUrl: json['thumbnailUrl'] as String?,
+        videoId: json['videoId'] as String? ?? '',
+        isVideo: json['isVideo'] as bool? ?? false,
+      );
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'title': title,
+        'channel': channel,
+        'thumbnailUrl': thumbnailUrl,
+        'videoId': videoId,
+        'isVideo': isVideo,
+      };
+
+  final String title;
+  final String channel;
+  final String? thumbnailUrl;
+  final String videoId;
+  final bool isVideo;
+}
+
+/// Metadata de formato de un archivo (para la pastilla de formato).
+///
+/// El texto sale de `qualityLabel`, la fórmula de Mornye
+/// (`player_metadata_controller.dart:703`): FORMATO en mayúsculas +
+/// `"N-bit"` si bitDepth > 0 + `"44.1 kHz"` (sampleRate/1000, 0 o 1
+/// decimal) + `"160 kbps"` SOLO si bitDepth == 0 y bitrate > 0, unidos
+/// con `"  ·  "`. En streams no hay metadata de formato (el resolve
+/// solo devuelve la URL): `formatInfo` es null y la pastilla se oculta,
+/// igual que en Mornye cuando el texto es null o vacío.
+class AudioFormatInfo {
+  const AudioFormatInfo({
+    this.format,
+    this.sampleRateHz,
+    this.bitDepth,
+    this.bitrateKbps,
+  });
+
+  factory AudioFormatInfo.fromJson(Map<String, dynamic> json) =>
+      AudioFormatInfo(
+        format: json['format'] as String?,
+        sampleRateHz: (json['sampleRateHz'] as num?)?.toInt(),
+        bitDepth: (json['bitDepth'] as num?)?.toInt(),
+        bitrateKbps: (json['bitrateKbps'] as num?)?.toInt(),
+      );
+
+  String get qualityLabel {
+    final parts = <String>[];
+    if (format != null && format!.isNotEmpty) {
+      parts.add(format!.toUpperCase());
+    }
+    if ((bitDepth ?? 0) > 0) parts.add('$bitDepth-bit');
+    if ((sampleRateHz ?? 0) > 0) parts.add(_khz(sampleRateHz!));
+    if ((bitDepth ?? 0) == 0 && (bitrateKbps ?? 0) > 0) {
+      parts.add('$bitrateKbps kbps');
+    }
+    return parts.join('  ·  ');
+  }
+
+  // kHz con 0 decimales si es entero (48 kHz), 1 si no (44.1 kHz).
+  static String _khz(int hz) {
+    final value = hz / 1000;
+    return value == value.truncateToDouble()
+        ? '${value.toInt()} kHz'
+        : '${value.toStringAsFixed(1)} kHz';
+  }
+
+  final String? format;
+  final int? sampleRateHz;
+  final int? bitDepth;
+  final int? bitrateKbps;
+}
+
 /// Estado del reproductor (espejo de `PlayerState` en Kotlin).
 class PlayerState {
   const PlayerState({
     this.title,
     this.channel,
     this.thumbnailUrl,
+    this.videoId = '',
+    this.isVideo = false,
     this.durationMs = 0,
     this.positionMs = 0,
     this.isPlaying = false,
     this.isBuffering = false,
     this.isLoadingStream = false,
+    this.isSeeking = false,
     this.repeatMode = 0,
     this.shuffle = false,
     this.playbackSpeed = 1.0,
     this.volume = 1.0,
     this.isLiked = false,
+    this.currentIndex = -1,
+    this.queue = const <PlayerTrack>[],
+    this.formatInfo,
   });
 
-  factory PlayerState.fromJson(Map<String, dynamic> json) => PlayerState(
-        title: json['title'] as String?,
-        channel: json['channel'] as String?,
-        thumbnailUrl: json['thumbnailUrl'] as String?,
-        durationMs: (json['durationMs'] as num?)?.toInt() ?? 0,
-        positionMs: (json['positionMs'] as num?)?.toInt() ?? 0,
-        isPlaying: json['isPlaying'] as bool? ?? false,
-        isBuffering: json['isBuffering'] as bool? ?? false,
-        isLoadingStream: json['isLoadingStream'] as bool? ?? false,
-        repeatMode: (json['repeatMode'] as num?)?.toInt() ?? 0,
-        shuffle: json['shuffle'] as bool? ?? false,
-        playbackSpeed: (json['playbackSpeed'] as num?)?.toDouble() ?? 1.0,
-        volume: (json['volume'] as num?)?.toDouble() ?? 1.0,
-        isLiked: json['isLiked'] as bool? ?? false,
-      );
+  factory PlayerState.fromJson(Map<String, dynamic> json) {
+    final rawQueue = json['queue'] as List<dynamic>? ?? <dynamic>[];
+    final rawFormat = json['formatInfo'] as Map<String, dynamic>?;
+    return PlayerState(
+      title: json['title'] as String?,
+      channel: json['channel'] as String?,
+      thumbnailUrl: json['thumbnailUrl'] as String?,
+      videoId: json['videoId'] as String? ?? '',
+      isVideo: json['isVideo'] as bool? ?? false,
+      durationMs: (json['durationMs'] as num?)?.toInt() ?? 0,
+      positionMs: (json['positionMs'] as num?)?.toInt() ?? 0,
+      isPlaying: json['isPlaying'] as bool? ?? false,
+      isBuffering: json['isBuffering'] as bool? ?? false,
+      isLoadingStream: json['isLoadingStream'] as bool? ?? false,
+      isSeeking: json['isSeeking'] as bool? ?? false,
+      repeatMode: (json['repeatMode'] as num?)?.toInt() ?? 0,
+      shuffle: json['shuffle'] as bool? ?? false,
+      playbackSpeed: (json['playbackSpeed'] as num?)?.toDouble() ?? 1.0,
+      volume: (json['volume'] as num?)?.toDouble() ?? 1.0,
+      isLiked: json['isLiked'] as bool? ?? false,
+      currentIndex: (json['currentIndex'] as num?)?.toInt() ?? -1,
+      queue: rawQueue
+          .map((e) => PlayerTrack.fromJson(e as Map<String, dynamic>))
+          .toList(),
+      formatInfo:
+          rawFormat != null ? AudioFormatInfo.fromJson(rawFormat) : null,
+    );
+  }
 
-  PlayerState copyWith({int? positionMs, bool? isPlaying}) => PlayerState(
-        title: title,
-        channel: channel,
-        thumbnailUrl: thumbnailUrl,
-        durationMs: durationMs,
+  PlayerState copyWith({
+    String? title,
+    String? channel,
+    String? thumbnailUrl,
+    String? videoId,
+    bool? isVideo,
+    int? durationMs,
+    int? positionMs,
+    bool? isPlaying,
+    bool? isBuffering,
+    bool? isLoadingStream,
+    bool? isSeeking,
+    int? repeatMode,
+    bool? shuffle,
+    double? playbackSpeed,
+    double? volume,
+    bool? isLiked,
+    int? currentIndex,
+    List<PlayerTrack>? queue,
+    AudioFormatInfo? formatInfo,
+  }) =>
+      PlayerState(
+        title: title ?? this.title,
+        channel: channel ?? this.channel,
+        thumbnailUrl: thumbnailUrl ?? this.thumbnailUrl,
+        videoId: videoId ?? this.videoId,
+        isVideo: isVideo ?? this.isVideo,
+        durationMs: durationMs ?? this.durationMs,
         positionMs: positionMs ?? this.positionMs,
         isPlaying: isPlaying ?? this.isPlaying,
-        isBuffering: isBuffering,
-        isLoadingStream: isLoadingStream,
-        repeatMode: repeatMode,
-        shuffle: shuffle,
-        playbackSpeed: playbackSpeed,
-        volume: volume,
-        isLiked: isLiked,
+        isBuffering: isBuffering ?? this.isBuffering,
+        isLoadingStream: isLoadingStream ?? this.isLoadingStream,
+        isSeeking: isSeeking ?? this.isSeeking,
+        repeatMode: repeatMode ?? this.repeatMode,
+        shuffle: shuffle ?? this.shuffle,
+        playbackSpeed: playbackSpeed ?? this.playbackSpeed,
+        volume: volume ?? this.volume,
+        isLiked: isLiked ?? this.isLiked,
+        currentIndex: currentIndex ?? this.currentIndex,
+        queue: queue ?? this.queue,
+        formatInfo: formatInfo ?? this.formatInfo,
       );
 
   /// No hay pista cargada: la pastilla no se muestra.
   bool get hasTrack => title != null && title!.isNotEmpty;
 
+  /// Rola actual de la cola (la que suena o sonará).
+  PlayerTrack? get currentTrack =>
+      currentIndex >= 0 && currentIndex < queue.length
+          ? queue[currentIndex]
+          : null;
+
   final String? title;
   final String? channel;
   final String? thumbnailUrl;
+  final String videoId;
+  final bool isVideo;
   final int durationMs;
   final int positionMs;
   final bool isPlaying;
   final bool isBuffering;
   final bool isLoadingStream;
+  final bool isSeeking;
   final int repeatMode;
   final bool shuffle;
   final double playbackSpeed;
   final double volume;
   final bool isLiked;
+  final int currentIndex;
+  final List<PlayerTrack> queue;
+  final AudioFormatInfo? formatInfo;
+}
+
+/// Una palabra de la letra con sus tiempos (espejo de `LyricWord`).
+class LyricWord {
+  const LyricWord({
+    required this.text,
+    required this.startMs,
+    required this.endMs,
+  });
+
+  factory LyricWord.fromJson(Map<String, dynamic> json) => LyricWord(
+        text: json['text'] as String? ?? '',
+        startMs: (json['startMs'] as num?)?.toInt() ?? 0,
+        endMs: (json['endMs'] as num?)?.toInt() ?? 0,
+      );
+
+  final String text;
+  final int startMs;
+  final int endMs;
+}
+
+/// Una línea de la letra con sus tiempos y palabras (espejo de `LyricLine`).
+class LyricLine {
+  const LyricLine({
+    required this.text,
+    required this.startMs,
+    this.endMs,
+    this.words = const <LyricWord>[],
+  });
+
+  factory LyricLine.fromJson(Map<String, dynamic> json) {
+    final rawWords = json['words'] as List<dynamic>? ?? <dynamic>[];
+    return LyricLine(
+      text: json['text'] as String? ?? '',
+      startMs: (json['startMs'] as num?)?.toInt() ?? 0,
+      endMs: (json['endMs'] as num?)?.toInt(),
+      words: rawWords
+          .map((e) => LyricWord.fromJson(e as Map<String, dynamic>))
+          .toList(),
+    );
+  }
+
+  final String text;
+  final int startMs;
+  final int? endMs;
+  final List<LyricWord> words;
+}
+
+/// Resultado del fetch de letra (espejo de `LyricsResult`).
+class LyricsResult {
+  const LyricsResult({required this.lines, required this.source});
+
+  factory LyricsResult.fromJson(Map<String, dynamic> json) {
+    final rawLines = json['lines'] as List<dynamic>? ?? <dynamic>[];
+    return LyricsResult(
+      lines: rawLines
+          .map((e) => LyricLine.fromJson(e as Map<String, dynamic>))
+          .toList(),
+      source: json['source'] as String? ?? '',
+    );
+  }
+
+  final List<LyricLine> lines;
+  final String source;
 }
 
 /// Una descarga (espejo de `DownloadEntity` de Room en Kotlin).

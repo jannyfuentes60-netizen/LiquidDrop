@@ -146,10 +146,20 @@ class HostChannel {
 
   // ---- Reproductor (PlayerManager + PlaybackService en Kotlin) ----
 
-  Future<void> playStream(MediaItem media, {bool isVideo = false}) async {
+  Future<void> playStream(
+    MediaItem media, {
+    bool isVideo = false,
+    List<MediaItem> queue = const <MediaItem>[],
+    bool fromSearch = false,
+  }) async {
     await _call<void>(
       'playStream',
-      <String, dynamic>{...media.toJson(), 'isVideo': isVideo},
+      <String, dynamic>{
+        ...media.toJson(),
+        'isVideo': isVideo,
+        'queue': queue.map((item) => item.toJson()).toList(),
+        'fromSearch': fromSearch,
+      },
     );
   }
 
@@ -164,7 +174,35 @@ class HostChannel {
         'setPlaybackSpeed',
         <String, dynamic>{'speed': speed},
       );
+  Future<void> setVolume(double volume) => _call<void>(
+        'setVolume',
+        <String, dynamic>{'volume': volume},
+      );
+  Future<void> playAt(int index) =>
+      _call<void>('playAt', <String, dynamic>{'index': index});
+  Future<void> toggleLike() => _call<void>('toggleLike');
   Future<void> stopPlayback() => _call<void>('stopPlayback');
+
+  /// Letra de la rola (5 proveedores en paralelo en el repo; gana el
+  /// primero con tiempos por palabra). Null si no hay letra.
+  Future<LyricsResult?> fetchLyrics(
+    String videoId,
+    String title,
+    String artist,
+    int durationMs,
+  ) async {
+    final result = await _call<Map<Object?, Object?>>(
+      'fetchLyrics',
+      <String, dynamic>{
+        'videoId': videoId,
+        'title': title,
+        'artist': artist,
+        'durationMs': durationMs,
+      },
+    );
+    if (result == null) return null;
+    return LyricsResult.fromJson(_deepCast(result) as Map<String, dynamic>);
+  }
 
   /// Stream del estado del reproductor (lo emite el ticker nativo, ~250 ms).
   Stream<PlayerState> get playerStateStream =>

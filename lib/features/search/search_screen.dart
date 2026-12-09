@@ -134,9 +134,23 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                     overflow: TextOverflow.ellipsis,
                   ),
                   onTap: () {
-                    ref
-                        .read(hostChannelProvider)
-                        .playStream(item, isVideo: item.isVideo);
+                    // Una playlist/álbum/artista (browseId) no es una
+                    // rola: todavía no hay pantalla de lista (fase 6).
+                    if (item.browseId != null) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(
+                          content: Text(
+                            'Las listas se abren en una pantalla aparte',
+                          ),
+                        ),
+                      );
+                      return;
+                    }
+                    ref.read(hostChannelProvider).playStream(
+                          item,
+                          isVideo: item.isVideo,
+                          fromSearch: true,
+                        );
                   },
                 );
               },

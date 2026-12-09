@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../core/models/media.dart';
 import '../../core/providers/providers.dart';
 
 /// Descargas (= Biblioteca): cola y archivos locales.
@@ -58,6 +59,9 @@ class DownloadsScreen extends ConsumerWidget {
             itemCount: downloads.length,
             itemBuilder: (context, index) {
               final item = downloads[index];
+              final playable = item.status == 'COMPLETED' &&
+                  item.filePath != null &&
+                  item.filePath!.isNotEmpty;
               return ListTile(
                 leading: const Icon(Icons.music_note),
                 title: Text(
@@ -74,6 +78,22 @@ class DownloadsScreen extends ConsumerWidget {
                           value: item.progress / 100,
                         ),
                       )
+                    : null,
+                // Fase 3: una descarga completada suena como archivo
+                // local (pastilla de formato con datos reales).
+                onTap: playable
+                    ? () {
+                        ref.read(hostChannelProvider).playStream(
+                              MediaItem(
+                                id: 'local:${item.id}',
+                                title: item.title,
+                                channel: item.channel,
+                                thumbnailUrl: item.thumbnailUrl,
+                                webpageUrl: item.filePath,
+                                isLocal: true,
+                              ),
+                            );
+                      }
                     : null,
               );
             },

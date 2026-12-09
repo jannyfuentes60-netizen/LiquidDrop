@@ -139,8 +139,24 @@ class _HomeSectionView extends ConsumerWidget {
 
   final HomeSection section;
 
-  void _play(WidgetRef ref, MediaItem item) {
-    ref.read(hostChannelProvider).playStream(item, isVideo: item.isVideo);
+  void _play(BuildContext context, WidgetRef ref, MediaItem item) {
+    // Una playlist/álbum/artista (browseId) no es una rola: en Kotlin
+    // abre su pantalla de lista; aquí todavía no hay pantalla de
+    // lista (fase 6), así que se avisa en vez de intentar sonar.
+    if (item.browseId != null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Las listas se abren en una pantalla aparte'),
+        ),
+      );
+      return;
+    }
+    // La cola de respaldo es la sección de donde salió la rola.
+    ref.read(hostChannelProvider).playStream(
+          item,
+          isVideo: item.isVideo,
+          queue: section.items,
+        );
   }
 
   @override
@@ -161,15 +177,15 @@ class _HomeSectionView extends ConsumerWidget {
         switch (section.kind) {
           'topPicks' => _TopPicksRow(
               items: section.items,
-              onTap: (item) => _play(ref, item),
+              onTap: (item) => _play(context, ref, item),
             ),
           'quickPlay' => _QuickPlayGrid(
               items: section.items,
-              onTap: (item) => _play(ref, item),
+              onTap: (item) => _play(context, ref, item),
             ),
           'ytmList' => _YtmList(
               items: section.items,
-              onTap: (item) => _play(ref, item),
+              onTap: (item) => _play(context, ref, item),
             ),
           // 'recentlyPlayed', 'recentlyAdded', 'recommended', 'ytmShelf'
           // y cualquier kind desconocido: estantería horizontal. Si el
@@ -177,11 +193,11 @@ class _HomeSectionView extends ConsumerWidget {
           _ => section.isList
               ? _YtmList(
                   items: section.items,
-                  onTap: (item) => _play(ref, item),
+                  onTap: (item) => _play(context, ref, item),
                 )
               : _ShelfRow(
                   items: section.items,
-                  onTap: (item) => _play(ref, item),
+                  onTap: (item) => _play(context, ref, item),
                 ),
         },
       ],
