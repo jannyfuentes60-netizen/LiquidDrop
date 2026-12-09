@@ -91,6 +91,16 @@ import '../settings/settings_screen.dart';
 /// que no reconstruyen nada) para decidir el estado vacío. Las
 /// portadas van en `RepaintBoundary` para que el scroll no repinte
 /// la imagen con cada frame.
+///
+/// Pulido del Inicio (fase 3.5): el encabezado compacto de Mornye
+/// (título 28 en negrita en la línea del botón de perfil, 6 de aire
+/// bajo la barra de estado, 16 debajo) en vez del large de Material,
+/// que dejaba ~70 dp de negro vacío arriba; las tarjetas de Top Picks
+/// con base teñida que nunca es negro vacío, borde fino que define la
+/// tarjeta sobre arte oscuro y etiqueta superior en el bloque del pie
+/// (caption de Mornye: etiqueta + título + artista); y el pie con el
+/// despeje completo de la pastilla + barra inferior, para que el botón
+/// Edit Home nunca quede tapado.
 class HomeScreen extends ConsumerWidget {
   const HomeScreen({super.key});
 
@@ -117,35 +127,72 @@ class HomeScreen extends ConsumerWidget {
     final glassEnabled = ref.watch(glassActuallyEnabledProvider);
     return CustomScrollView(
       slivers: <Widget>[
-        SliverAppBar.large(
-          // Mornye: el título grande de la pestaña es `titleLarge` (22),
-          // no `headlineMedium` (28) como el large de Material 3.
-          title: Text('Inicio', style: Theme.of(context).textTheme.titleLarge),
-          actions: <Widget>[
-            // Botón de perfil estilo BitChord/Kotlin (DiscoverScreen):
-            // círculo de vidrio de 40 dp con persona de 24 dp. Abre los
-            // ajustes en la hoja deslizante de Mornye.
-            Padding(
-              padding: const EdgeInsets.only(right: 12),
-              child: MornyeGlassPress(
-                radius: 20,
-                child: GestureDetector(
-                  onTap: () => _openSettings(context, ref),
-                  child: MornyeGlass.navigation(
-                    radius: 20,
-                    blurEnabled: glassEnabled,
-                    child: const SizedBox(
-                      width: 40,
-                      height: 40,
-                      child: Center(
-                        child: Icon(CupertinoIcons.person, size: 24),
+        // Encabezado (fase 3.5): el `SliverAppBar.large` dejaba ~70 dp
+        // de negro vacío arriba — su alto expandido (~128 + barra de
+        // estado) está hecho para un título de 28 con su fila de
+        // acciones arriba, y el nuestro era de 22 en la fila de abajo.
+        // Mornye no usa el large de Material: su raíz de pestaña
+        // (`AppSliverHeader.tabRoot`, caso titleLed, en el clon
+        // `mornyeapp/Mornye`) es compacta — 6 de aire bajo la barra de
+        // estado (`_tabRootTopGap`), título grande 28 en negrita
+        // (`headerExpandedTitleSize: 28`, `letterSpacing: -0.7`) y 16
+        // (`gapLg`) debajo antes del contenido — con el botón de perfil
+        // EN la línea del título (`titleTrailing`), no arriba. Aquí lo
+        // mismo, como caja fija: se desplaza con el contenido igual que
+        // el large no fijado de antes. (Corrección: el doc anterior
+        // decía que el título grande de Mornye era `titleLarge` 22;
+        // ese 22 es el del aviso de búsqueda, no el del título de la
+        // pestaña.)
+        SliverToBoxAdapter(
+          child: Padding(
+            padding: EdgeInsets.only(
+              top: MediaQuery.paddingOf(context).top + 6,
+              bottom: 16,
+              left: 20,
+              right: 12,
+            ),
+            child: Row(
+              children: <Widget>[
+                Expanded(
+                  child: Semantics(
+                    header: true,
+                    child: Text(
+                      'Inicio',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.titleLarge?.copyWith(
+                        fontSize: 28,
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: -0.7,
+                        color: Theme.of(context).colorScheme.onSurface,
                       ),
                     ),
                   ),
                 ),
-              ),
+                // Botón de perfil estilo BitChord/Kotlin (DiscoverScreen):
+                // círculo de vidrio de 40 dp con persona de 24 dp, en la
+                // línea del título. Abre los ajustes en la hoja
+                // deslizante de Mornye.
+                MornyeGlassPress(
+                  radius: 20,
+                  child: GestureDetector(
+                    onTap: () => _openSettings(context, ref),
+                    child: MornyeGlass.navigation(
+                      radius: 20,
+                      blurEnabled: glassEnabled,
+                      child: const SizedBox(
+                        width: 40,
+                        height: 40,
+                        child: Center(
+                          child: Icon(CupertinoIcons.person, size: 24),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
             ),
-          ],
+          ),
         ),
         sectionsAsync.when(
           data: (sections) {
@@ -184,10 +231,23 @@ class HomeScreen extends ConsumerWidget {
             return SliverList(
               delegate: SliverChildBuilderDelegate((context, index) {
                 if (index == widgets.length) {
-                  // Pie: gap 28 sobre el botón + 24 debajo (Mornye).
-                  return const Padding(
-                    padding: EdgeInsets.only(top: 28, bottom: 24),
-                    child: _EditHomeButton(),
+                  // Pie: gap 28 sobre el botón (Mornye) + debajo lo que
+                  // la cromática flotante tapa: pastilla 48 + hueco 8 +
+                  // barra 64 (`MornyeBarSizes.normalHeight`) + margen
+                  // inferior 8 + inset inferior del sistema + 24 de
+                  // respiro de Mornye. Con solo 24 el botón quedaba
+                  // tapado por la pastilla/barra al llegar al final de
+                  // la lista (`extendBody: true` en app.dart). Se despeja
+                  // el peor caso (con reproductor) para que el botón no
+                  // salte de sitio cuando aparece la pastilla.
+                  final bottomClearance =
+                      MediaQuery.paddingOf(context).bottom +
+                      MornyeBarSizes.normalHeight +
+                      MornyeBarSizes.bottomMargin +
+                      24;
+                  return Padding(
+                    padding: EdgeInsets.only(top: 28, bottom: bottomClearance),
+                    child: const _EditHomeButton(),
                   );
                 }
                 // Cada sección lleva su propio margen superior y su
@@ -771,6 +831,10 @@ class _TopPicksRow extends StatelessWidget {
       height: cardHeight,
       child: ListView.separated(
         scrollDirection: Axis.horizontal,
+        // El 20 simétrico incluye el padding de fin de lista: la última
+        // tarjeta descansa con 20 a la derecha. El corte de la segunda
+        // tarjeta en el borde es el vistazo intencional de Mornye
+        // ("A phone shows one card and a good part of the next").
         padding: const EdgeInsets.symmetric(horizontal: 20),
         itemCount: items.length,
         separatorBuilder: (context, _) => const SizedBox(width: 16),
@@ -790,16 +854,46 @@ class _TopPicksRow extends StatelessWidget {
                     child: Stack(
                       fit: StackFit.expand,
                       children: <Widget>[
+                        // Base teñida que nunca es negro vacío: mientras
+                        // la portada carga (o si falla) la tarjeta es
+                        // una superficie diseñada, no un hueco. Mornye
+                        // hace lo mismo en sus picks sin portada
+                        // (`_bare = 0xff2c2c2e`, mornye_album_pick.dart).
+                        Container(
+                          decoration: BoxDecoration(
+                            gradient: LinearGradient(
+                              begin: Alignment.topCenter,
+                              end: Alignment.bottomCenter,
+                              colors: <Color>[
+                                theme.colorScheme.surfaceContainerHigh,
+                                theme.colorScheme.surfaceContainer,
+                              ],
+                            ),
+                          ),
+                        ),
                         if (item.thumbnailUrl != null)
-                          Image.network(item.thumbnailUrl!, fit: BoxFit.cover)
+                          Image.network(
+                            item.thumbnailUrl!,
+                            fit: BoxFit.cover,
+                            errorBuilder: (context, _, _) => Center(
+                              child: Icon(
+                                Icons.music_note,
+                                size: 40,
+                                color: theme.colorScheme.onSurfaceVariant,
+                              ),
+                            ),
+                          )
                         else
-                          Container(
-                            color: theme.colorScheme.surfaceContainerHigh,
-                            child: const Icon(Icons.music_note, size: 40),
+                          Center(
+                            child: Icon(
+                              Icons.music_note,
+                              size: 40,
+                              color: theme.colorScheme.onSurfaceVariant,
+                            ),
                           ),
                       Container(
-                        decoration: const BoxDecoration(
-                          gradient: LinearGradient(
+                        decoration: BoxDecoration(
+                          gradient: const LinearGradient(
                             begin: Alignment.topCenter,
                             end: Alignment.bottomCenter,
                             colors: <Color>[
@@ -808,6 +902,15 @@ class _TopPicksRow extends StatelessWidget {
                             ],
                             stops: <double>[0.45, 1.0],
                           ),
+                          // Borde fino que define la tarjeta: con arte
+                          // oscuro (p. ej. "Marlboro Rojo", negro con
+                          // el ojo rojo) la tarjeta se perdía en el
+                          // fondo negro de la página y su parte superior
+                          // se leía como hueco vacío.
+                          border: Border.all(
+                            color: Colors.white.withValues(alpha: 0.08),
+                          ),
+                          borderRadius: BorderRadius.circular(12),
                         ),
                       ),
                       PositionedDirectional(
@@ -818,6 +921,20 @@ class _TopPicksRow extends StatelessWidget {
                           crossAxisAlignment: CrossAxisAlignment.start,
                           mainAxisSize: MainAxisSize.min,
                           children: <Widget>[
+                            // Etiqueta superior del caption, como en
+                            // Mornye (`MornyeMixBanner` /
+                            // `MornyeAlbumPick`: etiqueta 13 w500
+                            // blanca 0.82 + título + artista).
+                            Text(
+                              'Hecho para ti',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: theme.textTheme.bodySmall?.copyWith(
+                                color: Colors.white.withValues(alpha: 0.82),
+                                fontSize: 13,
+                                fontWeight: FontWeight.w500,
+                              ),
+                            ),
                             Text(
                               item.title,
                               maxLines: 2,
@@ -952,18 +1069,42 @@ class _QuickPlayGrid extends StatelessWidget {
                     child: Stack(
                       fit: StackFit.expand,
                       children: <Widget>[
+                        // Base teñida que nunca es negro vacío, igual
+                        // que en Top Picks: mientras la portada carga
+                        // (o si falla) el cuadro es una superficie
+                        // diseñada, no un hueco.
+                        Container(
+                          color: Theme.of(
+                            context,
+                          ).colorScheme.surfaceContainerHigh,
+                        ),
                         if (item.thumbnailUrl != null)
-                          Image.network(item.thumbnailUrl!, fit: BoxFit.cover)
+                          Image.network(
+                            item.thumbnailUrl!,
+                            fit: BoxFit.cover,
+                            errorBuilder: (context, _, _) => Center(
+                              child: Icon(
+                                Icons.music_note,
+                                size: 40,
+                                color: Theme.of(
+                                  context,
+                                ).colorScheme.onSurfaceVariant,
+                              ),
+                            ),
+                          )
                         else
-                          Container(
-                            color: Theme.of(context)
-                                .colorScheme
-                                .surfaceContainerHigh,
-                            child: const Icon(Icons.music_note, size: 40),
+                          Center(
+                            child: Icon(
+                              Icons.music_note,
+                              size: 40,
+                              color: Theme.of(
+                                context,
+                              ).colorScheme.onSurfaceVariant,
+                            ),
                           ),
                         Container(
-                          decoration: const BoxDecoration(
-                            gradient: LinearGradient(
+                          decoration: BoxDecoration(
+                            gradient: const LinearGradient(
                               begin: Alignment.topCenter,
                               end: Alignment.bottomCenter,
                               colors: <Color>[
@@ -972,6 +1113,12 @@ class _QuickPlayGrid extends StatelessWidget {
                               ],
                               stops: <double>[0.45, 1.0],
                             ),
+                            // Borde fino que define el cuadro sobre arte
+                            // oscuro, igual que en Top Picks.
+                            border: Border.all(
+                              color: Colors.white.withValues(alpha: 0.08),
+                            ),
+                            borderRadius: BorderRadius.circular(10),
                           ),
                         ),
                         Align(

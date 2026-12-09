@@ -61,7 +61,9 @@ import 'up_next_sheet.dart';
 ///   0.70, inactivo 0.12, bocinas 16 dp alfa 0.54.
 /// * Fila inferior 72% del ancho, spaceBetween: [letra] [salida]
 ///   [A continuación]; seleccionado → fondo blanco 0.16. La salida
-///   abre el selector del sistema (`showSystemOutputSwitcher`).
+///   todavía no abre nada: el host no implementa
+///   `showSystemOutputSwitcher` y el botón lo dice con un mensaje
+///   honesto ("La salida de audio llega en fase 5").
 /// * Fila "Playing on" 36 dp solo si alto ≥ 720 dp: Mornye la reserva
 ///   VACÍA en reposo (el vídeo no muestra texto ahí).
 /// * Cierre por arrastre (Mornye): se cierra si se baja más del
@@ -144,6 +146,24 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     super.dispose();
   }
 
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    // Al rotar de apaisado a portrait el PageView se recrea en la
+    // página 0: si la pestaña era otra (letra/cola), se salta a ella
+    // sin animar. Sin esto la cola quedaría seleccionada en estado
+    // pero la portada visible. No corre durante un arrastre o una
+    // animación de página en curso.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_pageController.hasClients) return;
+      if (_pageController.position.isScrollingNotifier.value) return;
+      final target = _page.round();
+      if ((_pageController.page?.round() ?? 0) != target) {
+        _pageController.jumpToPage(target);
+      }
+    });
+  }
+
   void _minimize() {
     ref.read(landingDipProvider.notifier).trigger();
     Navigator.of(context).pop();
@@ -151,11 +171,22 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
 
   void _goToPage(PlayerPanel panel) {
     final motion = _panelMotion;
-    _pageController.animateToPage(
-      panel.index,
-      duration: motion.duration,
-      curve: motion.curve,
-    );
+    if (_pageController.hasClients) {
+      _pageController.animateToPage(
+        panel.index,
+        duration: motion.duration,
+        curve: motion.curve,
+      );
+      return;
+    }
+    // Apaisado: no hay PageView montado (el controlador no tiene
+    // clientes y `animateToPage` tiraría); la pestaña cambia directo
+    // por estado — el cuerpo apaisado hace crossfade con `_page`.
+    setState(() {
+      _page = panel.index.toDouble();
+      _pageProgress.value = _page;
+    });
+    _resetIdleTimer();
   }
 
   String _formatDuration(int ms) {
@@ -366,12 +397,39 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
         return ValueListenableBuilder<double>(
           valueListenable: _pageProgress,
           builder: (context, progress, _) {
-            // p = 0 en portada, 1 en letra/cola.
-            final p = progress.clamp(0.0, 1.0);
-            final coverRect = Rect.lerp(fullRect, compactRect, p)!;
+            // p = 0 en portada, 1 en letra, 2 en cola. Antes el
+            // clamp era 0..1: la opacidad de la cola
+            // `(p - 1).clamp(0, 1)` siempre era 0 y su IgnorePointer
+            // (`p < 1.5`) siempre bloqueaba — la cola era
+            // inalcanzable. El morph portada→compacto solo vive de
+            // 0 a 1; de 1 a 2 la portada ya es el header compacto.
+            final p = progress.clamp(0.0, 2.0);
+            final morph = p.clamp(0.0, 1.0);
+            final coverRect = Rect.lerp(fullRect, compactRect, morph)!;
             return Stack(
               clipBehavior: Clip.none,
               children: <Widget>[
+                // El PageView ES la superficie de arrastre: sus
+                // páginas son transparentes; el contenido visible
+                // (morph + panel de letra/cola) vive encima y sigue
+                // este mismo progreso. Sin él, `_pageController`
+                // nunca se attacha a ningún scroll view y
+                // `_goToPage` no mueve nada (el tap moría en
+                // release). La letra y la cola viven montadas en el
+                // Stack (no como páginas del PageView) para que el
+                // timer de letra y su scroll sobrevivan al cambiar
+                // de página — y para que el morph de la portada se
+                // vea durante el arrastre en vez de deslizar fuera.
+                Positioned.fill(
+                  child: PageView(
+                    controller: _pageController,
+                    children: const <Widget>[
+                      SizedBox.expand(),
+                      SizedBox.expand(),
+                      SizedBox.expand(),
+                    ],
+                  ),
+                ),
                 // Panel de letra / cola (debajo del header compacto).
                 // Las dos páginas viven montadas y hacen crossfade con
                 // el progreso: cambiar de letra a cola no desmonta la
@@ -384,9 +442,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                   child: IgnorePointer(
                     ignoring: p < 0.5,
                     child: Opacity(
-                      opacity: p,
+                      opacity: morph,
                       child: Transform.translate(
-                        offset: Offset(0, 24 * (1 - p)),
+                        offset: Offset(0, 24 * (1 - morph)),
                         child: Stack(
                           children: <Widget>[
                             Opacity(
@@ -491,13 +549,16 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                               MornyePlayer.compactCover +
                               12 -
                               28) *
-                          p,
+                          morph,
                   right: 28,
-                  top: fullRect.bottom + 20 + (20 - (fullRect.bottom + 20)) * p,
+                  top:
+                      fullRect.bottom +
+                      20 +
+                      (20 - (fullRect.bottom + 20)) * morph,
                   child: _buildHeader(
                     player: player,
                     lyrics: lyrics,
-                    progress: p,
+                    progress: morph,
                   ),
                 ),
               ],
@@ -995,12 +1056,25 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                     tooltip: 'Salida de audio',
                     color: Colors.white,
                     // Mornye `AudioOutputButton`: icono de grupo de
-                    // bocinas. Abre el selector de salida del sistema
-                    // (el host lo expone: `showSystemOutputSwitcher`).
+                    // bocinas. El host todavía NO implementa
+                    // `showSystemOutputSwitcher` (cae en
+                    // `notImplemented`): el botón lo dice con un
+                    // mensaje honesto en vez de morir en silencio.
+                    // La salida real llega en fase 5.
                     icon: const Icon(Icons.speaker_group_outlined),
-                    onPressed: () {
+                    onPressed: () async {
                       HapticFeedback.lightImpact();
-                      host.showSystemOutputSwitcher();
+                      final ok = await host.showSystemOutputSwitcher();
+                      if (!mounted) return;
+                      if (!ok) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(
+                            content: Text(
+                              'La salida de audio llega en fase 5',
+                            ),
+                          ),
+                        );
+                      }
                     },
                   ),
                   IconButton(

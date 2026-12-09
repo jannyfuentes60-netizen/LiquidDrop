@@ -12,23 +12,36 @@ import '../update/update_controller.dart';
 import 'appearance_screen.dart';
 import 'profile_screen.dart';
 
-/// Ajustes estilo Mornye (fase 3.4).
+/// Ajustes estilo Mornye (fase 3.5, frente 4).
 ///
-/// Espejo de Mornye (`lib/screens/settings/settings_tab.dart`, clon
-/// fresco 2026-12-09): buscador "Configuración de búsqueda", tarjeta
-/// de perfil, y categorías con su icono en baldosa de color
-/// (`_CategoryIcon`: 24×24, radio 6, glifo blanco 15) — Apariencia
-/// (morado), Reproducción (índigo), Letra (cian), Descargar (verde),
-/// Almacenamiento & caché (índigo), Registros (marrón), Acerca de
-/// (gris). Grupos separados por 16, sin etiquetas de grupo.
+/// Espejo de la lista de teléfono de Mornye (clon fresco 2026-12-09):
+/// - Hoja: título "Ajustes" + botón X circular que cierra
+///   (`mornye_page_sheet.dart:550`, `_SheetGlassButton` con
+///   `Navigator.maybePop`).
+/// - Filas como `SettingsItem` de Mornye (`settings_group.dart`):
+///   icono PLANO 24 del color de la categoría (sin baldosa: la baldosa
+///   `_CategoryIcon` 24×24 es solo de la lista de escritorio),
+///   título `bodyLarge`, subtítulo `bodySmall`, chevron
+///   `CupertinoIcons.forward`, divisor entre filas (indent 52 =
+///   `rowIconDividerIndent` compacto, `app_tokens.dart:92`).
+/// - Color del icono como `_iconColorFor` (`settings_tab.dart`):
+///   tono 300 en oscuro, 800 en claro.
+/// - Grupos como `SettingsGroup` (`settings_group.dart`):
+///   `surfaceContainer`, radio 28; gap 16 entre grupos
+///   (`settings_tab.dart`, `_buildCategoryList`: `mornye ? 16 : 12`).
+/// - Tarjeta de perfil como `_buildList` (`settings_tab.dart`):
+///   avatar 64, título `titleLarge`; sin nombre, "Configura tu perfil".
+/// - Buscador que filtra destinos por título/subtítulo
+///   (`_Destination.matches` en `settings_tab.dart`); sin resultados,
+///   mensaje honesto.
 ///
 /// ADAPTADO a lo que la app realmente tiene: lo que NO existe NO se
 /// muestra como si existiera. Fuera: "Apoya el desarrollo" (Mornye
 /// trae su meta de donación por remote config con 53,3%; aquí no hay
 /// backend de donaciones), Podcasts and audiobooks, Librería local,
 /// Almacenamiento en red, Mornye on your computer (Beta), Extensiones,
-/// Archivos y carpetas, Información, Aplicación, Copia de seguridad y
-/// Restauración.
+/// Archivos y carpetas, Metadatos, Aplicación, Teclado, Copia de
+/// seguridad y Restauración.
 ///
 /// Los ajustes ya NO son una pestaña de la barra inferior: se abren con
 /// el icono de personita del encabezado del inicio, en una hoja
@@ -52,7 +65,10 @@ class SettingsScreen extends StatelessWidget {
 /// Hoja de ajustes del icono de personita: el mismo contenido de
 /// [SettingsContent] dentro de la hoja de vidrio de Mornye
 /// (`showMornyeSheet`, entrada slow 500 ms / salida fast 250 ms), con
-/// tirador y título como la hoja de "A continuación".
+/// tirador, título "Ajustes" y botón X circular que cierra la hoja
+/// (como el `_SheetGlassButton` de Mornye). El contenido es una lista
+/// desplazable ([SettingsContent] es un `ListView` dentro del
+/// `Expanded`), así que el arrastre hacia abajo de la hoja funciona.
 class SettingsSheet extends ConsumerWidget {
   const SettingsSheet({super.key});
 
@@ -67,9 +83,35 @@ class SettingsSheet extends ConsumerWidget {
           const SizedBox(height: 12),
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 20),
-            child: Text(
-              'Ajustes',
-              style: Theme.of(context).textTheme.titleLarge,
+            child: Row(
+              children: <Widget>[
+                Expanded(
+                  child: Text(
+                    'Ajustes',
+                    style: Theme.of(context).textTheme.titleLarge,
+                  ),
+                ),
+                Material(
+                  color: Theme.of(
+                    context,
+                  ).colorScheme.surfaceContainerHighest,
+                  shape: const CircleBorder(),
+                  clipBehavior: Clip.antiAlias,
+                  child: InkWell(
+                    onTap: () {
+                      HapticFeedback.selectionClick();
+                      Navigator.maybePop(context);
+                    },
+                    child: const Tooltip(
+                      message: 'Cerrar',
+                      child: SizedBox.square(
+                        dimension: 32,
+                        child: Icon(Icons.close, size: 20),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
             ),
           ),
           const SizedBox(height: 8),
@@ -111,8 +153,10 @@ void _openSettingsPage(BuildContext context, Widget page) {
   );
 }
 
-/// Una categoría de ajustes: baldosa de color + título + subtítulo +
-/// la subpágina que abre.
+/// Una categoría de ajustes: icono + título + subtítulo +
+/// la subpágina que abre. El color es el `MaterialColor` de Mornye
+/// (`settings_tab.dart`, `_groups`); el tono se elige por brillo en
+/// [_categoryIconColor].
 class _Category {
   const _Category({
     required this.icon,
@@ -123,10 +167,17 @@ class _Category {
   });
 
   final IconData icon;
-  final Color color;
+  final MaterialColor color;
   final String title;
   final String subtitle;
   final Widget page;
+}
+
+/// Color del icono de categoría como en Mornye (`settings_tab.dart`,
+/// `_iconColorFor`): tono 300 en oscuro, 800 en claro.
+Color _categoryIconColor(BuildContext context, MaterialColor color) {
+  final dark = Theme.of(context).brightness == Brightness.dark;
+  return color[dark ? 300 : 800]!;
 }
 
 /// Contenido de ajustes reutilizable: lo envuelve la pantalla
@@ -176,10 +227,6 @@ class _SettingsContentState extends ConsumerState<SettingsContent> {
     final glassEnabled = ref.watch(glassActuallyEnabledProvider);
     final updateState = ref.watch(updateControllerProvider);
     final profileName = ref.watch(profileNameProvider);
-    final accent = mornyeAccentColor(
-      ref.watch(appearanceSettingsProvider).accent,
-      context,
-    );
     final downloads = ref.watch(downloadsProvider).value ?? const [];
     final completedCount = downloads
         .where((d) => d.status == 'COMPLETED')
@@ -208,28 +255,28 @@ class _SettingsContentState extends ConsumerState<SettingsContent> {
       <_Category>[
         const _Category(
           icon: Icons.palette_outlined,
-          color: Color(0xFF8E24AA),
+          color: Colors.purple,
           title: 'Apariencia',
           subtitle: 'Estilo, colores y vidrio',
           page: AppearanceScreen(),
         ),
         const _Category(
           icon: Icons.play_circle_outline,
-          color: Color(0xFF3949AB),
+          color: Colors.indigo,
           title: 'Reproducción',
           subtitle: 'Reproductor y salida de audio',
           page: _PlaybackSettingsPage(),
         ),
         const _Category(
-          icon: Icons.music_note,
-          color: Color(0xFF0097A7),
+          icon: Icons.lyrics_outlined,
+          color: Colors.cyan,
           title: 'Letra',
           subtitle: 'Letra sincronizada y proveedores',
           page: _LyricsSettingsPage(),
         ),
         const _Category(
-          icon: Icons.download,
-          color: Color(0xFF43A047),
+          icon: Icons.download_outlined,
+          color: Colors.green,
           title: 'Descargar',
           subtitle: 'Calidades y descargas',
           page: _DownloadSettingsPage(),
@@ -237,22 +284,22 @@ class _SettingsContentState extends ConsumerState<SettingsContent> {
       ],
       <_Category>[
         const _Category(
-          icon: Icons.storage,
-          color: Color(0xFF3949AB),
+          icon: Icons.storage_outlined,
+          color: Colors.indigo,
           title: 'Almacenamiento & caché',
           subtitle: 'Descargas y caché de imágenes',
           page: _StorageSettingsPage(),
         ),
         const _Category(
-          icon: Icons.article,
-          color: Color(0xFF8D6E63),
+          icon: Icons.article_outlined,
+          color: Colors.brown,
           title: 'Registros',
           subtitle: 'Registros de la app para depurar',
           page: _LogsSettingsPage(),
         ),
         _Category(
           icon: Icons.info_outline,
-          color: const Color(0xFF9E9E9E),
+          color: Colors.grey,
           title: 'Acerca de',
           subtitle:
               'Versión ${updateState.installedVersionName ?? '2.0.0'}',
@@ -338,30 +385,36 @@ class _SettingsContentState extends ConsumerState<SettingsContent> {
             padding: const EdgeInsets.symmetric(horizontal: 16),
             child: Material(
               color: scheme.surfaceContainer,
-              borderRadius: BorderRadius.circular(20),
+              borderRadius: BorderRadius.circular(28),
               clipBehavior: Clip.antiAlias,
               child: InkWell(
                 onTap: () =>
                     _openSettingsPage(context, const ProfileScreen()),
                 child: Padding(
-                  padding: const EdgeInsets.all(16),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 20,
+                    vertical: 16,
+                  ),
                   child: Row(
                     children: <Widget>[
+                      // Como en la captura del Mornye original: círculo
+                      // oscuro con la personita en rojo. Sin foto real
+                      // que mostrar (no hay selector de foto en la app).
                       Container(
-                        width: 40,
-                        height: 40,
+                        width: 64,
+                        height: 64,
                         decoration: BoxDecoration(
-                          color: accent,
+                          color: scheme.surfaceContainerHighest,
                           shape: BoxShape.circle,
                         ),
                         alignment: Alignment.center,
                         child: const Icon(
                           CupertinoIcons.person,
-                          size: 22,
-                          color: Colors.white,
+                          size: 35,
+                          color: Colors.red,
                         ),
                       ),
-                      const SizedBox(width: 12),
+                      const SizedBox(width: 16),
                       Expanded(
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
@@ -372,9 +425,7 @@ class _SettingsContentState extends ConsumerState<SettingsContent> {
                                   : profileName,
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
-                              style: theme.textTheme.bodyLarge?.copyWith(
-                                fontWeight: FontWeight.w600,
-                              ),
+                              style: theme.textTheme.titleLarge,
                             ),
                             Text(
                               completedCount > 0
@@ -391,8 +442,8 @@ class _SettingsContentState extends ConsumerState<SettingsContent> {
                         ),
                       ),
                       Icon(
-                        CupertinoIcons.chevron_right,
-                        size: 15,
+                        CupertinoIcons.forward,
+                        size: 20,
                         color: scheme.onSurfaceVariant,
                       ),
                     ],
@@ -406,15 +457,22 @@ class _SettingsContentState extends ConsumerState<SettingsContent> {
           if (g > 0) const SizedBox(height: 16),
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: <Widget>[
-                for (final category in visibleGroups[g])
-                  _CategoryRow(
-                    category: category,
-                    onTap: () => _openSettingsPage(context, category.page),
-                  ),
-              ],
+            child: Material(
+              color: scheme.surfaceContainer,
+              borderRadius: BorderRadius.circular(28),
+              clipBehavior: Clip.antiAlias,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  for (var i = 0; i < visibleGroups[g].length; i++)
+                    _CategoryRow(
+                      category: visibleGroups[g][i],
+                      showDivider: i != visibleGroups[g].length - 1,
+                      onTap: () =>
+                          _openSettingsPage(context, visibleGroups[g][i].page),
+                    ),
+                ],
+              ),
             ),
           ),
         ],
@@ -452,71 +510,84 @@ class _SettingsContentState extends ConsumerState<SettingsContent> {
   }
 }
 
-/// Una categoría de la lista (Mornye `_CategoryRow` en estilo Mornye):
-/// baldosa de color 24×24 radio 6 con glifo blanco 15, título
-/// `bodyMedium`, subtítulo `bodySmall` `onSurfaceVariant`, chevron 15.
+/// Una categoría de la lista, como el `SettingsItem` de Mornye en su
+/// tema (`settings_group.dart`): icono plano 24 del color de la
+/// categoría (sin baldosa), título `bodyLarge`, subtítulo `bodySmall`
+/// `onSurfaceVariant`, chevron `CupertinoIcons.forward` 20 y divisor
+/// entre filas (indent 52, `rowIconDividerIndent` compacto).
 class _CategoryRow extends StatelessWidget {
-  const _CategoryRow({required this.category, required this.onTap});
+  const _CategoryRow({
+    required this.category,
+    required this.onTap,
+    this.showDivider = true,
+  });
 
   final _Category category;
   final VoidCallback onTap;
+  final bool showDivider;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    return Material(
-      color: Colors.transparent,
-      child: InkWell(
-        borderRadius: BorderRadius.circular(8),
-        onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(minHeight: 36),
-            child: Row(
-              children: <Widget>[
-                Container(
-                  width: 24,
-                  height: 24,
-                  decoration: BoxDecoration(
-                    color: category.color,
-                    borderRadius: BorderRadius.circular(6),
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: <Widget>[
+        Material(
+          color: Colors.transparent,
+          child: InkWell(
+            onTap: onTap,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(
+                horizontal: 16,
+                vertical: 12,
+              ),
+              child: Row(
+                children: <Widget>[
+                  Icon(
+                    category.icon,
+                    size: 24,
+                    color: _categoryIconColor(context, category.color),
                   ),
-                  alignment: Alignment.center,
-                  child: Icon(category.icon, size: 15, color: Colors.white),
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisSize: MainAxisSize.min,
-                    children: <Widget>[
-                      Text(
-                        category.title,
-                        style: theme.textTheme.bodyMedium,
-                      ),
-                      Text(
-                        category.subtitle,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: theme.textTheme.bodySmall?.copyWith(
-                          color: scheme.onSurfaceVariant,
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: <Widget>[
+                        Text(
+                          category.title,
+                          style: theme.textTheme.bodyLarge,
                         ),
-                      ),
-                    ],
+                        Text(
+                          category.subtitle,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: scheme.onSurfaceVariant,
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
-                ),
-                Icon(
-                  CupertinoIcons.chevron_right,
-                  size: 15,
-                  color: scheme.onSurfaceVariant,
-                ),
-              ],
+                  Icon(
+                    CupertinoIcons.forward,
+                    size: 20,
+                    color: scheme.onSurfaceVariant,
+                  ),
+                ],
+              ),
             ),
           ),
         ),
-      ),
+        if (showDivider)
+          Divider(
+            height: 1,
+            indent: 52,
+            endIndent: 16,
+            color: scheme.outlineVariant,
+          ),
+      ],
     );
   }
 }
@@ -666,9 +737,19 @@ class _PlaybackSettingsPage extends ConsumerWidget {
           icon: Icons.volume_up,
           title: 'Salida de audio',
           subtitle: 'Elige dónde suena la música: teléfono, Bluetooth…',
-          onTap: () => ref
-              .read(hostChannelProvider)
-              .showSystemOutputSwitcher(),
+          onTap: () async {
+            final ok = await ref
+                .read(hostChannelProvider)
+                .showSystemOutputSwitcher();
+            if (!context.mounted) return;
+            if (!ok) {
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(
+                  content: Text('La salida de audio llega en fase 5'),
+                ),
+              );
+            }
+          },
         ),
         const _PageSectionHeader(title: 'Estado actual'),
         if (!player.hasTrack)
@@ -849,38 +930,61 @@ class _StorageSettingsPage extends ConsumerWidget {
 /// Registros: las rutas EXACTAS donde el host escribe sus logs
 /// (`AppLog` en Kotlin). No hay visor dentro de la app: leerlos
 /// necesita un canal del host (pendiente).
-class _LogsSettingsPage extends StatelessWidget {
+/// Registros: archivos reales que la app escribe en el teléfono, con
+/// botón para compartir el registro confiable sin buscar carpetas
+/// (fase 3.5: el usuario no encontró la carpeta djfaraon en
+/// Android/data). `action_plain.log` es el que hay que mandar si una
+/// rola se cuelga.
+class _LogsSettingsPage extends ConsumerWidget {
   const _LogsSettingsPage();
 
   @override
-  Widget build(BuildContext context) {
-    return const _SubPage(
+  Widget build(BuildContext context, WidgetRef ref) {
+    return _SubPage(
       title: 'Registros',
       children: <Widget>[
-        _PageSectionHeader(title: 'Archivos de registro'),
-        _InfoTile(
+        const _PageSectionHeader(title: 'Archivos de registro'),
+        const _InfoTile(
           title: 'last_action.log',
           subtitle: 'Descargas/PocoyiTUBE Music/last_action.log',
         ),
-        _InfoTile(
+        const _InfoTile(
           title: 'crash.log',
           subtitle: 'Descargas/PocoyiTUBE Music/crash.log',
         ),
-        _InfoTile(
+        const _InfoTile(
           title: 'action_plain.log',
           subtitle:
               'Android/data/djfaraon.pocoyitube.music/files/action_plain.log',
         ),
-        _InfoTile(
+        const _InfoTile(
           title: 'startup.log',
           subtitle:
               'Android/data/djfaraon.pocoyitube.music/files/startup.log',
         ),
-        _PageNote(
+        _InfoTile(
+          icon: Icons.share_outlined,
+          title: 'Compartir registro',
+          subtitle: 'Manda action_plain.log por WhatsApp, correo…',
+          onTap: () async {
+            final ok = await ref.read(hostChannelProvider).shareLog();
+            if (!context.mounted) return;
+            if (!ok) {
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(
+                  content: Text(
+                    'Aún no hay registro para compartir',
+                  ),
+                ),
+              );
+            }
+          },
+        ),
+        const _PageNote(
           text:
-              'La app escribe estos registros en el teléfono. Aún no hay '
-              'visor dentro de la app: leerlos necesita un canal del '
-              'host.',
+              'La app escribe estos registros en el teléfono. Si una '
+              'rola se cuelga, usa "Compartir registro" y manda el '
+              'archivo: ahí se ve en qué peldaño se atoró la carga.',
         ),
       ],
     );

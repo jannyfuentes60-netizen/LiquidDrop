@@ -130,6 +130,9 @@ dependencies {
     implementation("io.github.junkfood02.youtubedl-android:ffmpeg:0.18.1")
     // Reproductor (fase 3): ExoPlayer + MediaSession, mismas versiones
     // que la app Kotlin (media3 1.5.1). SIN media3-cast (fase 5).
+    // MediaRouter SOLO para el selector de salida del sistema (fase
+    // 3.5): teléfono/Bluetooth, sin Cast.
+    implementation("androidx.mediarouter:mediarouter:1.7.0")
     implementation("androidx.media3:media3-exoplayer:1.5.1")
     implementation("androidx.media3:media3-session:1.5.1")
     ksp("androidx.room:room-compiler:2.7.0")

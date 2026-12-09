@@ -298,24 +298,31 @@ Future<void> showUpNextSheet(
 }) {
   return showMornyeSheet<void>(
     context,
-    child: GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      // El arrastre hacia abajo en la hoja minimiza el reproductor
-      // (no solo la hoja); el scrim y Atrás solo cierran la hoja.
-      onVerticalDragEnd: (details) {
-        if ((details.primaryVelocity ?? 0) > 1000) {
-          Navigator.of(context).pop();
-          onMinimizePlayer();
-        }
-      },
-      child: SizedBox(
-        height: MediaQuery.sizeOf(context).height * 0.72,
-        child: UpNextPage(
-          player: player,
-          onPlayAt: onPlayAt,
-          onClose: () => Navigator.of(context).pop(),
+    child: Column(
+      mainAxisSize: MainAxisSize.min,
+      children: <Widget>[
+        const MornyeSheetHandle(),
+        const SizedBox(height: 8),
+        GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          // El arrastre hacia abajo en la hoja minimiza el reproductor
+          // (no solo la hoja); el scrim y Atrás solo cierran la hoja.
+          onVerticalDragEnd: (details) {
+            if ((details.primaryVelocity ?? 0) > 1000) {
+              Navigator.of(context).pop();
+              onMinimizePlayer();
+            }
+          },
+          child: SizedBox(
+            height: MediaQuery.sizeOf(context).height * 0.72,
+            child: UpNextPage(
+              player: player,
+              onPlayAt: onPlayAt,
+              onClose: () => Navigator.of(context).pop(),
+            ),
+          ),
         ),
-      ),
+      ],
     ),
   );
 }

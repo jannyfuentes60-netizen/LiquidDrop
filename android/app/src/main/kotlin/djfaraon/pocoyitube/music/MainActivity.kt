@@ -6,6 +6,7 @@ import android.os.Build
 import android.provider.Settings
 import android.util.Log
 import androidx.core.content.FileProvider
+import androidx.mediarouter.app.MediaRouteDialogFactory
 import djfaraon.pocoyitube.music.data.local.SearchHistoryEntity
 import djfaraon.pocoyitube.music.host.composeHomeSections
 import djfaraon.pocoyitube.music.host.composedSectionToMap
@@ -19,7 +20,7 @@ import djfaraon.pocoyitube.music.host.playerStateToMap
 import djfaraon.pocoyitube.music.host.PlayerHost
 import djfaraon.pocoyitube.music.host.ytmSearchResultToMap
 import djfaraon.pocoyitube.music.util.AppLog
-import io.flutter.embedding.android.FlutterActivity
+import io.flutter.embedding.android.FlutterFragmentActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodCall
@@ -51,7 +52,7 @@ import java.io.File
  * de estado del reproductor y ruta de audio siguen vacíos hasta las
  * fases 3 y 5.
  */
-class MainActivity : FlutterActivity() {
+class MainActivity : FlutterFragmentActivity() {
 
     companion object {
         const val HOST_CHANNEL = "djfaraon.pocoyitube.music/host"
@@ -152,6 +153,13 @@ class MainActivity : FlutterActivity() {
                 // Hoja Audio info (fase 3.4): metadata real de la rola
                 // que suena (archivo local o track de ExoPlayer).
                 "getAudioInfo" -> getAudioInfo(result)
+                // Selector de salida de audio del sistema (fase 3.5):
+                // diálogo de MediaRouter (teléfono/Bluetooth). Sin
+                // Cast: eso sigue en fase 5.
+                "showSystemOutputSwitcher" -> showSystemOutputSwitcher(result)
+                // Ajustes > Registros (fase 3.5): compartir el registro
+                // con ACTION_SEND, sin buscar carpetas.
+                "shareLog" -> shareLog(result)
                 // Actualización dentro de la app (sideload desde GitHub):
                 // Dart descarga el APK al caché y el host abre el
                 // instalador del sistema.
@@ -461,6 +469,67 @@ class MainActivity : FlutterActivity() {
                     null
                 )
             }
+        }
+    }
+
+    // Selector de salida de audio del sistema (fase 3.5, botón del
+    // reproductor y Ajustes > Reproducción). MediaRouter muestra el
+    // diálogo del sistema con teléfono y Bluetooth. Requiere
+    // androidx.mediarouter:mediarouter (build.gradle.kts) y que la
+    // actividad sea FlutterFragmentActivity (supportFragmentManager).
+    // Sin Cast: el Cast/DLNA/FCast real sigue en fase 5.
+    private fun showSystemOutputSwitcher(result: MethodChannel.Result) {
+        try {
+            MediaRouteDialogFactory.getDefault()
+                .onCreateChooserDialogFragment()
+                .show(supportFragmentManager, "media_route_chooser")
+            result.success(true)
+        } catch (t: Throwable) {
+            result.error(
+                "OUTPUT_FAILED",
+                t.message ?: "No se pudo abrir el selector de salida",
+                null
+            )
+        }
+    }
+
+    // Ajustes > Registros (fase 3.5): compartir action_plain.log, el
+    // registro confiable (AppLog lo escribe a archivo plano en
+    // getExternalFilesDir; el de Descargas por MediaStore falla en
+    // silencio en algunos builds). FileProvider solo expone cache-path /
+    // files-path / external-path (file_paths.xml): el log vive en
+    // getExternalFilesDir, así que se copia al caché y se comparte la
+    // copia con ACTION_SEND. Sin log, error visible, no silencio.
+    private fun shareLog(result: MethodChannel.Result) {
+        try {
+            val logFile = File(
+                getExternalFilesDir(null),
+                AppLog.PLAIN_ACTION_LOG_NAME
+            )
+            if (!logFile.exists()) {
+                result.error("LOG_MISSING", "Aún no hay registro", null)
+                return
+            }
+            val shareFile = File(cacheDir, AppLog.PLAIN_ACTION_LOG_NAME)
+            logFile.copyTo(shareFile, overwrite = true)
+            val uri = FileProvider.getUriForFile(
+                this,
+                "$packageName.fileprovider",
+                shareFile
+            )
+            val intent = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_STREAM, uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            startActivity(Intent.createChooser(intent, "Compartir registro"))
+            result.success(true)
+        } catch (t: Throwable) {
+            result.error(
+                "SHARE_FAILED",
+                t.message ?: "No se pudo compartir el registro",
+                null
+            )
         }
     }
 

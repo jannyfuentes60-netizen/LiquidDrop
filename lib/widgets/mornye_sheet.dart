@@ -6,68 +6,65 @@ import 'mornye_chrome.dart';
 
 /// Hoja inferior estilo Mornye (`showAppBottomSheet`).
 ///
-/// Entra con **slow 500 ms** y sale con **fast 250 ms**
-/// (`surfaceEntrance` de Mornye). `showGeneralDialog` no acepta
-/// duración de salida distinta, así que la hoja es un `PageRouteBuilder`
-/// propio (que sí tiene `reverseTransitionDuration`). La curva es
-/// easeOut (un spring críticamente amortiguado se ve igual); Flutter no
-/// deja inyectar una SpringSimulation en el controlador que maneja el
-/// navegador.
+/// Mornye real usa `showModalBottomSheet` con `enableDrag: true` y
+/// `sheetAnimationStyle = surfaceEntrance` (entrada slow 500 ms,
+/// salida fast 250 ms — `app_bottom_sheet.dart:524`): el arrastre
+/// sigue el dedo y al soltar con velocidad cierra la hoja. El
+/// `PageRouteBuilder` propio anterior no tenía arrastre: la hoja solo
+/// se cerraba con la X o tocando la barrera.
+///
+/// `isScrollControlled: true` para que el contenido con altura propia
+/// (hojas con `SizedBox` de altura fija + `Expanded` dentro, como
+/// Ajustes o A continuación) siga funcionando igual que antes: la
+/// hoja recibe como máximo la altura de la pantalla. `useSafeArea:
+/// false` conserva el `SafeArea` interno. El tirador NO va aquí: cada
+/// llamador trae su propio `MornyeSheetHandle` (salvo
+/// `showUpNextSheet`, que aún no tiene — pendiente fuera de este
+/// frente).
 Future<T?> showMornyeSheet<T>(
   BuildContext context, {
   required Widget child,
   bool glassEnabled = true,
 }) {
-  return Navigator.of(context).push<T>(
-    PageRouteBuilder<T>(
-      opaque: false,
-      barrierDismissible: true,
-      barrierColor: Colors.black54,
-      barrierLabel: 'Cerrar',
-      transitionDuration: MornyeMotion.sheetEnter,
-      reverseTransitionDuration: MornyeMotion.sheetExit,
-      pageBuilder: (context, animation, secondaryAnimation) {
-        return Align(
-          alignment: Alignment.bottomCenter,
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
-            // 90 fps: una hoja es una superficie grande; el lente
-            // cuesta por píxel en cada frame. Mornye usa `refracts:
-            // false` en sus hojas (`app_bottom_sheet.dart:544`): blur
-            // de fondo sin refracción.
-            child: MornyeGlass.navigation(
-              radius: 32,
-              refracts: false,
-              blurEnabled: glassEnabled,
-              child: Material(
-                color: Colors.transparent,
-                child: SafeArea(
-                  top: false,
-                  child: Padding(
-                    padding: const EdgeInsets.fromLTRB(8, 8, 8, 8),
-                    child: child,
-                  ),
-                ),
+  return showModalBottomSheet<T>(
+    context: context,
+    enableDrag: true,
+    isScrollControlled: true,
+    isDismissible: true,
+    useSafeArea: false,
+    backgroundColor: Colors.transparent,
+    barrierColor: Colors.black54,
+    barrierLabel: 'Cerrar',
+    sheetAnimationStyle: AnimationStyle(
+      duration: MornyeMotion.sheetEnter,
+      reverseDuration: MornyeMotion.sheetExit,
+      curve: Curves.easeOutCubic,
+      reverseCurve: Curves.easeIn,
+    ),
+    builder: (context) {
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+        // 90 fps: una hoja es una superficie grande; el lente
+        // cuesta por píxel en cada frame. Mornye usa `refracts:
+        // false` en sus hojas (`app_bottom_sheet.dart:544`): blur
+        // de fondo sin refracción.
+        child: MornyeGlass.navigation(
+          radius: 32,
+          refracts: false,
+          blurEnabled: glassEnabled,
+          child: Material(
+            color: Colors.transparent,
+            child: SafeArea(
+              top: false,
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(8, 8, 8, 8),
+                child: child,
               ),
             ),
           ),
-        );
-      },
-      transitionsBuilder: (context, animation, secondaryAnimation, child) {
-        final curved = CurvedAnimation(
-          parent: animation,
-          curve: Curves.easeOutCubic,
-          reverseCurve: Curves.easeIn,
-        );
-        return SlideTransition(
-          position: Tween<Offset>(
-            begin: const Offset(0, 1),
-            end: Offset.zero,
-          ).animate(curved),
-          child: FadeTransition(opacity: curved, child: child),
-        );
-      },
-    ),
+        ),
+      );
+    },
   );
 }
 

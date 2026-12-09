@@ -47,6 +47,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -2517,6 +2518,16 @@ class YoutubeDlRepository(private val context: Context) {
         private const val PROBE_RANGE_BYTES = 1024L * 1024
         private const val PROBE_READ_BYTES = 16 * 1024
 
+        // Fase 3.5 (frente 2): timeouts del resolve. Cada intento yt-dlp
+        // (plan B) corta a los 30 s — un yt-dlp que funciona tarda ~25 s
+        // según lo medido — y la espera TOTAL de un resolve (ruta rápida
+        // 25 s + 2 intentos yt-dlp de 30 s + probes) corta a los 120 s.
+        // Sin estos dos, un resolve colgado era "Cargando…" para siempre
+        // (carga inicial, sin watchdog) o un re-resolve trabado a media
+        // rola con streamRefreshInFlight bloqueando más intentos.
+        private const val YTDLP_STREAM_TIMEOUT_MS = 30_000L
+        private const val RESOLVE_GLOBAL_TIMEOUT_MS = 120_000L
+
         // Constantes de los proveedores de letras (v1.10.2).
         const val LYRICS_USER_AGENT =
             "PocoyiTUBE (https://github.com/jannyfuentes60-netizen/LiquidDrop)"
@@ -2576,17 +2587,46 @@ class YoutubeDlRepository(private val context: Context) {
         // en vez de arrancar el suyo. Lazy para que el Deferred descartado
         // no haya corrido ni una línea.
         val existing = inFlightResolves[cacheKey]
-        if (existing != null) return existing.await()
-        val created = resolveScope.async(start = CoroutineStart.LAZY) {
-            doResolveStreamUrl(media, isVideo)
-        }
-        val winner = inFlightResolves.putIfAbsent(cacheKey, created) ?: created
-        if (winner !== created) {
-            created.cancel()
+        val winner = if (existing != null) {
+            existing
         } else {
-            created.invokeOnCompletion { inFlightResolves.remove(cacheKey, created) }
+            val created = resolveScope.async(start = CoroutineStart.LAZY) {
+                doResolveStreamUrl(media, isVideo)
+            }
+            val won = inFlightResolves.putIfAbsent(cacheKey, created) ?: created
+            if (won !== created) {
+                created.cancel()
+            } else {
+                created.invokeOnCompletion { inFlightResolves.remove(cacheKey, created) }
+            }
+            won
         }
-        return winner.await()
+        // Fase 3.5 (frente 2): timeout GLOBAL de la espera (120 s). Sin
+        // él, un walk colgado (yt-dlp sin timeout, o awaitEngineReady
+        // esperando un init que no termina) dejaba "Cargando…" para
+        // siempre: ExoPlayer no tiene media item durante la carga inicial
+        // y el watchdog de rebuffer nunca se arma. El timeout solo corta
+        // la ESPERA de este llamador (el walk sigue en fondo para los
+        // demás que lo esperan) y devuelve failure: playStream lo
+        // convierte en failStream/PLAY_FAILED visible, y el re-resolve a
+        // media rola en salto a la siguiente. 120 s = 25 s de ruta rápida
+        // + 2 intentos yt-dlp de 30 s + probes. La cancelación externa
+        // (nuevo tap) NO se traga: solo TimeoutCancellationException se
+        // convierte en failure.
+        return try {
+            withTimeout(RESOLVE_GLOBAL_TIMEOUT_MS) { winner.await() }
+        } catch (e: TimeoutCancellationException) {
+            AppLog.logAction(
+                context,
+                "resolve: ${media.id} timeout global " +
+                    "${RESOLVE_GLOBAL_TIMEOUT_MS / 1000} s (el walk sigue en fondo)"
+            )
+            Result.failure(
+                IllegalStateException(
+                    "timeout ${RESOLVE_GLOBAL_TIMEOUT_MS / 1000} s resolviendo el stream"
+                )
+            )
+        }
     }
 
     // El resolve de verdad: escalera de 5 intentos (1 InnerTubeX + 2
@@ -2798,7 +2838,25 @@ class YoutubeDlRepository(private val context: Context) {
                             "perfil $playerClient (intento ${attempt + 4}/5)"
                     )
                     val outcome = runCatching {
-                        val response = YoutubeDL.getInstance().execute(request)
+                        // Fase 3.5 (frente 2): timeout propio por intento
+                        // (30 s). YoutubeDL.execute() bloquea SIN límite:
+                        // si la ruta rápida cae siempre en el teléfono,
+                        // cada resolve se trababa 30-90 s+ aquí — arranque
+                        // lento, cambio de rola lento, y un re-resolve a
+                        // media rola colgado mientras streamRefreshInFlight
+                        // bloquea más intentos. withTimeoutOrNull corta la
+                        // ESPERA a los 30 s y el intento cuenta como
+                        // fallido (siguiente perfil o error visible); el
+                        // proceso Python huérfano termina solo — este
+                        // execute sin callback no expone id para matarlo.
+                        // La cancelación externa NO se traga: solo el
+                        // timeout propio devuelve null.
+                        val response = withTimeoutOrNull(YTDLP_STREAM_TIMEOUT_MS) {
+                            YoutubeDL.getInstance().execute(request)
+                        } ?: error(
+                            "yt-dlp timeout ${YTDLP_STREAM_TIMEOUT_MS / 1000} s " +
+                                "(perfil $playerClient)"
+                        )
                         response.out.lines().firstOrNull { it.startsWith("http") }
                             ?.trim()?.takeIf { it.isNotEmpty() }
                             ?: error("yt-dlp no devolvió URL de stream")

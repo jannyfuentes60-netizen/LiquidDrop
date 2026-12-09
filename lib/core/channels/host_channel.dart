@@ -287,6 +287,14 @@ class HostChannel {
   /// Info técnica de la rola que suena, para la hoja Audio info
   /// (fase 3.4, `lib/features/player/audio_info_sheet.dart`).
   ///
+  /// Comparte el registro de la app (Ajustes > Registros, fase 3.5).
+  /// El host copia `action_plain.log` al caché y lo manda con
+  /// ACTION_SEND. False si no hay registro o no se pudo compartir.
+  Future<bool> shareLog() async {
+    final result = await _call<bool>('shareLog');
+    return result ?? false;
+  }
+
   /// Local: metadata real del archivo (MediaMetadataRetriever: formato,
   /// códec, muestreo, bitDepth, bitrate, duración) + ubicación
   /// (`shared` = carpeta compartida, `local` = almacenamiento del
@@ -300,6 +308,25 @@ class HostChannel {
     return _deepCast(result) as Map<String, dynamic>;
   }
 
-  Future<void> showSystemOutputSwitcher() =>
-      _call<void>('showSystemOutputSwitcher');
+  /// Selector de salida de audio del sistema (teléfono/Bluetooth).
+  ///
+  /// Devuelve true solo si el host lo abrió. El host lo implementa
+  /// desde la fase 3.5 con el diálogo de MediaRouter
+  /// (`MainActivity.showSystemOutputSwitcher`); sin rutas o si el
+  /// diálogo falla, devuelve false y el botón lo dice con un mensaje
+  /// honesto, nunca muere en silencio. El Cast/DLNA/FCast real llega
+  /// en fase 5.
+  Future<bool> showSystemOutputSwitcher() async {
+    try {
+      await _methods.invokeMethod<void>('showSystemOutputSwitcher');
+      _connected = true;
+      return true;
+    } on MissingPluginException {
+      _connected = false;
+      return false;
+    } on PlatformException catch (e) {
+      debugPrint('HostChannel.showSystemOutputSwitcher falló: $e');
+      return false;
+    }
+  }
 }
