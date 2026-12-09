@@ -3,9 +3,16 @@ description: "PocoyiTUBE Music — reproductor y descargador de YouTube Music co
 # NO publicar en pub.dev: app privada del usuario (GPL-3.0, repo público en GitHub).
 publish_to: 'none'
 
-# Versión 2.0.0+1: la app Flutter es una app DISTINTA en Android
+# Versión 2.0.0+2: la app Flutter es una app DISTINTA en Android
 # (applicationId djfaraon.pocoyitube.music, no com.aistudio.liquiddrop.vrmxkp),
 # así que el versionCode arranca en 1. Es el hito "2.0 pública" del plan.
+#
+# REGLA DE VERSIONES: el versionCode sube +1 en cada versión, para que
+# cada APK se instale encima de la anterior sin desinstalar. Y CADA VEZ
+# que suba, hay que actualizar `update.json` (raíz del repo, rama
+# flutter-2.0) EN EL MISMO PUSH: versionName, versionCode y notes. Si no,
+# la app vieja no se entera de la versión nueva. `minVersionCode` en ese
+# archivo es lo que vuelve obligatoria una actualización.
 version: 2.0.0+2
 
 environment:
@@ -27,6 +34,14 @@ dependencies:
 
   # Portadas en caché (equivalente a Coil en Kotlin).
   cached_network_image: ^4.1.1
+
+  # Actualización dentro de la app (sideload desde GitHub): descarga del
+  # APK con progreso (Dio), versión instalada (package_info_plus) y
+  # última revisión (shared_preferences). NO in_app_update: solo sirve
+  # para Play Store, y esto se instala desde GitHub.
+  dio: ^5.9.0
+  package_info_plus: ^9.0.0
+  shared_preferences: ^2.5.3
 
   # EL VIDRIO, DE VERDAD: el mismo paquete que usa Mornye (MIT).
   # Mornye lo fijó en 1.23.0; aquí va la última verificada con Flutter 3.47.9.

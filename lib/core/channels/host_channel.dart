@@ -247,6 +247,34 @@ class HostChannel {
 
   // ---- Audio local y salida de audio (fase 5) ----
 
+  // ---- Actualización dentro de la app (sideload desde GitHub) ----
+  //
+  // El APK se descarga en Dart (Dio, al caché de la app) y el host abre
+  // el instalador del sistema con FileProvider. Sin Play Store: el
+  // paquete in_app_update no sirve aquí.
+
+  /// Abre el instalador del sistema para el APK en [path]. False si no
+  /// se pudo abrir.
+  Future<bool> installApk(String path) async {
+    final result = await _call<bool>(
+      'installApk',
+      <String, dynamic>{'path': path},
+    );
+    return result ?? false;
+  }
+
+  /// ¿Puede esta app pedir instalar APKs? (Ajuste "Instalar apps
+  /// desconocidas"). Sin canal, se asume que sí y el sistema decide.
+  Future<bool> canInstallPackages() async {
+    final result = await _call<bool>('canInstallPackages');
+    return result ?? true;
+  }
+
+  /// Abre Ajustes del sistema en "Instalar apps desconocidas" para esta
+  /// app.
+  Future<void> openUnknownSourcesSettings() =>
+      _call<void>('openUnknownSourcesSettings');
+
   Future<Map<String, dynamic>?> getLocalAudioInfo(String uri) async {
     final result = await _call<Map<Object?, Object?>>(
       'getLocalAudioInfo',

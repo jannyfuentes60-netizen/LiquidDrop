@@ -1,6 +1,11 @@
 package djfaraon.pocoyitube.music
 
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
 import android.util.Log
+import androidx.core.content.FileProvider
 import djfaraon.pocoyitube.music.data.local.SearchHistoryEntity
 import djfaraon.pocoyitube.music.host.composeHomeSections
 import djfaraon.pocoyitube.music.host.composedSectionToMap
@@ -29,6 +34,8 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+
+import java.io.File
 
 /**
  * Actividad principal de PocoyiTUBE Music (Flutter).
@@ -142,6 +149,12 @@ class MainActivity : FlutterActivity() {
                 }
                 "fetchAutoplay" -> fetchAutoplay(call, result)
                 "fetchLyrics" -> fetchLyrics(call, result)
+                // Actualización dentro de la app (sideload desde GitHub):
+                // Dart descarga el APK al caché y el host abre el
+                // instalador del sistema.
+                "installApk" -> installApk(call, result)
+                "canInstallPackages" -> result.success(canInstallPackages())
+                "openUnknownSourcesSettings" -> openUnknownSourcesSettings(result)
                 else -> result.notImplemented()
             }
         }
@@ -482,6 +495,73 @@ class MainActivity : FlutterActivity() {
                 job = null
             }
         })
+    }
+
+    // ---- Actualización dentro de la app (sideload desde GitHub) ----
+
+    // Abre el instalador del sistema para el APK en `path` (Dart ya lo
+    // descargó al caché de la app). El FileProvider ya está declarado en
+    // el manifest (autoridad "<applicationId>.fileprovider", cache-path
+    // en file_paths.xml). Sin Play Store: in_app_update no sirve aquí.
+    private fun installApk(call: MethodCall, result: MethodChannel.Result) {
+        try {
+            val path = (call.arguments as? Map<*, *>)?.get("path") as? String
+            val file = path?.let { File(it) }
+            if (file == null || !file.exists()) {
+                result.error("APK_MISSING", "El APK descargado no existe", null)
+                return
+            }
+            val uri = FileProvider.getUriForFile(
+                this,
+                "$packageName.fileprovider",
+                file
+            )
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            startActivity(intent)
+            result.success(true)
+        } catch (t: Throwable) {
+            result.error(
+                "INSTALL_FAILED",
+                t.message ?: "No se pudo abrir el instalador",
+                null
+            )
+        }
+    }
+
+    // ¿Puede esta app pedir instalar APKs? (Ajuste "Instalar apps
+    // desconocidas", API 26+. En API 24/25 no existe el API: el ajuste
+    // era global y el sistema decide al instalar.)
+    private fun canInstallPackages(): Boolean =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            packageManager.canRequestPackageInstalls()
+        } else {
+            true
+        }
+
+    // Abre Ajustes del sistema en "Instalar apps desconocidas" para esta
+    // app. Al volver, Dart reintenta la descarga (vuelve a preguntar el
+    // permiso).
+    private fun openUnknownSourcesSettings(result: MethodChannel.Result) {
+        try {
+            val intent = Intent(
+                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                Uri.parse("package:$packageName")
+            ).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(intent)
+            result.success(true)
+        } catch (t: Throwable) {
+            result.error(
+                "SETTINGS_FAILED",
+                t.message ?: "No se pudo abrir Ajustes",
+                null
+            )
+        }
     }
 
     // ---- Utilidades ----

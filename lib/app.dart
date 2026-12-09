@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -12,7 +14,10 @@ import 'features/home/home_screen.dart';
 import 'features/player/player_screen.dart';
 import 'features/search/search_screen.dart';
 import 'features/settings/settings_screen.dart';
+import 'features/update/update_controller.dart';
+import 'features/update/update_ui.dart';
 import 'widgets/mornye_bottom_bar.dart';
+import 'widgets/mornye_sheet.dart';
 
 /// App raíz: tema PocoyiTUBE (paleta exacta del Kotlin) + navegación.
 ///
@@ -21,7 +26,7 @@ import 'widgets/mornye_bottom_bar.dart';
 /// Ajustes. La barra inferior es la de Mornye en dos estados (normal +
 /// compacta al bajar) con la pastilla del reproductor y la píldora de
 /// selección arrastrable.
-class PocoyiTubeApp extends StatelessWidget {
+class PocoyiTubeApp extends ConsumerWidget {
   const PocoyiTubeApp({super.key});
 
   static final GoRouter _router = GoRouter(
@@ -99,7 +104,8 @@ class PocoyiTubeApp extends StatelessWidget {
   );
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
+    final update = ref.watch(updateControllerProvider);
     return MaterialApp.router(
       title: 'PocoyiTUBE Music',
       debugShowCheckedModeBanner: false,
@@ -107,6 +113,18 @@ class PocoyiTubeApp extends StatelessWidget {
       darkTheme: PocoyiTheme.dark,
       themeMode: ThemeMode.system,
       routerConfig: _router,
+      // Actualización obligatoria: pantalla de bloqueo a pantalla completa
+      // encima de todo (incluso del reproductor), sin forma de cerrarla.
+      builder: (context, child) {
+        final content = child ?? const SizedBox.shrink();
+        if (!update.isForced) return content;
+        return Stack(
+          children: <Widget>[
+            content,
+            const Positioned.fill(child: ForcedUpdateScreen()),
+          ],
+        );
+      },
     );
   }
 }
@@ -167,6 +185,11 @@ class _ShellState extends ConsumerState<_Shell>
           ref.read(chromeCollapsedProvider.notifier).set(collapsed),
     );
     _dip = AnimationController.unbounded(vsync: this)..value = 0;
+    // Revisión de actualización al abrir (máximo 1 vez al día, la
+    // throttle vive en el controlador).
+    WidgetsBinding.instance.addPostFrameCallback(
+      (_) => ref.read(updateControllerProvider.notifier).checkUpdate(),
+    );
   }
 
   @override
@@ -208,6 +231,29 @@ class _ShellState extends ConsumerState<_Shell>
     }
     ref.listen(landingDipProvider, (previous, next) {
       if (previous != next) _triggerDip();
+    });
+    // Hay versión nueva (opcional): hoja de vidrio con Actualizar /
+    // Más tarde. Cerrar la hoja por fuera equivale a "Más tarde".
+    ref.listen(updateControllerProvider, (previous, next) {
+      if (next.status == UpdateStatus.optional &&
+          previous?.status != UpdateStatus.optional) {
+        unawaited(
+          showMornyeSheet<void>(
+            context,
+            child: const UpdateAvailableSheet(),
+          ).then((_) {
+            if (!mounted) return;
+            final current = ref.read(updateControllerProvider);
+            if (current.status == UpdateStatus.optional) {
+              unawaited(
+                ref
+                    .read(updateControllerProvider.notifier)
+                    .dismissOptional(),
+              );
+            }
+          }),
+        );
+      }
     });
     return Scaffold(
       extendBody: true,

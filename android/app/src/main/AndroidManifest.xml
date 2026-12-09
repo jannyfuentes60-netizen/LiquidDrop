@@ -1,6 +1,11 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <!-- Permisos del motor (los mismos de la versión Kotlin): -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Actualización dentro de la app (sideload desde GitHub): el
+         instalador del sistema solo abre si la app declara este permiso
+         y el usuario permitió "Instalar apps desconocidas" para ella.
+         Sin Play Store: in_app_update no sirve aquí. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />

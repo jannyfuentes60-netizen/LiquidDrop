@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/providers/providers.dart';
 import '../../widgets/mornye_chrome.dart';
+import '../update/update_controller.dart';
 
 /// Ajustes: vidrio, descargas por defecto, acerca de / licencias.
 ///
@@ -15,11 +16,53 @@ class SettingsScreen extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final glassMode = ref.watch(glassModeProvider);
+    final updateState = ref.watch(updateControllerProvider);
     final theme = Theme.of(context);
+    // Respuesta de la revisión manual: al día o error (la hoja de
+    // actualización la muestra el shell cuando hay versión nueva).
+    ref.listen(updateControllerProvider, (previous, next) {
+      if (next.status == UpdateStatus.upToDate) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Ya tienes la versión más reciente.'),
+          ),
+        );
+      } else if (next.status == UpdateStatus.checkFailed) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              next.error ?? 'No se pudo revisar la actualización.',
+            ),
+          ),
+        );
+      }
+    });
+    final installedLabel = updateState.installedVersionName == null
+        ? 'Revisar si hay una versión nueva.'
+        : 'Instalada: ${updateState.installedVersionName} '
+              '(build ${updateState.installedVersionCode ?? '?'})';
+    final checking = updateState.status == UpdateStatus.checking;
     return Scaffold(
       appBar: AppBar(title: const Text('Ajustes')),
       body: ListView(
         children: <Widget>[
+          ListTile(
+            title: const Text('Buscar actualizaciones'),
+            subtitle: Text(installedLabel),
+            trailing: checking
+                ? const SizedBox(
+                    width: 24,
+                    height: 24,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.system_update),
+            onTap: checking
+                ? null
+                : () => ref
+                      .read(updateControllerProvider.notifier)
+                      .checkUpdate(manual: true),
+          ),
+          const Divider(),
           ListTile(
             title: const Text('Vidrio líquido'),
             subtitle: const Text(
@@ -72,7 +115,7 @@ class SettingsScreen extends ConsumerWidget {
           ListTile(
             title: const Text('ACERCA DE'),
             subtitle: Text(
-              'PocoyiTUBE Music 2.0.0 (Flutter)\n'
+              'PocoyiTUBE Music ${updateState.installedVersionName ?? '2.0.0'} (Flutter)\n'
               'App ID: djfaraon.pocoyitube.music\n'
               'Licencia: GPL-3.0\n\n'
               'El inicio, el liquid glass y la barra inferior están '
