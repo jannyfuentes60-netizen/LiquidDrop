@@ -1,11 +1,20 @@
-name: Build Flutter APK (Debug)
+name: Build Flutter APK
 
 # CI de la versión Flutter de PocoyiTUBE Music.
-# Compila el APK debug firmado con el keystore fijo (secreto KEYSTORE_BASE64).
-# En la rama flutter-2.0 publica el APK en el release `flutter-2.0-debug`
-# (link directo para probar en el A07); el release `debug-latest` sigue
-# guardado solo para main, para no pisar el APK Kotlin.
-# Cuando se fusione a main, el trigger vuelve a [ main ].
+# Compila el APK debug Y el release, firmados con el keystore fijo
+# (secreto KEYSTORE_BASE64). El release usa el signingConfig "debug"
+# (build.gradle.kts), que en CI apunta al keystore fijo restaurado
+# en ~/.android/debug.keystore, así que ambos APK llevan la misma
+# firma 72:6B:…:90:42.
+# En la rama flutter-2.0 publica ambos APK en el release
+# `flutter-2.0-debug` (link directo para probar en el A07); el release
+# `debug-latest` sigue guardado solo para main, para no pisar el APK
+# Kotlin. Cuando se fusione a main, el trigger vuelve a [ main ].
+# El release se añadió 2026-12-08 22:41 CST como experimento: el APK
+# debug no se instala en el A07 ("No se instaló la app", sin Play
+# Protect) aunque apksigner lo verifica como VÁLIDO e idéntico al
+# Kotlin que sí instala; el release (AOT, sin debuggable, R8) es la
+# otra variable que queda del lado del APK.
 
 on:
   push:
@@ -57,10 +66,13 @@ jobs:
       - name: Build debug APK
         run: flutter build apk --debug
 
+      - name: Build release APK
+        run: flutter build apk --release
+
       - name: Check APK
         run: |
-          ls -lh build/app/outputs/flutter-apk/app-debug.apk
-          sha256sum build/app/outputs/flutter-apk/app-debug.apk
+          ls -lh build/app/outputs/flutter-apk/app-debug.apk build/app/outputs/flutter-apk/app-release.apk
+          sha256sum build/app/outputs/flutter-apk/app-debug.apk build/app/outputs/flutter-apk/app-release.apk
 
       # Artefacto descargable (fase 2): el APK debug se puede bajar
       # desde la página del run y probar en el A07. NO es la
@@ -71,6 +83,13 @@ jobs:
         with:
           name: PocoyiTUBE-Flutter-debug
           path: build/app/outputs/flutter-apk/app-debug.apk
+          retention-days: 30
+
+      - name: Upload release APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: PocoyiTUBE-Flutter-release
+          path: build/app/outputs/flutter-apk/app-release.apk
           retention-days: 30
 
       - name: Publish to debug-latest release
@@ -86,6 +105,9 @@ jobs:
       # el APK de 285 MB no se puede subir por el navegador ni por el
       # chat, así que el propio CI lo sube al release y el link directo
       # queda en .../releases/download/flutter-2.0-debug/app-debug.apk.
+      # También se sube el release (app-release.apk): el debug no se
+      # instala en el A07 aunque apksigner lo verifica válido, así que
+      # el release es la otra variable a probar.
       - name: Publish to flutter-2.0-debug release
         if: github.ref == 'refs/heads/flutter-2.0'
         env:
@@ -94,3 +116,4 @@ jobs:
           gh release view flutter-2.0-debug >/dev/null 2>&1 || \
             gh release create flutter-2.0-debug --prerelease --title "PocoyiTUBE Flutter 2.0 (debug, fase 2)" --notes "APK debug de la versión Flutter fase 2 (home Mornye + motor nativo)."
           gh release upload flutter-2.0-debug build/app/outputs/flutter-apk/app-debug.apk --clobber
+          gh release upload flutter-2.0-debug build/app/outputs/flutter-apk/app-release.apk --clobber
