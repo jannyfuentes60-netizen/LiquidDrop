@@ -1,19 +1,26 @@
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 
-/// Barra fina sin perilla (BitChord / Kotlin `ThinSlider`, v1.10.1).
+import '../../core/theme/mornye_tokens.dart';
+
+/// Sliders del reproductor Mornye.
 ///
-/// Cápsula de 7 dp en reposo y 12 dp al presionarla (volumen 6/10),
-/// activa blanco 0.92, inactiva blanco 0.26, esquinas totalmente
-/// redondeadas. La zona táctil es la altura de la barra + 22 dp.
-/// Arrastre y tap: al soltar se confirma el valor (`onChangeEnd`).
-class ThinSlider extends StatefulWidget {
-  const ThinSlider({
+/// Seek (`player_playback_controls.dart:160-191`): Slider de Material
+/// con track 4 dp, perilla redonda 10 dp, overlay 24 dp, activo
+/// onSurface, inactivo onSurface 0.18. Volumen
+/// (`player_volume_control.dart:215-278`): pista sin perilla, alto
+/// 44 dp, track 6 dp, activo blanco 0.70, inactivo blanco 0.12,
+/// bocinas 16 dp alfa 0.54 a los lados.
+///
+/// El seek confirma al soltar (`onChangeEnd`); el volumen cambia en
+/// vivo (es el volumen de la app, no del sistema).
+class MornyeSeekSlider extends StatelessWidget {
+  const MornyeSeekSlider({
     super.key,
     required this.value,
     required this.onChanged,
+    this.onChangeStart,
     this.onChangeEnd,
-    this.restHeight = 7,
-    this.pressedHeight = 12,
   });
 
   /// Fracción 0..1.
@@ -22,110 +29,83 @@ class ThinSlider extends StatefulWidget {
   /// Se llama en vivo mientras se arrastra o se toca.
   final ValueChanged<double> onChanged;
 
+  /// Se llama al empezar el gesto.
+  final ValueChanged<double>? onChangeStart;
+
   /// Se llama al soltar (confirmar el valor).
   final ValueChanged<double>? onChangeEnd;
 
-  final double restHeight;
-  final double pressedHeight;
-
   @override
-  State<ThinSlider> createState() => _ThinSliderState();
+  Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    return SliderTheme(
+      data: SliderTheme.of(context).copyWith(
+        trackHeight: MornyePlayer.seekTrackHeight,
+        activeTrackColor: colorScheme.onSurface,
+        inactiveTrackColor: colorScheme.onSurface.withValues(alpha: 0.18),
+        thumbColor: colorScheme.onSurface,
+        thumbShape: const RoundSliderThumbShape(
+          enabledThumbRadius: MornyePlayer.seekThumbRadius,
+        ),
+        overlayShape: const RoundSliderOverlayShape(
+          overlayRadius: MornyePlayer.seekOverlayRadius,
+        ),
+      ),
+      child: Slider(
+        value: value.clamp(0.0, 1.0),
+        onChanged: onChanged,
+        onChangeStart: onChangeStart,
+        onChangeEnd: onChangeEnd,
+      ),
+    );
+  }
 }
 
-class _ThinSliderState extends State<ThinSlider> {
-  bool _pressed = false;
+/// Volumen del reproductor Mornye (pista sin perilla, 44 dp de alto).
+class MornyeVolumeSlider extends StatelessWidget {
+  const MornyeVolumeSlider({
+    super.key,
+    required this.value,
+    required this.onChanged,
+  });
 
-  double _fractionFor(Offset localPosition, double width) {
-    if (width <= 0) return 0;
-    return (localPosition.dx / width).clamp(0.0, 1.0);
-  }
+  /// Fracción 0..1.
+  final double value;
+
+  final ValueChanged<double> onChanged;
 
   @override
   Widget build(BuildContext context) {
-    final height = _pressed ? widget.pressedHeight : widget.restHeight;
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onTapDown: (details) {
-        final box = context.findRenderObject() as RenderBox?;
-        if (box == null) return;
-        setState(() => _pressed = true);
-        widget.onChanged(
-          _fractionFor(box.globalToLocal(details.globalPosition), box.size.width),
-        );
-      },
-      onTapUp: (_) {
-        setState(() => _pressed = false);
-        widget.onChangeEnd?.call(widget.value);
-      },
-      onTapCancel: () => setState(() => _pressed = false),
-      onHorizontalDragStart: (details) {
-        final box = context.findRenderObject() as RenderBox?;
-        if (box == null) return;
-        setState(() => _pressed = true);
-        widget.onChanged(
-          _fractionFor(box.globalToLocal(details.globalPosition), box.size.width),
-        );
-      },
-      onHorizontalDragUpdate: (details) {
-        final box = context.findRenderObject() as RenderBox?;
-        if (box == null) return;
-        widget.onChanged(
-          _fractionFor(box.globalToLocal(details.globalPosition), box.size.width),
-        );
-      },
-      onHorizontalDragEnd: (_) {
-        setState(() => _pressed = false);
-        widget.onChangeEnd?.call(widget.value);
-      },
-      onHorizontalDragCancel: () => setState(() => _pressed = false),
-      child: SizedBox(
-        // Zona táctil: altura de la barra + 22 dp.
-        height: widget.pressedHeight + 22,
-        child: Center(
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 150),
-            height: height,
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(height / 2),
-            ),
-            child: CustomPaint(
-              painter: _ThinSliderPainter(fraction: widget.value.clamp(0.0, 1.0)),
-              size: Size.infinite,
+    return SizedBox(
+      height: MornyePlayer.volumeHeight,
+      child: Row(
+        children: <Widget>[
+          Icon(
+            CupertinoIcons.speaker_fill,
+            size: 16,
+            color: Colors.white.withValues(alpha: 0.54),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: SliderTheme(
+              data: SliderTheme.of(context).copyWith(
+                trackHeight: MornyePlayer.volumeTrackHeight,
+                activeTrackColor: Colors.white.withValues(alpha: 0.70),
+                inactiveTrackColor: Colors.white.withValues(alpha: 0.12),
+                thumbShape: SliderComponentShape.noThumb,
+                overlayShape: SliderComponentShape.noOverlay,
+              ),
+              child: Slider(value: value.clamp(0.0, 1.0), onChanged: onChanged),
             ),
           ),
-        ),
+          const SizedBox(width: 10),
+          Icon(
+            CupertinoIcons.speaker_3_fill,
+            size: 16,
+            color: Colors.white.withValues(alpha: 0.54),
+          ),
+        ],
       ),
     );
   }
-}
-
-class _ThinSliderPainter extends CustomPainter {
-  _ThinSliderPainter({required this.fraction});
-
-  final double fraction;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final radius = Radius.circular(size.height / 2);
-    canvas.drawRRect(
-      RRect.fromRectAndRadius(
-        Offset.zero & size,
-        radius,
-      ),
-      Paint()..color = Colors.white.withValues(alpha: 0.26),
-    );
-    if (fraction > 0) {
-      canvas.drawRRect(
-        RRect.fromRectAndRadius(
-          Rect.fromLTWH(0, 0, size.width * fraction, size.height),
-          radius,
-        ),
-        Paint()..color = Colors.white.withValues(alpha: 0.92),
-      );
-    }
-  }
-
-  @override
-  bool shouldRepaint(_ThinSliderPainter oldDelegate) =>
-      oldDelegate.fraction != fraction;
 }

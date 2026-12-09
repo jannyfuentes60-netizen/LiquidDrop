@@ -74,9 +74,12 @@ class MornyeChrome {
 /// real: los dos círculos móviles de 52 px y la fila del reproductor
 /// son piezas separadas en un Stack).
 ///
-/// Alturas exactas de Mornye (verificadas en mornye-chrome 5.5.1):
-/// barra de pestañas = 8 (pad exterior) + 5 (pad píldora) + 54 (ítem)
-/// + 5 + 8 = 80; fila del reproductor = 48; total normal = 128.
+/// Alturas exactas de Mornye (verificadas en Mornye real, head a5ee06b):
+/// barra de pestañas = altura EXACTA de la MornyeSelectionPill
+/// ("la pastillita deslizante"): 5 (pad píldora) + 54 (ítem) + 5 = 64
+/// — SIN el pad exterior de 8+8 de MornyeTabBar, que la dejaba en 80
+/// y se veía exagerada (veredicto del usuario en la 3.2, fase 3.3);
+/// fila del reproductor = 48; total normal = 112.
 /// Compacto = 52, con 8 de hueco entre cada círculo y la pastilla
 /// (separadores de 60: 60 − 52).
 ///
@@ -163,9 +166,10 @@ class _MornyeBottomBarState extends State<MornyeBottomBar>
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    // Alturas exactas de Mornye (mornye-chrome 5.5.1):
-    // barra de pestañas 80 = 8 + 5 + 54 + 5 + 8; fila del reproductor 48.
-    const openHeight = MornyeBarSizes.playerRowHeight + 80.0; // 128
+    // Alturas exactas (fase 3.3): la barra de pestañas mide lo mismo
+    // que la pastillita deslizante, 64 = 5 + 54 + 5; total normal 112.
+    const openHeight =
+        MornyeBarSizes.playerRowHeight + MornyeBarSizes.tabBarHeight; // 112
     const compactHeight = MornyeBarSizes.compactCircle; // 52
     return AnimatedBuilder(
       animation: _fold,
@@ -180,18 +184,17 @@ class _MornyeBottomBarState extends State<MornyeBottomBar>
           child: Stack(
             clipBehavior: Clip.none,
             children: <Widget>[
-              // En compacto NO hay un vidrio único que contenga todo:
-              // cada pieza (círculo de casa, pastilla del reproductor,
-              // círculo de lupa) trae su propio MornyeGlass (abajo).
-              // Vidrio + pestañas en estado normal: altura exacta de
-              // MornyeTabBar (80 = 8 pad exterior + 5 pad píldora +
-              // 54 ítem + 5 + 8). Antes era solo 54 y la barra quedaba
-              // muy chaparra.
+              // Vidrio + pestañas en estado normal: altura EXACTA de
+              // la pastillita deslizante (64 = 5 + 54 + 5). El vidrio
+              // abraza la píldora sin pad exterior: la 3.2 ponía 80
+              // (8 + 64 + 8, el pad de MornyeTabBar) y quedaba muy alta.
+              // Con 64 y radio 32 el vidrio es una cápsula perfecta,
+              // igual que la píldora que contiene.
               Positioned(
                 left: 0,
                 right: 0,
                 bottom: 0,
-                height: 80,
+                height: MornyeBarSizes.tabBarHeight,
                 child: Opacity(
                   opacity: 1 - t,
                   child: MornyeGlass.navigation(
@@ -202,11 +205,10 @@ class _MornyeBottomBarState extends State<MornyeBottomBar>
                       opacity: tabOpacity,
                       // Píldora real de Mornye: recibe `labels` (no
                       // `count`) y `liquidInteraction` (no `glassEnabled`).
-                      // Padding idéntico al de MornyeTabBar: 8 exterior
-                      // y 6/5 en la píldora.
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 8),
-                        child: MornyeSelectionPill(
+                      // Sin pad exterior: la píldora (64) llena el
+                      // vidrio (64) de borde a borde; su propio padding
+                      // interno es 6/5, igual que en MornyeTabBar.
+                      child: MornyeSelectionPill(
                           labels: <String>[
                             for (final dest in widget.destinations)
                               dest.label,
@@ -256,7 +258,6 @@ class _MornyeBottomBarState extends State<MornyeBottomBar>
                     ),
                   ),
                 ),
-              ),
               // La pastilla del reproductor (UNA sola instancia: sobrevive
               // el pliegue). En compacto lleva SU PROPIO vidrio
               // (bare: false): ya no hay una pastilla compacta única

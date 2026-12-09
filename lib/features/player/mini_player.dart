@@ -1,11 +1,13 @@
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../core/providers/providers.dart';
 import '../../core/theme/mornye_theme.dart';
 import '../../widgets/mornye_chrome.dart';
+import '../../widgets/mornye_glass_press.dart';
 
 /// La pastilla del mini reproductor (Mornye `mini_player.dart`).
 ///
@@ -23,11 +25,7 @@ import '../../widgets/mornye_chrome.dart';
 /// * `bare`: sin vidrio propio (va dentro de la pastilla compacta de
 ///   la barra, que ya es vidrio).
 class MiniPlayer extends ConsumerStatefulWidget {
-  const MiniPlayer({
-    super.key,
-    this.compact = false,
-    this.bare = false,
-  });
+  const MiniPlayer({super.key, this.compact = false, this.bare = false});
 
   final bool compact;
   final bool bare;
@@ -57,8 +55,7 @@ class _MiniPlayerState extends ConsumerState<MiniPlayer> {
       onVerticalDragEnd: (details) {
         // Swipe arriba abre el reproductor (umbral 48 px o velocidad
         // mayor que 300).
-        if (_dragDy < -48 ||
-            (details.primaryVelocity ?? 0) < -300) {
+        if (_dragDy < -48 || (details.primaryVelocity ?? 0) < -300) {
           _openPlayer();
         }
         _dragDy = 0;
@@ -70,8 +67,10 @@ class _MiniPlayerState extends ConsumerState<MiniPlayer> {
         // derecha → anterior.
         final velocity = details.primaryVelocity ?? 0;
         if (_dragDx < -60 || velocity < -300) {
+          HapticFeedback.lightImpact();
           host.next();
         } else if (_dragDx > 60 || velocity > 300) {
+          HapticFeedback.lightImpact();
           host.previous();
         }
         _dragDx = 0;
@@ -90,10 +89,7 @@ class _MiniPlayerState extends ConsumerState<MiniPlayer> {
                   height: 44,
                   color: theme.colorScheme.surfaceContainerHigh,
                   child: player.thumbnailUrl != null
-                      ? Image.network(
-                          player.thumbnailUrl!,
-                          fit: BoxFit.cover,
-                        )
+                      ? Image.network(player.thumbnailUrl!, fit: BoxFit.cover)
                       : const Icon(CupertinoIcons.music_note),
                 ),
               ),
@@ -129,13 +125,19 @@ class _MiniPlayerState extends ConsumerState<MiniPlayer> {
                     ? CupertinoIcons.pause_fill
                     : CupertinoIcons.play_fill,
               ),
-              onPressed: () => host.togglePlay(),
+              onPressed: () {
+                HapticFeedback.lightImpact();
+                host.togglePlay();
+              },
             ),
             // Botón siguiente oculto en compacto.
             if (!widget.compact)
               IconButton(
                 icon: const Icon(CupertinoIcons.forward_end_fill),
-                onPressed: () => host.next(),
+                onPressed: () {
+                  HapticFeedback.lightImpact();
+                  host.next();
+                },
               ),
             const SizedBox(width: 4),
           ],
@@ -143,14 +145,21 @@ class _MiniPlayerState extends ConsumerState<MiniPlayer> {
       ),
     );
     if (widget.bare) {
-      return Material(color: Colors.transparent, child: content);
+      return MornyeGlassPress(
+        radius: 32,
+        child: Material(color: Colors.transparent, child: content),
+      );
     }
     // Vidrio chrome de Mornye (tinte 0.60 oscuro / 0.70 claro): la API
     // real no tiene ctor `.chrome`; es `.navigation` con el tinte chrome.
-    return MornyeGlass.navigation(
-      blurEnabled: ref.watch(glassActuallyEnabledProvider),
-      tintOpacity: MornyeTheme.chromeOpacity(context),
-      child: Material(color: Colors.transparent, child: content),
+    // Press de vidrio (glassPress 300 ms / 0.25) como en Mornye.
+    return MornyeGlassPress(
+      radius: 32,
+      child: MornyeGlass.navigation(
+        blurEnabled: ref.watch(glassActuallyEnabledProvider),
+        tintOpacity: MornyeTheme.chromeOpacity(context),
+        child: Material(color: Colors.transparent, child: content),
+      ),
     );
   }
 }

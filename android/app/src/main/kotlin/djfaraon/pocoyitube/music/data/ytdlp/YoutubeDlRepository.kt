@@ -44,6 +44,7 @@ import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.SerialName
@@ -280,13 +281,15 @@ class YoutubeDlRepository(private val context: Context) {
         val isList: Boolean = false
     )
 
-    // Caché corta de URLs de stream (TTL 10 min, LRU 10): las URLs de
+    // Caché corta de URLs de stream (TTL 10 min, LRU 32): las URLs de
     // googlevideo caducan, pero resolver una tarda varios segundos.
+    // 32 porque el prefetch de la cola resuelve hasta 15 rolas + la
+    // actual: con 10 las primeras se expulsaban antes de usarse.
     private data class CachedStream(val url: String, val resolvedAtMs: Long)
 
-    private val streamCache = object : LinkedHashMap<String, CachedStream>(10, 0.75f, true) {
+    private val streamCache = object : LinkedHashMap<String, CachedStream>(32, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachedStream>): Boolean =
-            size > 10
+            size > 32
     }
 
     private val streamCacheTtlMs = 10L * 60L * 1000L
@@ -2548,6 +2551,15 @@ class YoutubeDlRepository(private val context: Context) {
         )
     }
 
+    // Fase 3.3: saca la URL cacheada de una rola. El re-resolve tras
+    // un error o cuelgue a media rola tiene que resolver DE NUEVO: sin
+    // esto devolvería la misma URL muerta de la caché de 10 min y el
+    // reintento fallaría igual que la primera vez.
+    fun invalidateStreamCache(videoId: String, isVideo: Boolean) {
+        val cacheKey = "$videoId:${if (isVideo) "v" else "a"}"
+        synchronized(streamCache) { streamCache.remove(cacheKey) }
+    }
+
     // Resuelve la URL directa de stream de una rola o video, SIN descargar
     // nada. Primero la caché (TTL 10 min); luego la memoria de "no
     // reproducible" (10 min); y si hay que resolver de verdad, COALESCIDO:
@@ -2645,38 +2657,60 @@ class YoutubeDlRepository(private val context: Context) {
         // suya aunque ANDROID_VR también haya respondido. La URL pasa
         // por el probe: si googlevideo no sirve los bytes, se cae al
         // siguiente intento en vez de dejar la rola cargando para siempre.
+        // Fase 3.3: la primera URL buena se prueba EN CUANTO LLEGA
+        // (select por orden de llegada). Antes awaitAll() esperaba a
+        // LOS DOS clientes antes de probar ninguna URL: si un cliente
+        // se colgaba sus 10 s de timeout, la URL del rápido (0.5 s)
+        // esperaba esos 10 s parada — el "paralelo" de la 3.1 no
+        // servía de nada cuando un cliente era lento. La preferencia
+        // VISIONOS se conserva en la práctica (suele responder
+        // primero); si ANDROID_VR llega antes con URL válida, gana
+        // él: una URL buena ahora vale más que la preferida en 10 s.
         if (videoId != null) {
-            val fastOutcomes = coroutineScope {
-                listOf(visionOsClient, androidVrClient).map { client ->
-                    async {
-                        client to runCatching {
+            val wonUrl: String? = coroutineScope {
+                val pending = listOf(visionOsClient, androidVrClient).map { client ->
+                    client to async {
+                        runCatching {
                             resolveViaPlayerClient(videoId, isVideo, client)
                         }.getOrNull()
                     }
-                }.awaitAll()
-            }
-            for ((client, fastOutcome) in fastOutcomes) {
-                when (fastOutcome) {
-                    is PlayerOutcome.Url -> {
-                        accept(fastOutcome.url)?.let { return it }
-                        AppLog.logAction(
-                            context,
-                            "${client.tag} URL no pasó el probe, cae al siguiente intento"
-                        )
+                }.toMutableList()
+                var won: String? = null
+                while (pending.isNotEmpty() && won == null) {
+                    val (client, fastOutcome) = select<Pair<InnerTubeClient, PlayerOutcome?>> {
+                        pending.forEach { (c, deferred) ->
+                            deferred.onAwait { outcome -> c to outcome }
+                        }
                     }
-                    is PlayerOutcome.NotPlayable -> {
-                        error("No reproducible: ${fastOutcome.reason}")
-                    }
-                    else -> {
-                        // NoUrl: el cliente no dio URL pero la rola
-                        // puede existir; cae al siguiente cliente.
-                        AppLog.logAction(
-                            context,
-                            "${client.tag} player: sin URL, cae al siguiente cliente"
-                        )
+                    pending.removeAll { it.first == client }
+                    when (fastOutcome) {
+                        is PlayerOutcome.Url -> {
+                            won = accept(fastOutcome.url)
+                            if (won == null) {
+                                AppLog.logAction(
+                                    context,
+                                    "${client.tag} URL no pasó el probe, cae al siguiente intento"
+                                )
+                            }
+                        }
+                        is PlayerOutcome.NotPlayable -> {
+                            error("No reproducible: ${fastOutcome.reason}")
+                        }
+                        else -> {
+                            // NoUrl: el cliente no dio URL pero la rola
+                            // puede existir; cae al siguiente cliente.
+                            AppLog.logAction(
+                                context,
+                                "${client.tag} player: sin URL, cae al siguiente cliente"
+                            )
+                        }
                     }
                 }
+                // El perdedor que siga corriendo ya no se necesita.
+                pending.forEach { it.second.cancel() }
+                won
             }
+            if (wonUrl != null) return wonUrl
         }
         return null
     }

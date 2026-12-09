@@ -45,8 +45,7 @@ abstract final class MornyeMotion {
   static SpringDescription get standardSpring =>
       MornyeSprings.standard.description;
   static SpringDescription get slowSpring => MornyeSprings.slow.description;
-  static SpringDescription get snappySpring =>
-      MornyeSprings.snappy.description;
+  static SpringDescription get snappySpring => MornyeSprings.snappy.description;
   static SpringDescription get carrySpring => MornyeSprings.carry.description;
   static SpringDescription get landingSpring =>
       MornyeSprings.landing.description;
@@ -54,6 +53,16 @@ abstract final class MornyeMotion {
       MornyeSprings.glassPress.description;
   static SpringDescription get glassMorphSpring =>
       MornyeSprings.glassMorph.description;
+
+  /// Motion de panel del reproductor Mornye
+  /// (`mornyePlayerPanelMotion` en `mornye_player_background.dart`):
+  /// standard spring 350 ms / 0. Mueve el cambio de página del
+  /// reproductor (portada ↔ letra ↔ cola), el morph del header y el
+  /// fondo. La duración es el tiempo de asentamiento del spring.
+  static ({Duration duration, Curve curve}) get panelMotion {
+    final curve = SpringCurve.of(MornyeSprings.standard.description);
+    return (duration: curve.duration, curve: curve);
+  }
 }
 
 /// Una [Curve] que sigue un spring liberado desde el reposo en 0 hacia 1.

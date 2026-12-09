@@ -13,7 +13,6 @@ import 'features/home/edit_home_screen.dart';
 import 'features/home/home_screen.dart';
 import 'features/player/player_screen.dart';
 import 'features/search/search_screen.dart';
-import 'features/settings/settings_screen.dart';
 import 'features/update/update_controller.dart';
 import 'features/update/update_ui.dart';
 import 'widgets/mornye_bottom_bar.dart';
@@ -21,11 +20,11 @@ import 'widgets/mornye_sheet.dart';
 
 /// App raíz: tema PocoyiTUBE (paleta exacta del Kotlin) + navegación.
 ///
-/// Pestañas (las de la v1.12.0 Kotlin, sin Repositorio: no hay tienda de
-/// extensiones en PocoyiTUBE): Inicio, Biblioteca, Buscar,
-/// Ajustes. La barra inferior es la de Mornye en dos estados (normal +
-/// compacta al bajar) con la pastilla del reproductor y la píldora de
-/// selección arrastrable.
+/// Pestañas (fase 3.3): Inicio, Biblioteca, Buscar. Los Ajustes ya no
+/// son pestaña: se abren con el icono de personita del encabezado del
+/// inicio, en una hoja deslizante estilo Mornye. La barra inferior es
+/// la de Mornye en dos estados (normal + compacta al bajar) con la
+/// pastilla del reproductor y la píldora de selección arrastrable.
 class PocoyiTubeApp extends ConsumerWidget {
   const PocoyiTubeApp({super.key});
 
@@ -60,14 +59,6 @@ class PocoyiTubeApp extends ConsumerWidget {
               ),
             ],
           ),
-          StatefulShellBranch(
-            routes: <RouteBase>[
-              GoRoute(
-                path: '/settings',
-                builder: (context, state) => const SettingsScreen(),
-              ),
-            ],
-          ),
         ],
       ),
       GoRoute(
@@ -80,8 +71,7 @@ class PocoyiTubeApp extends ConsumerWidget {
           fullscreenDialog: true,
           transitionDuration: MornyeMotion.sheetEnter,
           reverseTransitionDuration: MornyeMotion.playerClose,
-          transitionsBuilder:
-              (context, animation, secondaryAnimation, child) {
+          transitionsBuilder: (context, animation, secondaryAnimation, child) {
             // Apertura con slow spring 500 ms / 0 (Mornye): la superficie
             // nunca rebasa sus límites. `reverseTransitionDuration` sigue
             // en 300 ms (playerClose).
@@ -91,9 +81,10 @@ class PocoyiTubeApp extends ConsumerWidget {
               reverseCurve: Curves.easeIn,
             );
             return SlideTransition(
-              position:
-                  Tween<Offset>(begin: const Offset(0, 1), end: Offset.zero)
-                      .animate(curved),
+              position: Tween<Offset>(
+                begin: const Offset(0, 1),
+                end: Offset.zero,
+              ).animate(curved),
               child: child,
             );
           },
@@ -144,7 +135,7 @@ class _Shell extends ConsumerStatefulWidget {
   // BitChord dibuja a mano en su set propio (BitChordIcons). Nada de
   // iconos Material en la navegación.
   static const List<({String label, IconData icon, IconData activeIcon})>
-      _tabs = <({String label, IconData icon, IconData activeIcon})>[
+  _tabs = <({String label, IconData icon, IconData activeIcon})>[
     (
       label: 'Inicio',
       icon: CupertinoIcons.house,
@@ -161,11 +152,6 @@ class _Shell extends ConsumerStatefulWidget {
       icon: CupertinoIcons.search,
       activeIcon: CupertinoIcons.search,
     ),
-    (
-      label: 'Ajustes',
-      icon: CupertinoIcons.gear_alt,
-      activeIcon: CupertinoIcons.gear_alt_fill,
-    ),
   ];
 
   @override
@@ -181,8 +167,7 @@ class _ShellState extends ConsumerState<_Shell>
   void initState() {
     super.initState();
     _chrome = MornyeChrome(
-      (collapsed) =>
-          ref.read(chromeCollapsedProvider.notifier).set(collapsed),
+      (collapsed) => ref.read(chromeCollapsedProvider.notifier).set(collapsed),
     );
     _dip = AnimationController.unbounded(vsync: this)..value = 0;
     // Revisión de actualización al abrir (máximo 1 vez al día, la
@@ -201,11 +186,7 @@ class _ShellState extends ConsumerState<_Shell>
   void _triggerDip() {
     _dip.value = 1.0;
     _dip.animateWith(
-      MornyeMotion.spring(
-        spring: MornyeSprings.landing,
-        from: 1.0,
-        to: 0.0,
-      ),
+      MornyeMotion.spring(spring: MornyeSprings.landing, from: 1.0, to: 0.0),
     );
   }
 
@@ -246,9 +227,7 @@ class _ShellState extends ConsumerState<_Shell>
             final current = ref.read(updateControllerProvider);
             if (current.status == UpdateStatus.optional) {
               unawaited(
-                ref
-                    .read(updateControllerProvider.notifier)
-                    .dismissOptional(),
+                ref.read(updateControllerProvider.notifier).dismissOptional(),
               );
             }
           }),

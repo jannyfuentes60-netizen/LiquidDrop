@@ -117,8 +117,7 @@ class MornyeSpring {
     final t = durationMs / 1000.0;
     final stiffness = math.pow(2 * math.pi / t, 2).toDouble();
     final dampingRatio = 1.0 - bounce;
-    final damping =
-        2 * dampingRatio * math.sqrt(stiffness); // masa 1
+    final damping = 2 * dampingRatio * math.sqrt(stiffness); // masa 1
     return SpringDescription(mass: 1, stiffness: stiffness, damping: damping);
   }
 
@@ -149,6 +148,104 @@ abstract final class MornyeBarSizes {
   static const double minItemHeight = 54;
   static const double compactCircle = 52;
   static const double playerRowHeight = 48;
+
+  /// Altura EXACTA de la MornyeSelectionPill ("la pastillita
+  /// deslizante"): 5 (pad píldora) + 54 (ítem minHeight) + 5 = 64.
+  /// Medido en Mornye real (head a5ee06b): mornye_chrome.dart:755-758
+  /// (padding vertical 5) y :805 (minHeight 54). La barra de pestañas
+  /// mide exactamente esto — sin el pad exterior de 8+8 de MornyeTabBar
+  /// (que la dejaba en 80) — por decisión del usuario en la fase 3.3.
+  static const double tabBarHeight = 64;
   static const double miniCover = 38;
   static const double foldThresholdDp = 28;
+}
+
+/// Medidas del reproductor Mornye (fase 3.3, port fiel del clon
+/// `mornyeapp/Mornye`: `now_playing_screen.dart`,
+/// `mornye_player_layout.dart`, `player_playback_controls.dart`,
+/// `player_lyrics.dart`, `player_lyrics_line_style.dart`,
+/// `mornye_player_slider.dart`, `player_volume_control.dart`,
+/// `mornye_player_queue.dart`, `now_playing_route.dart`,
+/// `app_tokens.dart`).
+abstract final class MornyePlayer {
+  /// Portada: radio 12, escala 0.73 al pausar (TweenAnimationBuilder
+  /// con panel motion), 0.94 es solo el crecimiento de una portada
+  /// nueva en crossfade (`player_artwork.dart:19`).
+  static const double coverRadius = 12;
+  static const double coverMaxPhone = 360;
+  static const double coverMaxLarge = 520;
+  static const double coverPausedScale = 0.73;
+  static const double coverGrowFrom = 0.94;
+
+  /// Header compacto (letra/cola abiertas): portada 72 dp (56 en
+  /// ventana corta), título 18 / artista 16.
+  static const double compactCover = 72;
+  static const double compactCoverShort = 56;
+
+  /// Inset de contenido: 28 + horizontalInset 8 = 36
+  /// (`mornyeLyricsContentInset`, `mornye_player_layout.dart:36`).
+  static const double contentInset = 36;
+
+  /// Header: botón 48 dp, icono compacto 28 dp, títulos 20/18 w600
+  /// lineHeight 1.2, artista onSurface alfa 0.72.
+  static const double headerButtonSize = 48;
+  static const double compactIconSize = 28;
+  static const double headerLineHeight = 1.2;
+  static const double artistAlpha = 0.72;
+  static const double titleFontSize = 20;
+  static const double artistFontSize = 18;
+
+  /// Timeline: padding horizontal 28, tiempos bodySmall
+  /// onSurfaceVariant, levantados -12 dp bajo la pista
+  /// (`mornyeTimelineLineLift`), línea de 23 dp.
+  static const double timelinePadding = 28;
+  static const double timelineLineLift = 12;
+  static const double timelineLineHeight = 23;
+
+  /// Slider de seek: track 4 dp, perilla 10 dp, overlay 24 dp.
+  static const double seekTrackHeight = 4;
+  static const double seekThumbRadius = 10;
+  static const double seekOverlayRadius = 24;
+
+  /// Transporte (teléfono, no compacto): saltos 40 dp, play 60 dp
+  /// sonando / 54 dp en pausa, mismo objetivo táctil de 68 dp,
+  /// iconos de modo 20 dp, padding horizontal 32.
+  static const double skipIconSize = 40;
+  static const double playIconPlaying = 60;
+  static const double playIconPaused = 54;
+  static const double playTouchTarget = 68;
+  static const double modeIconSize = 20;
+  static const double transportPaddingH = 32;
+
+  /// Volumen: alto 44 dp, pista 6 dp, activo blanco 0.70, inactivo
+  /// 0.12, bocinas 16 dp alfa 0.54.
+  static const double volumeHeight = 44;
+  static const double volumeTrackHeight = 6;
+
+  /// Fila inferior: 72% del ancho, spaceBetween; fila "Playing on"
+  /// 36 dp solo si alto ≥ 720 dp; headroom de controles 6 dp.
+  static const double bottomRowWidthFactor = 0.72;
+  static const double playingOnRowHeight = 36;
+  static const double playingOnMinHeight = 720;
+  static const double controlsHeadroom = 6;
+
+  /// Letra: 34 sp bold, lineHeight 1.4, padding vertical 10 dp,
+  /// inactiva alfa 0.48 (escala 0.96), focusInset 6% de la altura
+  /// clamped 16–48, lista con inset horizontal 36.
+  static const double lyricFontSize = 34;
+  static const double lyricLineHeight = 1.4;
+  static const double lyricPaddingV = 10;
+  static const double lyricInactiveAlpha = 0.48;
+  static const double lyricInactiveScale = 0.96;
+  static const double lyricListInset = 36;
+
+  /// Cierre por arrastre (`now_playing_route.dart:602`): se cierra si
+  /// la velocidad hacia abajo supera 1 altura de pantalla por segundo,
+  /// o si se soltó habiendo bajado más del 30% (value < 0.7).
+  static const double dismissProgress = 0.3;
+  static const double dismissVelocity = 1.0;
+
+  /// Auto-ocultado de controles en letra (`PlayerControlsIdleHide`):
+  /// 5 s.
+  static const Duration idleHideDelay = Duration(seconds: 5);
 }

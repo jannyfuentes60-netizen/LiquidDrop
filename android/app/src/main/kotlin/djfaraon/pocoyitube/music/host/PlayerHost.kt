@@ -60,6 +60,11 @@ class PlayerHost(
     // Seed del refill en vuelo (H2b): si el aviso es para la misma
     // rola que suena, el job en curso NO se cancela.
     private var refillSeed: String? = null
+    // Fase 3.3: generación de la reproducción actual. Cada tap nuevo
+    // (playStream/playLocal) la sube: un re-resolve que termina
+    // DESPUÉS de que el usuario picó otra rola se descarta en vez de
+    // pisar la rola nueva con la URL vieja.
+    private var streamGeneration = 0
 
     /** Formato del archivo local que suena (null en streams). */
     @Volatile
@@ -71,6 +76,11 @@ class PlayerHost(
         refillConnected = true
         playerManager.onQueueRunningLow = { refillAutoplay(fromEnded = false) }
         playerManager.onPlaybackEnded = { refillAutoplay(fromEnded = true) }
+        // Fase 3.3: el reproductor pide re-resolver la rola actual
+        // cuando su stream falla o se queda colgado a media rola.
+        playerManager.onStreamRefreshNeeded = { videoId, positionMs, isVideo ->
+            refreshCurrentStream(videoId, positionMs, isVideo)
+        }
     }
 
     fun playStream(
@@ -254,6 +264,9 @@ class PlayerHost(
         lastAutoplaySeed = null
         refillSeed = null
         lastQueueContext = emptyList()
+        // Fase 3.3: tap nuevo = generación nueva; un re-resolve en
+        // vuelo de la rola anterior se descarta al terminar.
+        streamGeneration++
     }
 
     // Rellena la cola con el autoplay real de la rola que suena (se lee
@@ -365,6 +378,47 @@ class PlayerHost(
             )
         }
         return grown
+    }
+
+    // Fase 3.3: re-resolve de la rola actual tras error o cuelgue a
+    // media rola. La caché se invalida ANTES de resolver (si no, el
+    // re-resolve devolvería la misma URL muerta) y se reanuda en la
+    // posición donde se quedó. Si el re-resolve falla, el reproductor
+    // salta a la siguiente rola (comportamiento viejo del error).
+    // Si el usuario ya picó otra rola, el resultado se descarta.
+    private fun refreshCurrentStream(videoId: String, positionMs: Long, isVideo: Boolean) {
+        val generation = streamGeneration
+        scope.launch {
+            repo.invalidateStreamCache(videoId, isVideo)
+            val result = repo.resolveStreamUrl(
+                MediaItem(
+                    id = videoId,
+                    title = "",
+                    channel = "",
+                    durationSeconds = 0L,
+                    thumbnailUrl = "",
+                    webpageUrl = "https://www.youtube.com/watch?v=$videoId"
+                ),
+                isVideo
+            )
+            if (generation != streamGeneration) {
+                playerManager.abortStreamRefresh()
+                return@launch
+            }
+            result.fold(
+                onSuccess = { url ->
+                    if (playerManager.state.value.current?.videoId == videoId) {
+                        playerManager.refreshCurrentStream(videoId, url, positionMs)
+                    } else {
+                        playerManager.abortStreamRefresh()
+                    }
+                },
+                onFailure = { error ->
+                    AppLog.logAction(context, "stream: re-resolve FALLO: ${error.message}")
+                    playerManager.skipAfterStreamError()
+                }
+            )
+        }
     }
 
     private fun failStream(item: MediaItem, detail: String) {

@@ -17,8 +17,9 @@ final hostChannelProvider = Provider<HostChannel>((ref) => HostChannel());
 /// Modo de vidrio (Ajustes → FULL / FROST / OFF, como en Kotlin).
 enum GlassMode { full, frost, off }
 
-final glassModeProvider =
-    NotifierProvider<GlassModeNotifier, GlassMode>(GlassModeNotifier.new);
+final glassModeProvider = NotifierProvider<GlassModeNotifier, GlassMode>(
+  GlassModeNotifier.new,
+);
 
 /// Modo de vidrio: un Notifier simple (Riverpod 3 ya no tiene
 /// StateProvider; en Mornye es un StateNotifier equivalente).
@@ -39,8 +40,9 @@ class GlassArmedNotifier extends Notifier<bool> {
   void set(bool value) => state = value;
 }
 
-final glassArmedProvider =
-    NotifierProvider<GlassArmedNotifier, bool>(GlassArmedNotifier.new);
+final glassArmedProvider = NotifierProvider<GlassArmedNotifier, bool>(
+  GlassArmedNotifier.new,
+);
 
 /// Vidrio realmente activo: modo distinto de OFF y ya armado tras el
 /// primer frame.
@@ -75,8 +77,7 @@ class PlayerStateNotifier extends Notifier<PlayerState> {
   void setState(PlayerState next) => state = next;
 }
 
-final playerStateProvider =
-    NotifierProvider<PlayerStateNotifier, PlayerState>(
+final playerStateProvider = NotifierProvider<PlayerStateNotifier, PlayerState>(
   PlayerStateNotifier.new,
 );
 
@@ -89,8 +90,10 @@ typedef LyricsRequest = ({
   int durationMs,
 });
 
-final lyricsProvider =
-    FutureProvider.family<LyricsResult?, LyricsRequest>((ref, request) async {
+final lyricsProvider = FutureProvider.family<LyricsResult?, LyricsRequest>((
+  ref,
+  request,
+) async {
   final host = ref.watch(hostChannelProvider);
   return host.fetchLyrics(
     request.videoId,
@@ -113,8 +116,7 @@ class ChromeCollapsedNotifier extends Notifier<bool> {
   }
 }
 
-final chromeCollapsedProvider =
-    NotifierProvider<ChromeCollapsedNotifier, bool>(
+final chromeCollapsedProvider = NotifierProvider<ChromeCollapsedNotifier, bool>(
   ChromeCollapsedNotifier.new,
 );
 
@@ -131,8 +133,9 @@ class LandingDipNotifier extends Notifier<int> {
   void trigger() => state++;
 }
 
-final landingDipProvider =
-    NotifierProvider<LandingDipNotifier, int>(LandingDipNotifier.new);
+final landingDipProvider = NotifierProvider<LandingDipNotifier, int>(
+  LandingDipNotifier.new,
+);
 
 /// Secciones del inicio (YT Music real, vía host).
 ///
@@ -149,4 +152,16 @@ final homeSectionsProvider = FutureProvider<List<HomeSection>>((ref) async {
 final downloadsProvider = StreamProvider<List<DownloadEntity>>((ref) {
   final host = ref.watch(hostChannelProvider);
   return host.downloadsStream;
+});
+
+/// Orden/visibilidad de las secciones del inicio (Edit Home).
+///
+/// Sin host conectado viene vacío y el inicio usa el orden de fábrica
+/// (Top Picks, Recently Played, Quick play, Añadidos recientemente,
+/// Recommended for you).
+final homeLayoutProvider = FutureProvider<List<({String id, bool visible})>>((
+  ref,
+) async {
+  final host = ref.watch(hostChannelProvider);
+  return host.getHomeLayout();
 });

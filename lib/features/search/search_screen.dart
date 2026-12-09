@@ -1,14 +1,38 @@
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/models/media.dart';
 import '../../core/providers/providers.dart';
+import '../../widgets/mornye_chrome.dart';
+import '../../widgets/mornye_menu.dart';
 
-/// Buscar: campo de texto + resultados de YT Music (vía host).
+/// Buscar de Mornye (verificado contra mornyeapp/Mornye, clon fresco
+/// 2026-12-09, `lib/screens/home_tab_search_results.dart` +
+/// `lib/widgets/app_search_field.dart`):
+/// - Campo (`AppSearchField`): píldora de vidrio (`MornyeGlass.navigation`,
+///   radio 28), altura 44 (`toolbarHeight`), icono de búsqueda Cupertino
+///   15.5, botón de limpiar `clear_circled_solid` solo con texto, sin
+///   borde, relleno transparente dentro del vidrio, padding de contenido
+///   horizontal 20 / vertical 11.
+/// - Chips de filtro (`MornyeFilterChip`): Todo / Canciones /
+///   Colecciones, sobre los datos reales (una rola es `browseId == null`;
+///   una colección — lista, álbum o artista — trae `browseId`). El host
+///   no distingue álbum de artista ni de lista, así que no se inventa
+///   esa separación: las colecciones van en un solo grupo.
+/// - Resultados en secciones como Mornye (colecciones primero, canciones
+///   después): filas de 48 radio 8, título 16, subtítulo 14
+///   `onSurfaceVariant`, alineadas al margen de página 20.
+/// - Estados: vacío (`EmptyState`, error_card.dart:120: icono 52,
+///   título 22 w700, mensaje 17), cargando (barra lineal + esqueleto),
+///   sin resultados (mismo EmptyState con la consulta), error.
+/// - Cada rola tiene su menú contextual de vidrio (long-press o "•••"):
+///   Reproducir / Descargar. Las colecciones se abren en su pantalla
+///   aparte (fase 6): el toque avisa, no inventa una página.
 ///
-/// En fase 1 el host no está conectado: la búsqueda devuelve lista vacía
-/// y lo indica, sin crashear. La fase 2 conecta `searchYtmusic` y el
-/// fallback a yt-dlp (`searchYouTube`) que ya existe en Kotlin.
+/// La búsqueda es por envío (Enter), no en vivo con cada tecla: el host
+/// resuelve contra YT Music y no se quiere martillarlo por carácter.
 class SearchScreen extends ConsumerStatefulWidget {
   const SearchScreen({super.key});
 
@@ -18,146 +42,515 @@ class SearchScreen extends ConsumerStatefulWidget {
 
 class _SearchScreenState extends ConsumerState<SearchScreen> {
   final TextEditingController _controller = TextEditingController();
+  final FocusNode _focusNode = FocusNode();
   List<MediaItem> _results = <MediaItem>[];
   bool _searching = false;
   bool _searched = false;
+  String? _error;
+  String _filter = 'all';
+
+  @override
+  void initState() {
+    super.initState();
+    _controller.addListener(() {
+      // El botón de limpiar aparece y desaparece con el texto.
+      if (mounted) setState(() {});
+    });
+  }
 
   @override
   void dispose() {
     _controller.dispose();
+    _focusNode.dispose();
     super.dispose();
   }
 
   Future<void> _submit() async {
     final query = _controller.text.trim();
     if (query.isEmpty) return;
+    _focusNode.unfocus();
     setState(() {
       _searching = true;
       _searched = true;
+      _error = null;
     });
-    final host = ref.read(hostChannelProvider);
-    final results = await host.searchYtmusic(query);
-    if (!mounted) return;
+    try {
+      final host = ref.read(hostChannelProvider);
+      final results = await host.searchYtmusic(query);
+      if (!mounted) return;
+      setState(() {
+        _results = results;
+        _searching = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _results = <MediaItem>[];
+        _searching = false;
+        _error = e.toString();
+      });
+    }
+  }
+
+  void _clear() {
+    _controller.clear();
     setState(() {
-      _results = results;
-      _searching = false;
+      _results = <MediaItem>[];
+      _searched = false;
+      _error = null;
+      _filter = 'all';
     });
+  }
+
+  List<MediaItem> get _songs =>
+      _results.where((item) => item.browseId == null).toList();
+
+  List<MediaItem> get _collections =>
+      _results.where((item) => item.browseId != null).toList();
+
+  List<MediaItem> get _visibleSongs =>
+      _filter == 'collections' ? const <MediaItem>[] : _songs;
+
+  List<MediaItem> get _visibleCollections =>
+      _filter == 'songs' ? const <MediaItem>[] : _collections;
+
+  void _play(MediaItem item) {
+    ref
+        .read(hostChannelProvider)
+        .playStream(item, isVideo: item.isVideo, fromSearch: true);
+  }
+
+  void _openCollection(MediaItem item) {
+    // Una playlist/álbum/artista (browseId) no es una rola: todavía no
+    // hay pantalla de lista (fase 6).
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text('Las listas se abren en una pantalla aparte'),
+      ),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final glassEnabled = ref.watch(glassActuallyEnabledProvider);
+    final query = _controller.text.trim();
     return CustomScrollView(
       slivers: <Widget>[
-        SliverAppBar(
-          title: const Text('Buscar'),
-          pinned: true,
-          bottom: PreferredSize(
-            preferredSize: const Size.fromHeight(56),
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
-              child: TextField(
-                controller: _controller,
-                textInputAction: TextInputAction.search,
-                onSubmitted: (_) => _submit(),
-                decoration: InputDecoration(
-                  hintText: 'Canciones, artistas, listas…',
-                  prefixIcon: const Icon(Icons.search),
-                  suffixIcon: _searching
-                      ? const Padding(
-                          padding: EdgeInsets.all(12),
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        )
-                      : IconButton(
-                          icon: const Icon(Icons.clear),
-                          onPressed: () {
-                            _controller.clear();
-                            setState(() {
-                              _results = <MediaItem>[];
-                              _searched = false;
-                            });
-                          },
-                        ),
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(24),
+        SliverAppBar.large(
+          // Mornye: el título grande de la pestaña es `titleLarge` (22).
+          title: Text('Buscar', style: theme.textTheme.titleLarge),
+        ),
+        SliverToBoxAdapter(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(20, 8, 20, 12),
+            child: MornyeGlass.navigation(
+              radius: 28,
+              blurEnabled: glassEnabled,
+              child: SizedBox(
+                height: 44,
+                child: TextField(
+                  controller: _controller,
+                  focusNode: _focusNode,
+                  textInputAction: TextInputAction.search,
+                  onSubmitted: (_) => _submit(),
+                  onTapOutside: (_) => _focusNode.unfocus(),
+                  decoration: InputDecoration(
+                    hintText: 'Canciones, artistas, listas…',
+                    hintStyle: TextStyle(
+                      color: theme.colorScheme.onSurfaceVariant,
+                    ),
+                    prefixIcon: Icon(
+                      CupertinoIcons.search,
+                      size: 15.5,
+                      color: theme.colorScheme.onSurfaceVariant,
+                    ),
+                    prefixIconConstraints: const BoxConstraints.tightFor(
+                      width: 48,
+                      height: 44,
+                    ),
+                    suffixIcon: _controller.text.isEmpty
+                        ? null
+                        : IconButton(
+                            icon: const Icon(
+                              CupertinoIcons.clear_circled_solid,
+                            ),
+                            tooltip: 'Limpiar',
+                            onPressed: _clear,
+                          ),
+                    suffixIconConstraints: const BoxConstraints.tightFor(
+                      width: 48,
+                      height: 44,
+                    ),
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(28),
+                      borderSide: BorderSide.none,
+                    ),
+                    enabledBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(28),
+                      borderSide: BorderSide.none,
+                    ),
+                    focusedBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(28),
+                      borderSide: BorderSide.none,
+                    ),
+                    filled: true,
+                    fillColor: Colors.transparent,
+                    contentPadding: const EdgeInsets.symmetric(
+                      horizontal: 20,
+                      vertical: 11,
+                    ),
                   ),
-                  filled: true,
                 ),
               ),
             ),
           ),
         ),
-        if (!_searched)
+        if (!_searched && !_searching)
           const SliverFillRemaining(
             hasScrollBody: false,
-            child: Center(
-              child: Text('Busca en YouTube Music'),
+            child: _SearchEmptyState(
+              icon: CupertinoIcons.search,
+              title: 'Busca en YouTube Music',
+              message:
+                  'Escribe una canción, un artista o una lista y '
+                  'pulsa buscar.',
             ),
           )
-        else if (_results.isEmpty && !_searching)
-          const SliverFillRemaining(
+        else if (_searching && _results.isEmpty)
+          SliverToBoxAdapter(
+            child: Column(
+              children: <Widget>[
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 20),
+                  child: LinearProgressIndicator(
+                    color: theme.colorScheme.tertiary,
+                    backgroundColor: theme.colorScheme.surfaceContainerHigh,
+                  ),
+                ),
+                const SizedBox(height: 12),
+                const _SearchSkeleton(),
+              ],
+            ),
+          )
+        else if (_error != null)
+          SliverFillRemaining(
             hasScrollBody: false,
-            child: Center(
+            child: _SearchEmptyState(
+              icon: CupertinoIcons.exclamationmark_triangle,
+              title: 'No se pudo buscar',
+              message: _error!,
+            ),
+          )
+        else if (_results.isEmpty)
+          SliverFillRemaining(
+            hasScrollBody: false,
+            child: _SearchEmptyState(
+              icon: CupertinoIcons.search,
+              title: 'Sin resultados',
+              message: query.isEmpty
+                  ? 'No encontramos nada para esa búsqueda.'
+                  : 'No encontramos nada para "$query". '
+                        'Prueba con otro nombre.',
+            ),
+          )
+        else ...<Widget>[
+          if (_searching)
+            SliverToBoxAdapter(
               child: Padding(
-                padding: EdgeInsets.all(32),
-                child: Text(
-                  'Sin resultados.',
-                  textAlign: TextAlign.center,
+                padding: const EdgeInsets.symmetric(horizontal: 20),
+                child: LinearProgressIndicator(
+                  color: theme.colorScheme.tertiary,
+                  backgroundColor: theme.colorScheme.surfaceContainerHigh,
                 ),
               ),
             ),
-          )
-        else
-          SliverList(
-            delegate: SliverChildBuilderDelegate(
-              (context, index) {
-                final item = _results[index];
-                return ListTile(
-                  leading: item.thumbnailUrl != null
-                      ? ClipRRect(
-                          borderRadius: BorderRadius.circular(6),
-                          child: Image.network(
-                            item.thumbnailUrl!,
-                            width: 48,
-                            height: 48,
-                            fit: BoxFit.cover,
-                          ),
-                        )
-                      : const Icon(Icons.music_note),
-                  title: Text(
-                    item.title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                  subtitle: Text(
-                    item.channel,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                  onTap: () {
-                    // Una playlist/álbum/artista (browseId) no es una
-                    // rola: todavía no hay pantalla de lista (fase 6).
-                    if (item.browseId != null) {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(
-                          content: Text(
-                            'Las listas se abren en una pantalla aparte',
-                          ),
-                        ),
-                      );
-                      return;
-                    }
-                    ref.read(hostChannelProvider).playStream(
-                          item,
-                          isVideo: item.isVideo,
-                          fromSearch: true,
-                        );
-                  },
+          SliverToBoxAdapter(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(20, 8, 20, 4),
+              child: SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(
+                  children: <Widget>[
+                    MornyeFilterChip(
+                      label: 'Todo',
+                      selected: _filter == 'all',
+                      onTap: () {
+                        HapticFeedback.selectionClick();
+                        setState(() => _filter = 'all');
+                      },
+                    ),
+                    const SizedBox(width: 8),
+                    MornyeFilterChip(
+                      label: 'Canciones',
+                      selected: _filter == 'songs',
+                      onTap: () {
+                        HapticFeedback.selectionClick();
+                        setState(() => _filter = 'songs');
+                      },
+                    ),
+                    const SizedBox(width: 8),
+                    MornyeFilterChip(
+                      label: 'Colecciones',
+                      selected: _filter == 'collections',
+                      onTap: () {
+                        HapticFeedback.selectionClick();
+                        setState(() => _filter = 'collections');
+                      },
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          if (_visibleCollections.isNotEmpty) ...<Widget>[
+            const SliverToBoxAdapter(
+              child: _ResultSectionHeader(title: 'Listas, álbumes y artistas'),
+            ),
+            SliverList(
+              delegate: SliverChildBuilderDelegate((context, index) {
+                final item = _visibleCollections[index];
+                return _SearchRow(
+                  item: item,
+                  isCollection: true,
+                  onTap: () => _openCollection(item),
                 );
-              },
-              childCount: _results.length,
+              }, childCount: _visibleCollections.length),
+            ),
+          ],
+          if (_visibleSongs.isNotEmpty) ...<Widget>[
+            const SliverToBoxAdapter(
+              child: _ResultSectionHeader(title: 'Canciones'),
+            ),
+            SliverList(
+              delegate: SliverChildBuilderDelegate((context, index) {
+                final item = _visibleSongs[index];
+                return _SearchRow(
+                  item: item,
+                  isCollection: false,
+                  onTap: () => _play(item),
+                  onLongPress: (anchor) => showSongContextMenu(
+                    context,
+                    ref,
+                    item,
+                    anchor: anchor,
+                    queue: _visibleSongs,
+                  ),
+                );
+              }, childCount: _visibleSongs.length),
+            ),
+          ],
+          const SliverToBoxAdapter(child: SizedBox(height: 16)),
+        ],
+      ],
+    );
+  }
+}
+
+/// Encabezado de sección de resultados (Mornye `_HomeSection`):
+/// `titleMedium` w600, padding `fromLTRB(20, 16, 20, 12)`.
+class _ResultSectionHeader extends StatelessWidget {
+  const _ResultSectionHeader({required this.title});
+
+  final String title;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(20, 16, 20, 12),
+      child: Semantics(
+        header: true,
+        child: Text(
+          title,
+          style: theme.textTheme.titleMedium?.copyWith(
+            color: theme.colorScheme.onSurface,
+            fontWeight: FontWeight.w600,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Estado vacío / sin resultados / error (Mornye `EmptyState`):
+/// icono 52 `onSurfaceVariant`, gap 16, título 22 w700, mensaje 17.
+class _SearchEmptyState extends StatelessWidget {
+  const _SearchEmptyState({
+    required this.icon,
+    required this.title,
+    required this.message,
+  });
+
+  final IconData icon;
+  final String title;
+  final String message;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            Icon(icon, size: 52, color: theme.colorScheme.onSurfaceVariant),
+            const SizedBox(height: 16),
+            Text(
+              title,
+              textAlign: TextAlign.center,
+              style: theme.textTheme.titleLarge?.copyWith(
+                fontSize: 22,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              message,
+              textAlign: TextAlign.center,
+              style: theme.textTheme.bodyLarge?.copyWith(
+                fontSize: 17,
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Esqueleto de carga (Mornye `HomeSearchSkeleton`): filas con portada
+/// y barras en `surfaceContainerHigh`, sin contenido inventado.
+class _SearchSkeleton extends StatelessWidget {
+  const _SearchSkeleton();
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final fill = theme.colorScheme.surfaceContainerHigh;
+    return Column(
+      children: <Widget>[
+        for (var i = 0; i < 6; i++)
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 6),
+            child: Row(
+              children: <Widget>[
+                Container(
+                  width: 48,
+                  height: 48,
+                  decoration: BoxDecoration(
+                    color: fill,
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Container(
+                        height: 14,
+                        width: double.infinity,
+                        decoration: BoxDecoration(
+                          color: fill,
+                          borderRadius: BorderRadius.circular(7),
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      Container(
+                        height: 12,
+                        width: 160,
+                        decoration: BoxDecoration(
+                          color: fill,
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
             ),
           ),
       ],
+    );
+  }
+}
+
+/// Una fila de resultado: portada 48 radio 8, título 16, subtítulo 14
+/// `onSurfaceVariant`, alineada al margen de página 20. Las rolas
+/// llevan menú contextual (long-press o "•••"); las colecciones llevan
+/// chevron y se abren en su pantalla (fase 6).
+class _SearchRow extends StatelessWidget {
+  const _SearchRow({
+    required this.item,
+    required this.isCollection,
+    required this.onTap,
+    this.onLongPress,
+  });
+
+  final MediaItem item;
+  final bool isCollection;
+  final VoidCallback onTap;
+  final void Function(Offset anchor)? onLongPress;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final tile = ListTile(
+      contentPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 4),
+      leading: ClipRRect(
+        borderRadius: BorderRadius.circular(8),
+        child: Container(
+          width: 48,
+          height: 48,
+          color: theme.colorScheme.surfaceContainerHigh,
+          child: item.thumbnailUrl != null
+              ? Image.network(item.thumbnailUrl!, fit: BoxFit.cover)
+              : const Icon(Icons.music_note),
+        ),
+      ),
+      title: Text(
+        item.title,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: const TextStyle(fontSize: 16),
+      ),
+      subtitle: Text(
+        item.channel,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: TextStyle(
+          fontSize: 14,
+          color: theme.colorScheme.onSurfaceVariant,
+        ),
+      ),
+      trailing: isCollection
+          ? Icon(
+              CupertinoIcons.chevron_right,
+              size: 18,
+              color: theme.colorScheme.onSurfaceVariant.withValues(alpha: 0.6),
+            )
+          : IconButton(
+              icon: const Icon(CupertinoIcons.ellipsis, size: 22),
+              tooltip: 'Opciones',
+              onPressed: () {
+                final box = context.findRenderObject();
+                final anchor = box is RenderBox
+                    ? box.localToGlobal(
+                        Offset(box.size.width - 24, box.size.height / 2),
+                      )
+                    : Offset(MediaQuery.sizeOf(context).width - 32, 100);
+                onLongPress?.call(anchor);
+              },
+            ),
+      onTap: onTap,
+    );
+    if (isCollection || onLongPress == null) return tile;
+    return GestureDetector(
+      onLongPressStart: (details) => onLongPress!(details.globalPosition),
+      child: tile,
     );
   }
 }

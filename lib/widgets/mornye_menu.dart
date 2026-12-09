@@ -1,0 +1,316 @@
+import 'package:flutter/cupertino.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../core/models/media.dart';
+import '../core/providers/providers.dart';
+import '../core/theme/mornye_motion.dart';
+import '../core/theme/mornye_tokens.dart';
+import 'mornye_chrome.dart';
+import 'mornye_glass_press.dart';
+
+/// Menú contextual estilo Mornye (valores de diseño de
+/// `mornye_context_menu.dart`, código propio, no copiado):
+/// - Ancho 250 (`mornyeMenuWidth`), superficie de vidrio radio 28.
+/// - Filas mínimo 44 pt, padding horizontal 16, vertical 11 (denso 8);
+///   icono 22, gap 16 (denso 12), etiqueta `bodyLarge` 17 (denso 16),
+///   subtítulo `bodySmall` 14, chevron 15.
+/// - Divisor entre grupos: alto 0.5, indent 16, `onSurface` alfa 0.18
+///   (oscuro) / 0.12 (claro), separación vertical 8 (denso 4).
+/// - Entra con glassMorph 480 ms / 0.22 y sale en 240 ms; barrera
+///   negra 0.12. Cada acción tiene press de vidrio y háptico
+///   (`selectionClick` al tocar, `lightImpact` al abrir).
+///
+/// Nada de `PopupMenuButton` Material ni `AlertDialog` plano: todos los
+/// menús de la app (canciones, descargas) pasan por aquí.
+class MornyeMenuAction {
+  const MornyeMenuAction({
+    required this.icon,
+    required this.label,
+    required this.onPressed,
+    this.subtitle,
+    this.selected = false,
+    this.destructive = false,
+    this.disclosure = false,
+  });
+
+  /// Null para una fila solo de texto.
+  final IconData? icon;
+  final String label;
+  final String? subtitle;
+  final VoidCallback? onPressed;
+  final bool selected;
+  final bool destructive;
+
+  /// Marca una fila que lleva a más opciones con un chevron.
+  final bool disclosure;
+}
+
+/// Un popover de vidrio con grupos de acciones separados.
+class MornyeContextMenu extends StatelessWidget {
+  const MornyeContextMenu({
+    super.key,
+    required this.groups,
+    this.dense = false,
+  });
+
+  final List<List<MornyeMenuAction>> groups;
+  final bool dense;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final dark = theme.brightness == Brightness.dark;
+    final visibleGroups = groups.where((group) => group.isNotEmpty).toList();
+    return MornyeGlassPanel.overlay(
+      radius: 28,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 10),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            for (var i = 0; i < visibleGroups.length; i++) ...<Widget>[
+              if (i > 0)
+                Padding(
+                  padding: EdgeInsets.symmetric(vertical: dense ? 4 : 8),
+                  child: Divider(
+                    height: 0.5,
+                    thickness: 0.5,
+                    indent: 16,
+                    endIndent: 16,
+                    color: theme.colorScheme.onSurface.withValues(
+                      alpha: dark ? 0.18 : 0.12,
+                    ),
+                  ),
+                ),
+              for (final action in visibleGroups[i])
+                _MenuRow(action: action, dense: dense),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _MenuRow extends StatelessWidget {
+  const _MenuRow({required this.action, required this.dense});
+
+  final MornyeMenuAction action;
+  final bool dense;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final dark = theme.brightness == Brightness.dark;
+    final destructiveColor = dark
+        ? const Color(0xFFFF453A)
+        : const Color(0xFFFF3B30);
+    final color = action.onPressed == null
+        ? theme.colorScheme.onSurfaceVariant
+        : action.destructive
+        ? destructiveColor
+        : action.selected
+        ? theme.colorScheme.primary
+        : theme.colorScheme.onSurface;
+    return MornyeGlassPress(
+      radius: 12,
+      enabled: action.onPressed != null,
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          onTap: action.onPressed == null
+              ? null
+              : () {
+                  HapticFeedback.selectionClick();
+                  Navigator.of(context).pop();
+                  action.onPressed!.call();
+                },
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 44),
+            child: Padding(
+              padding: EdgeInsets.symmetric(
+                horizontal: 16,
+                vertical: dense ? 8 : 11,
+              ),
+              child: Row(
+                children: <Widget>[
+                  if (action.icon != null) ...<Widget>[
+                    Icon(action.icon, size: 22, color: color),
+                    SizedBox(width: dense ? 12 : 16),
+                  ],
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: <Widget>[
+                        Text(
+                          action.label,
+                          style: theme.textTheme.bodyLarge?.copyWith(
+                            color: color,
+                            fontSize: dense ? 16 : 17,
+                            fontWeight: FontWeight.w400,
+                          ),
+                        ),
+                        if (action.subtitle != null) ...<Widget>[
+                          const SizedBox(height: 3),
+                          Text(
+                            action.subtitle!,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              fontSize: 14,
+                              color: theme.colorScheme.onSurface.withValues(
+                                alpha: 0.96,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                  if (action.disclosure)
+                    Icon(
+                      CupertinoIcons.chevron_forward,
+                      size: 15,
+                      color: color,
+                    ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Abre un [MornyeContextMenu] de vidrio cerca de [anchor] (punto global
+/// donde se tocó: centro del botón o posición del long-press).
+///
+/// El menú entra con glassMorph (480 ms / 0.22) y sale en 240 ms, con
+/// escala desde el ancla y fundido. Se coloca debajo del ancla si cabe y
+/// si no encima, siempre dentro de la pantalla con 12 de margen.
+Future<T?> showMornyeContextMenu<T>(
+  BuildContext context, {
+  required Offset anchor,
+  required List<List<MornyeMenuAction>> groups,
+  bool dense = false,
+}) {
+  HapticFeedback.lightImpact();
+  const menuWidth = 250.0;
+  // Alto estimado: filas de 44 + divisores + padding vertical 20.
+  final rowCount = groups.fold<int>(0, (sum, g) => sum + g.length);
+  final estimatedHeight = 20.0 + rowCount * 44.0 + (groups.length - 1) * 17.0;
+  // La posición se calcula con la pantalla del llamador: el menú va
+  // debajo del ancla si cabe y si no encima, siempre con 12 de margen.
+  final media = MediaQuery.of(context);
+  final screen = media.size;
+  final padding = media.padding;
+  final maxHeight = screen.height * 0.7;
+  final height = estimatedHeight.clamp(0.0, maxHeight);
+  var top = anchor.dy + 8;
+  var above = false;
+  if (top + height > screen.height - padding.bottom - 12) {
+    top = anchor.dy - 8 - height;
+    above = true;
+  }
+  top = top.clamp(padding.top + 8, screen.height - height - 12);
+  final left = (anchor.dx - menuWidth / 2).clamp(
+    12.0,
+    screen.width - menuWidth - 12,
+  );
+  return Navigator.of(context, rootNavigator: true).push<T>(
+    PageRouteBuilder<T>(
+      opaque: false,
+      barrierDismissible: true,
+      barrierColor: Colors.black.withValues(alpha: 0.12),
+      barrierLabel: 'Cerrar',
+      transitionDuration: Duration(
+        milliseconds: MornyeSprings.glassMorph.durationMs,
+      ),
+      reverseTransitionDuration: const Duration(milliseconds: 240),
+      pageBuilder: (context, animation, secondaryAnimation) {
+        return Stack(
+          children: <Widget>[
+            Positioned(
+              left: left,
+              top: top,
+              width: menuWidth,
+              child: ConstrainedBox(
+                constraints: BoxConstraints(maxHeight: maxHeight),
+                child: SingleChildScrollView(
+                  child: MornyeContextMenu(groups: groups, dense: dense),
+                ),
+              ),
+            ),
+          ],
+        );
+      },
+      transitionsBuilder: (context, animation, secondaryAnimation, child) {
+        final curved = CurvedAnimation(
+          parent: animation,
+          curve: SpringCurve.of(MornyeSprings.glassMorph.description),
+          reverseCurve: Curves.easeIn,
+        );
+        // El menú crece desde el ancla: desde abajo si quedó encima.
+        return FadeTransition(
+          opacity: curved,
+          child: ScaleTransition(
+            scale: Tween<double>(begin: 0.92, end: 1).animate(curved),
+            alignment: above ? Alignment.bottomCenter : Alignment.topCenter,
+            child: child,
+          ),
+        );
+      },
+    ),
+  );
+}
+
+/// Menú contextual de una rola (inicio y buscar): Reproducir y Descargar.
+///
+/// Solo para ítems que son rolas (`browseId == null` y no locales): una
+/// lista/álbum/artista no se reproduce ni se descarga desde aquí (su
+/// pantalla llega en fase 6).
+Future<void> showSongContextMenu(
+  BuildContext context,
+  WidgetRef ref,
+  MediaItem item, {
+  required Offset anchor,
+  List<MediaItem>? queue,
+}) async {
+  if (item.browseId != null || item.isLocal) return;
+  await showMornyeContextMenu<void>(
+    context,
+    anchor: anchor,
+    groups: <List<MornyeMenuAction>>[
+      <MornyeMenuAction>[
+        MornyeMenuAction(
+          icon: CupertinoIcons.play_fill,
+          label: 'Reproducir',
+          onPressed: () {
+            ref
+                .read(hostChannelProvider)
+                .playStream(
+                  item,
+                  isVideo: item.isVideo,
+                  queue: queue ?? const <MediaItem>[],
+                );
+          },
+        ),
+        MornyeMenuAction(
+          icon: CupertinoIcons.arrow_down_circle,
+          label: 'Descargar',
+          onPressed: () async {
+            await ref.read(hostChannelProvider).startDownload(item);
+            if (!context.mounted) return;
+            ScaffoldMessenger.of(
+              context,
+            ).showSnackBar(const SnackBar(content: Text('Descarga iniciada')));
+          },
+        ),
+      ],
+    ],
+  );
+}
