@@ -31,7 +31,7 @@ dependencies:
   # EL VIDRIO, DE VERDAD: el mismo paquete que usa Mornye (MIT).
   # Mornye lo fijó en 1.23.0; aquí va la última verificada con Flutter 3.47.9.
   # Si el aspecto difiere de Mornye, el fallback es 1.23.0 (su versión exacta).
-  liquid_glass_widgets: ^1.26.1
+  liquid_glass_widgets: 1.23.0
 
 dev_dependencies:
   flutter_test:
