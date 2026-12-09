@@ -29,6 +29,16 @@ import java.util.Locale
  * El registro nunca debe tumbar la app: todo va dentro de runCatching.
  * En Android 10+ se escribe por MediaStore (el acceso directo a la
  * carpeta pública está restringido); en Android 9 o menos, por File.
+ *
+ * Espejos a archivo plano (v1.12.0 fix4): los writes por MediaStore
+ * FALLAN EN SILENCIO en el build nuevo (todo va en runCatching y el
+ * crash.log/last_action.log de Descargas no recibieron ni una entrada
+ * el día del cierre al abrir, aunque el handler sí está instalado).
+ * Por eso logAction y logCrash escriben ADEMÁS a archivos planos en
+ * getExternalFilesDir(null) (Android/data/<package>/files/), que es
+ * FileOutputStream directo y siempre funciona: action_plain.log,
+ * crash_plain.log y startup.log. Esos son el canal confiable ahora;
+ * las rutas de Descargas se mantienen intactas por compatibilidad.
  */
 object AppLog {
 
@@ -39,6 +49,19 @@ object AppLog {
     /** Rutas exactas para el usuario (carpeta pública Descargas). */
     const val ACTION_LOG_PATH = "Descargas/PocoyiTUBE Music/last_action.log"
     const val CRASH_LOG_PATH = "Descargas/PocoyiTUBE Music/crash.log"
+
+    /** Espejos a archivo plano (v1.12.0 fix4): Android/data/<package>/files/. */
+    const val PLAIN_ACTION_LOG_NAME = "action_plain.log"
+    const val PLAIN_CRASH_LOG_NAME = "crash_plain.log"
+    const val STARTUP_LOG_NAME = "startup.log"
+
+    /** Rutas exactas en el teléfono de los archivos planos (fix4). */
+    const val PLAIN_ACTION_LOG_PATH =
+        "Android/data/com.aistudio.liquiddrop.vrmxkp/files/action_plain.log"
+    const val PLAIN_CRASH_LOG_PATH =
+        "Android/data/com.aistudio.liquiddrop.vrmxkp/files/crash_plain.log"
+    const val STARTUP_LOG_PATH =
+        "Android/data/com.aistudio.liquiddrop.vrmxkp/files/startup.log"
 
     private const val RELATIVE_PATH = "Download/$LOG_DIR_NAME"
 
@@ -52,7 +75,11 @@ object AppLog {
 
     /** Una línea con fecha/hora en last_action.log. Llamar ANTES de la acción. */
     fun logAction(context: Context, message: String) {
-        append(context, ACTION_LOG_NAME, "${timestamp()} $message\n")
+        val text = "${timestamp()} $message\n"
+        append(context, ACTION_LOG_NAME, text)
+        // Espejo a archivo plano (fix4): el write por MediaStore puede
+        // fallar en silencio y entonces la acción se pierde.
+        appendPlain(context, PLAIN_ACTION_LOG_NAME, text)
     }
 
     /** Stacktrace completo en crash.log. */
@@ -60,6 +87,37 @@ object AppLog {
         val text = "=== CRASH ${timestamp()} ===\n" +
             Log.getStackTraceString(throwable) + "\n"
         append(context, CRASH_LOG_NAME, text)
+        // Espejo a archivo plano (fix4): si el write por MediaStore
+        // falla, el stacktrace se pierde; aquí sí queda.
+        appendPlain(context, PLAIN_CRASH_LOG_NAME, text)
+    }
+
+    /**
+     * Breadcrumb de arranque en Android/data/<package>/files/startup.log
+     * con FileOutputStream (siempre escribible, sin permisos, sin
+     * MediaStore). Nunca tumba la app: todo va en runCatching.
+     * Lo usan LiquidDropApp (antes/después de AppContainer) y
+     * MainActivity (antes/después de setContent, primera composición).
+     */
+    fun startupLog(context: Context, line: String) {
+        appendPlain(context, STARTUP_LOG_NAME, "${timestamp()} $line\n")
+    }
+
+    /**
+     * Append a un archivo plano en getExternalFilesDir(null) con
+     * FileOutputStream (append + flush). Nunca lanza: todo va en
+     * runCatching y se sincroniza con el mismo lock que append().
+     */
+    private fun appendPlain(context: Context, fileName: String, text: String) {
+        synchronized(lock) {
+            runCatching {
+                val dir = context.getExternalFilesDir(null) ?: return
+                FileOutputStream(File(dir, fileName), true).use { out ->
+                    out.write(text.toByteArray(Charsets.UTF_8))
+                    out.flush()
+                }
+            }
+        }
     }
 
     /**

@@ -22,12 +22,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
-import java.io.File
-import java.io.FileOutputStream
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
-
 class AppContainer(val application: Application) {
     val database: AppDatabase = AppDatabase.getInstance(application)
     val preferencesRepository = UserPreferencesRepository(application)
@@ -60,16 +54,17 @@ class LiquidDropApp : Application() {
         // Descargas/"PocoyiTUBE Music"/crash.log antes de que el proceso muera.
         AppLog.installCrashHandler(this)
         appInstance = this
-        // Breadcrumb de arranque (v1.12.0 fix3): no depende de
-        // MediaStore (los writes de AppLog pueden fallar en silencio).
-        // Si la app muere al abrirla, este archivo dice hasta dónde
-        // llegó: Android/data/<package>/files/startup.log
-        startupLog("onCreate: antes de AppContainer")
+        // Breadcrumb de arranque (v1.12.0 fix3, helper en AppLog desde
+        // fix4): no depende de MediaStore (los writes de AppLog pueden
+        // fallar en silencio). Si la app muere al abrirla, este archivo
+        // dice hasta dónde llegó: Android/data/<package>/files/startup.log
+        AppLog.startupLog(this, "onCreate: antes de AppContainer")
         try {
             container = AppContainer(this)
-            startupLog("onCreate: AppContainer OK")
+            AppLog.startupLog(this, "onCreate: AppContainer OK")
         } catch (t: Throwable) {
-            startupLog(
+            AppLog.startupLog(
+                this,
                 "onCreate: AppContainer FALLO: ${t::class.java.name}: ${t.message}\n" +
                     Log.getStackTraceString(t)
             )
@@ -79,22 +74,6 @@ class LiquidDropApp : Application() {
         // primer uso real (buscar, analizar un enlace o descargar), para
         // que la app abra y reproduzca archivos locales sin cargar Python.
         AppLog.logAction(this, "app iniciada (motor yt-dlp en espera)")
-    }
-
-    /**
-     * Escribe una línea en Android/data/<package>/files/startup.log con
-     * FileOutputStream (siempre escribible, sin permisos, sin MediaStore).
-     * Nunca tumba la app: todo va en runCatching.
-     */
-    private fun startupLog(line: String) {
-        runCatching {
-            val stamp = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
-            val file = File(getExternalFilesDir(null), "startup.log")
-            FileOutputStream(file, true).use { out ->
-                out.write("$stamp $line\n".toByteArray(Charsets.UTF_8))
-                out.flush()
-            }
-        }
     }
 
     companion object {

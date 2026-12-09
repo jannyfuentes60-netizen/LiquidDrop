@@ -149,6 +149,7 @@ import com.example.ui.theme.LiquidDropTheme
 import com.example.ui.viewmodel.LyricsUiState
 import com.example.ui.viewmodel.MainViewModel
 import com.example.ui.viewmodel.QueueOrigin
+import com.example.util.AppLog
 import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 import java.io.File
@@ -185,6 +186,13 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        // Breadcrumbs de arranque (v1.12.0 fix4): al mismo startup.log
+        // plano que AppLog.startupLog (Android/data/<package>/files/).
+        // Si la muerte es una excepción Java en la primera composición,
+        // crash_plain.log trae el stacktrace; si el log termina después
+        // de setContent sin stacktrace, la muerte es nativa/del sistema
+        // durante el primer frame.
+        AppLog.startupLog(this, "MainActivity: antes de setContent")
         setContent {
             LiquidDropTheme {
                 LiquidDropMainApp(
@@ -193,6 +201,7 @@ class MainActivity : ComponentActivity() {
                 )
             }
         }
+        AppLog.startupLog(this, "MainActivity: despues de setContent")
     }
 }
 
@@ -203,6 +212,12 @@ private fun LiquidDropMainApp(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    // Breadcrumb (v1.12.0 fix4): corre una sola vez cuando la primera
+    // composición entra; si el startup.log trae esta línea, la primera
+    // composición completó y la muerte fue al renderizar o después.
+    LaunchedEffect(Unit) {
+        AppLog.startupLog(context, "MainActivity: primera composicion")
+    }
     val snackbarHostState = remember { SnackbarHostState() }
     val navController = rememberNavController()
 
