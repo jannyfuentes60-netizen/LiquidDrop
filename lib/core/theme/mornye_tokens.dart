@@ -33,6 +33,23 @@ abstract final class PocoyiColors {
   static const Color lightTertiary = Color(0xFF0088B5); // aqua
 }
 
+/// Acento de Mornye (`lib/theme/mornye_theme.dart:88-91`).
+///
+/// El video muestra la pestaña activa en ROJO: es el acento rojo de
+/// Mornye (iOS systemRed), no el primary de la paleta Pocoyi (blanco
+/// en oscuro / negro en claro). La barra y sus círculos usan este rojo
+/// para la pestaña activa; el resto de la app conserva su primary.
+abstract final class MornyeRed {
+  /// Rojo iOS oscuro (systemRed): `Color.fromRGBO(255, 69, 58, 1)`.
+  static const Color redDark = Color(0xFFFF453A);
+
+  /// Rojo claro: `Color.fromRGBO(204, 46, 51, 1)`.
+  static const Color redLight = Color(0xFFCC2E33);
+
+  static Color redOf(BuildContext context) =>
+      Theme.of(context).brightness == Brightness.dark ? redDark : redLight;
+}
+
 /// Tema claro/oscuro de la app.
 abstract final class PocoyiTheme {
   static final ThemeData dark = ThemeData(
@@ -149,6 +166,17 @@ abstract final class MornyeBarSizes {
   static const double compactCircle = 52;
   static const double playerRowHeight = 48;
 
+  /// Hueco entre la pastilla del reproductor y la barra de pestañas
+  /// (Mornye `tabGap` 8 con pestañas de vidrio: el pad de 8 de
+  /// MornyeTabBar ya lo reserva; aquí la píldora es de 64 sin pad, así
+  /// que el hueco va explícito).
+  static const double playerGap = 8;
+
+  /// Altura total en estado normal: 48 (pastilla) + 8 (hueco) + 64
+  /// (barra) = 120. El video muestra ese hueco entre pastilla y barra.
+  static const double normalHeight =
+      playerRowHeight + playerGap + tabBarHeight;
+
   /// Altura EXACTA de la MornyeSelectionPill ("la pastillita
   /// deslizante"): 5 (pad píldora) + 54 (ítem minHeight) + 5 = 64.
   /// Medido en Mornye real (head a5ee06b): mornye_chrome.dart:755-758
@@ -202,9 +230,10 @@ abstract final class MornyePlayer {
   static const double timelineLineLift = 12;
   static const double timelineLineHeight = 23;
 
-  /// Slider de seek: track 4 dp, perilla 10 dp, overlay 24 dp.
-  static const double seekTrackHeight = 4;
-  static const double seekThumbRadius = 10;
+  /// Slider de seek: track 6 dp, SIN perilla (verificado contra el
+  /// video de Mornye: la pista es una banda fina sin thumb).
+  static const double seekTrackHeight = 6;
+  static const double seekThumbRadius = 0;
   static const double seekOverlayRadius = 24;
 
   /// Transporte (teléfono, no compacto): saltos 40 dp, play 60 dp
@@ -229,11 +258,12 @@ abstract final class MornyePlayer {
   static const double playingOnMinHeight = 720;
   static const double controlsHeadroom = 6;
 
-  /// Letra: 34 sp bold, lineHeight 1.4, padding vertical 10 dp,
-  /// inactiva alfa 0.48 (escala 0.96), focusInset 6% de la altura
-  /// clamped 16–48, lista con inset horizontal 36.
+  /// Letra: 34 sp bold, lineHeight 1.3 (verificado contra el video y
+  /// el código real de Mornye; el 1.4 de la 3.3 estaba mal), padding
+  /// vertical 10 dp, inactiva alfa 0.48 (escala 0.96), focusInset 6% de
+  /// la altura clamped 16–48, lista con inset horizontal 36.
   static const double lyricFontSize = 34;
-  static const double lyricLineHeight = 1.4;
+  static const double lyricLineHeight = 1.3;
   static const double lyricPaddingV = 10;
   static const double lyricInactiveAlpha = 0.48;
   static const double lyricInactiveScale = 0.96;

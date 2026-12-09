@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -21,6 +23,12 @@ import '../../widgets/mornye_menu.dart';
 ///   una colección — lista, álbum o artista — trae `browseId`). El host
 ///   no distingue álbum de artista ni de lista, así que no se inventa
 ///   esa separación: las colecciones van en un solo grupo.
+/// - Recientes: el historial LOCAL de consultas
+///   (`recentSearchesProvider`, lo que el usuario buscó de verdad en
+///   esta app, máx. 10) con "Eliminar todo" y × por fila; tocar una
+///   fila vuelve a buscar. El historial del host (Room
+///   `search_history`) aún no tiene canal para leerlo ni borrarlo:
+///   pendiente del frente del host.
 /// - Resultados en secciones como Mornye (colecciones primero, canciones
 ///   después): filas de 48 radio 8, título 16, subtítulo 14
 ///   `onSurfaceVariant`, alineadas al margen de página 20.
@@ -30,6 +38,16 @@ import '../../widgets/mornye_menu.dart';
 /// - Cada rola tiene su menú contextual de vidrio (long-press o "•••"):
 ///   Reproducir / Descargar. Las colecciones se abren en su pantalla
 ///   aparte (fase 6): el toque avisa, no inventa una página.
+///
+/// PENDIENTE (no se inventa): las secciones "Artistas" (con subtítulo
+/// "Artista" y "Ordenar") y "Álbumes" del video, y los chips
+/// Todo/Songs/Albums. El host SÍ separa canciones, videos y listas
+/// (`YtmSearchResult`: songs/videos/lists; en listas, el artista lleva
+/// `channel == "Artista"`), pero `HostChannel.searchYtmusic` solo
+/// devuelve `songs` y descarta videos y listas. Falta que el canal
+/// exponga las tres listas (frente del host): entonces Artistas sale
+/// de las listas con `channel == "Artista"` y Álbumes de las listas
+/// restantes.
 ///
 /// La búsqueda es por envío (Enter), no en vivo con cada tecla: el host
 /// resuelve contra YT Music y no se quiere martillarlo por carácter.
@@ -68,6 +86,10 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
   Future<void> _submit() async {
     final query = _controller.text.trim();
     if (query.isEmpty) return;
+    // La consulta se guarda en el historial local de búsquedas
+    // (Recientes): es lo que el usuario buscó de verdad, no un dato
+    // inventado. El historial del host (Room) aún no tiene canal.
+    ref.read(recentSearchesProvider.notifier).add(query);
     _focusNode.unfocus();
     setState(() {
       _searching = true;
@@ -102,6 +124,12 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     });
   }
 
+  /// Vuelve a buscar una consulta de Recientes.
+  void _runQuery(String query) {
+    _controller.text = query;
+    unawaited(_submit());
+  }
+
   List<MediaItem> get _songs =>
       _results.where((item) => item.browseId == null).toList();
 
@@ -134,6 +162,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final glassEnabled = ref.watch(glassActuallyEnabledProvider);
+    final recents = ref.watch(recentSearchesProvider);
     final query = _controller.text.trim();
     return CustomScrollView(
       slivers: <Widget>[
@@ -207,16 +236,67 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
           ),
         ),
         if (!_searched && !_searching)
-          const SliverFillRemaining(
-            hasScrollBody: false,
-            child: _SearchEmptyState(
-              icon: CupertinoIcons.search,
-              title: 'Busca en YouTube Music',
-              message:
-                  'Escribe una canción, un artista o una lista y '
-                  'pulsa buscar.',
+          if (recents.isEmpty)
+            const SliverFillRemaining(
+              hasScrollBody: false,
+              child: _SearchEmptyState(
+                icon: CupertinoIcons.search,
+                title: 'Busca en YouTube Music',
+                message:
+                    'Escribe una canción, un artista o una lista y '
+                    'pulsa buscar.',
+              ),
+            )
+          else ...<Widget>[
+            SliverToBoxAdapter(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(20, 8, 20, 12),
+                child: Row(
+                  children: <Widget>[
+                    Expanded(
+                      child: Semantics(
+                        header: true,
+                        child: Text(
+                          'Recientes',
+                          style: theme.textTheme.titleMedium?.copyWith(
+                            color: theme.colorScheme.onSurface,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                    ),
+                    GestureDetector(
+                      onTap: () {
+                        HapticFeedback.selectionClick();
+                        ref
+                            .read(recentSearchesProvider.notifier)
+                            .clear();
+                      },
+                      child: const Text(
+                        'Eliminar todo',
+                        style: TextStyle(
+                          color: Color(0xFFFF3B30),
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
             ),
-          )
+            SliverList(
+              delegate: SliverChildBuilderDelegate((context, index) {
+                final recent = recents[index];
+                return _RecentSearchRow(
+                  query: recent,
+                  onTap: () => _runQuery(recent),
+                  onDelete: () => ref
+                      .read(recentSearchesProvider.notifier)
+                      .remove(recent),
+                );
+              }, childCount: recents.length),
+            ),
+          ]
         else if (_searching && _results.isEmpty)
           SliverToBoxAdapter(
             child: Column(
@@ -343,6 +423,51 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
           const SliverToBoxAdapter(child: SizedBox(height: 16)),
         ],
       ],
+    );
+  }
+}
+
+/// Una consulta de Recientes: icono de búsqueda, la consulta y una ×
+/// para borrarla. Tocar la fila vuelve a buscar esa consulta.
+class _RecentSearchRow extends StatelessWidget {
+  const _RecentSearchRow({
+    required this.query,
+    required this.onTap,
+    required this.onDelete,
+  });
+
+  final String query;
+  final VoidCallback onTap;
+  final VoidCallback onDelete;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return ListTile(
+      contentPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 2),
+      leading: Icon(
+        CupertinoIcons.search,
+        size: 18,
+        color: theme.colorScheme.onSurfaceVariant,
+      ),
+      title: Text(
+        query,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: const TextStyle(fontSize: 16),
+      ),
+      trailing: IconButton(
+        icon: const Icon(CupertinoIcons.xmark, size: 16),
+        tooltip: 'Borrar',
+        onPressed: () {
+          HapticFeedback.selectionClick();
+          onDelete();
+        },
+      ),
+      onTap: () {
+        HapticFeedback.selectionClick();
+        onTap();
+      },
     );
   }
 }
@@ -500,15 +625,17 @@ class _SearchRow extends StatelessWidget {
     final theme = Theme.of(context);
     final tile = ListTile(
       contentPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 4),
-      leading: ClipRRect(
-        borderRadius: BorderRadius.circular(8),
-        child: Container(
-          width: 48,
-          height: 48,
-          color: theme.colorScheme.surfaceContainerHigh,
-          child: item.thumbnailUrl != null
-              ? Image.network(item.thumbnailUrl!, fit: BoxFit.cover)
-              : const Icon(Icons.music_note),
+      leading: RepaintBoundary(
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(8),
+          child: Container(
+            width: 48,
+            height: 48,
+            color: theme.colorScheme.surfaceContainerHigh,
+            child: item.thumbnailUrl != null
+                ? Image.network(item.thumbnailUrl!, fit: BoxFit.cover)
+                : const Icon(Icons.music_note),
+          ),
         ),
       ),
       title: Text(

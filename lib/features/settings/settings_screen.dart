@@ -1,22 +1,42 @@
+import 'dart:async';
+
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/providers/providers.dart';
 import '../../widgets/mornye_chrome.dart';
 import '../../widgets/mornye_sheet.dart';
 import '../update/update_controller.dart';
+import 'appearance_screen.dart';
+import 'profile_screen.dart';
 
-/// Ajustes: vidrio, descargas por defecto, acerca de / licencias.
+/// Ajustes estilo Mornye (fase 3.4).
 ///
-/// El modo de vidrio (FULL / FROST / OFF) es el mismo de Kotlin. La
-/// sección "ACERCA DE" lleva la atribución de Mornye (LGPL-3.0-only,
-/// Copyright 2026 zarzet) igual que en la versión Kotlin.
+/// Espejo de Mornye (`lib/screens/settings/settings_tab.dart`, clon
+/// fresco 2026-12-09): buscador "Configuración de búsqueda", tarjeta
+/// de perfil, y categorías con su icono en baldosa de color
+/// (`_CategoryIcon`: 24×24, radio 6, glifo blanco 15) — Apariencia
+/// (morado), Reproducción (índigo), Letra (cian), Descargar (verde),
+/// Almacenamiento & caché (índigo), Registros (marrón), Acerca de
+/// (gris). Grupos separados por 16, sin etiquetas de grupo.
+///
+/// ADAPTADO a lo que la app realmente tiene: lo que NO existe NO se
+/// muestra como si existiera. Fuera: "Apoya el desarrollo" (Mornye
+/// trae su meta de donación por remote config con 53,3%; aquí no hay
+/// backend de donaciones), Podcasts and audiobooks, Librería local,
+/// Almacenamiento en red, Mornye on your computer (Beta), Extensiones,
+/// Archivos y carpetas, Información, Aplicación, Copia de seguridad y
+/// Restauración.
 ///
 /// Los ajustes ya NO son una pestaña de la barra inferior: se abren con
 /// el icono de personita del encabezado del inicio, en una hoja
-/// deslizante estilo Mornye (la misma hoja de "A continuación"). El
-/// contenido vive en [SettingsContent] para que la hoja y esta pantalla
-/// lo compartan sin duplicarlo.
+/// deslizante estilo Mornye (la misma hoja de "A continuación"). Las
+/// subpáginas (Apariencia, Perfil, …) se abren con navegación local
+/// ([_openSettingsPage], deslizamiento desde la derecha) dentro del
+/// flujo de la hoja, sin agregar rutas en `app.dart`: al volver se ve
+/// la hoja debajo.
 class SettingsScreen extends StatelessWidget {
   const SettingsScreen({super.key});
 
@@ -60,20 +80,110 @@ class SettingsSheet extends ConsumerWidget {
   }
 }
 
+/// Abre una subpágina de ajustes con navegación local: la página entra
+/// deslizando desde la derecha y al volver se ve la hoja de ajustes
+/// debajo. Sin rutas en `app.dart`.
+void _openSettingsPage(BuildContext context, Widget page) {
+  HapticFeedback.selectionClick();
+  unawaited(
+    Navigator.of(context).push<void>(
+      PageRouteBuilder<void>(
+        transitionDuration: const Duration(milliseconds: 300),
+        reverseTransitionDuration: const Duration(milliseconds: 250),
+        pageBuilder: (context, animation, secondaryAnimation) => page,
+        transitionsBuilder: (context, animation, secondaryAnimation, child) {
+          final curved = CurvedAnimation(
+            parent: animation,
+            curve: Curves.easeOutCubic,
+            reverseCurve: Curves.easeIn,
+          );
+          return SlideTransition(
+            position:
+                Tween<Offset>(
+                  begin: const Offset(1, 0),
+                  end: Offset.zero,
+                ).animate(curved),
+            child: child,
+          );
+        },
+      ),
+    ),
+  );
+}
+
+/// Una categoría de ajustes: baldosa de color + título + subtítulo +
+/// la subpágina que abre.
+class _Category {
+  const _Category({
+    required this.icon,
+    required this.color,
+    required this.title,
+    required this.subtitle,
+    required this.page,
+  });
+
+  final IconData icon;
+  final Color color;
+  final String title;
+  final String subtitle;
+  final Widget page;
+}
+
 /// Contenido de ajustes reutilizable: lo envuelve la pantalla
 /// [SettingsScreen] y la hoja [SettingsSheet].
 ///
 /// Incluye el chequeo de actualizaciones ("Buscar actualizaciones"):
 /// la hoja de versión nueva la muestra el shell cuando hay una, y aquí
 /// se ve el estado (al día o error) con su SnackBar.
-class SettingsContent extends ConsumerWidget {
+class SettingsContent extends ConsumerStatefulWidget {
   const SettingsContent({super.key});
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final glassMode = ref.watch(glassModeProvider);
-    final updateState = ref.watch(updateControllerProvider);
+  ConsumerState<SettingsContent> createState() => _SettingsContentState();
+}
+
+class _SettingsContentState extends ConsumerState<SettingsContent> {
+  final TextEditingController _searchController = TextEditingController();
+  final FocusNode _searchFocus = FocusNode();
+  String _query = '';
+
+  @override
+  void initState() {
+    super.initState();
+    _searchController.addListener(() {
+      if (mounted) setState(() => _query = _searchController.text.trim());
+    });
+  }
+
+  @override
+  void dispose() {
+    _searchController.dispose();
+    _searchFocus.dispose();
+    super.dispose();
+  }
+
+  bool _matches(String title, String subtitle) {
+    if (_query.isEmpty) return true;
+    final query = _query.toLowerCase();
+    return title.toLowerCase().contains(query) ||
+        subtitle.toLowerCase().contains(query);
+  }
+
+  @override
+  Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final glassEnabled = ref.watch(glassActuallyEnabledProvider);
+    final updateState = ref.watch(updateControllerProvider);
+    final profileName = ref.watch(profileNameProvider);
+    final accent = mornyeAccentColor(
+      ref.watch(appearanceSettingsProvider).accent,
+      context,
+    );
+    final downloads = ref.watch(downloadsProvider).value ?? const [];
+    final completedCount = downloads
+        .where((d) => d.status == 'COMPLETED')
+        .length;
     // Respuesta de la revisión manual: al día o error (la hoja de
     // actualización la muestra el shell cuando hay versión nueva).
     ref.listen(updateControllerProvider, (previous, next) {
@@ -94,8 +204,233 @@ class SettingsContent extends ConsumerWidget {
         : 'Instalada: ${updateState.installedVersionName} '
               '(build ${updateState.installedVersionCode ?? '?'})';
     final checking = updateState.status == UpdateStatus.checking;
+    final groups = <List<_Category>>[
+      <_Category>[
+        const _Category(
+          icon: Icons.palette_outlined,
+          color: Color(0xFF8E24AA),
+          title: 'Apariencia',
+          subtitle: 'Estilo, colores y vidrio',
+          page: AppearanceScreen(),
+        ),
+        const _Category(
+          icon: Icons.play_circle_outline,
+          color: Color(0xFF3949AB),
+          title: 'Reproducción',
+          subtitle: 'Reproductor y salida de audio',
+          page: _PlaybackSettingsPage(),
+        ),
+        const _Category(
+          icon: Icons.music_note,
+          color: Color(0xFF0097A7),
+          title: 'Letra',
+          subtitle: 'Letra sincronizada y proveedores',
+          page: _LyricsSettingsPage(),
+        ),
+        const _Category(
+          icon: Icons.download,
+          color: Color(0xFF43A047),
+          title: 'Descargar',
+          subtitle: 'Calidades y descargas',
+          page: _DownloadSettingsPage(),
+        ),
+      ],
+      <_Category>[
+        const _Category(
+          icon: Icons.storage,
+          color: Color(0xFF3949AB),
+          title: 'Almacenamiento & caché',
+          subtitle: 'Descargas y caché de imágenes',
+          page: _StorageSettingsPage(),
+        ),
+        const _Category(
+          icon: Icons.article,
+          color: Color(0xFF8D6E63),
+          title: 'Registros',
+          subtitle: 'Registros de la app para depurar',
+          page: _LogsSettingsPage(),
+        ),
+        _Category(
+          icon: Icons.info_outline,
+          color: const Color(0xFF9E9E9E),
+          title: 'Acerca de',
+          subtitle:
+              'Versión ${updateState.installedVersionName ?? '2.0.0'}',
+          page: const _AboutSettingsPage(),
+        ),
+      ],
+    ];
+    final visibleGroups = groups
+        .map(
+          (group) => group
+              .where((c) => _matches(c.title, c.subtitle))
+              .toList(),
+        )
+        .where((group) => group.isNotEmpty)
+        .toList();
+    final showProfile =
+        _query.isEmpty ||
+        'perfil'.contains(_query.toLowerCase()) ||
+        profileName.toLowerCase().contains(_query.toLowerCase());
     return ListView(
+      padding: const EdgeInsets.only(bottom: 16),
       children: <Widget>[
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+          child: MornyeGlass.navigation(
+            radius: 28,
+            blurEnabled: glassEnabled,
+            child: SizedBox(
+              height: 44,
+              child: TextField(
+                controller: _searchController,
+                focusNode: _searchFocus,
+                textInputAction: TextInputAction.search,
+                onTapOutside: (_) => _searchFocus.unfocus(),
+                decoration: InputDecoration(
+                  hintText: 'Configuración de búsqueda',
+                  hintStyle: TextStyle(color: scheme.onSurfaceVariant),
+                  prefixIcon: Icon(
+                    CupertinoIcons.search,
+                    size: 15.5,
+                    color: scheme.onSurfaceVariant,
+                  ),
+                  prefixIconConstraints: const BoxConstraints.tightFor(
+                    width: 48,
+                    height: 44,
+                  ),
+                  suffixIcon: _searchController.text.isEmpty
+                      ? null
+                      : IconButton(
+                          icon: const Icon(CupertinoIcons.clear_circled_solid),
+                          tooltip: 'Limpiar',
+                          onPressed: _searchController.clear,
+                        ),
+                  suffixIconConstraints: const BoxConstraints.tightFor(
+                    width: 48,
+                    height: 44,
+                  ),
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(28),
+                    borderSide: BorderSide.none,
+                  ),
+                  enabledBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(28),
+                    borderSide: BorderSide.none,
+                  ),
+                  focusedBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(28),
+                    borderSide: BorderSide.none,
+                  ),
+                  filled: true,
+                  fillColor: Colors.transparent,
+                  contentPadding: const EdgeInsets.symmetric(
+                    horizontal: 20,
+                    vertical: 11,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+        if (showProfile)
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: Material(
+              color: scheme.surfaceContainer,
+              borderRadius: BorderRadius.circular(20),
+              clipBehavior: Clip.antiAlias,
+              child: InkWell(
+                onTap: () =>
+                    _openSettingsPage(context, const ProfileScreen()),
+                child: Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Row(
+                    children: <Widget>[
+                      Container(
+                        width: 40,
+                        height: 40,
+                        decoration: BoxDecoration(
+                          color: accent,
+                          shape: BoxShape.circle,
+                        ),
+                        alignment: Alignment.center,
+                        child: const Icon(
+                          CupertinoIcons.person,
+                          size: 22,
+                          color: Colors.white,
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: <Widget>[
+                            Text(
+                              profileName.isEmpty
+                                  ? 'Configura tu perfil'
+                                  : profileName,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: theme.textTheme.bodyLarge?.copyWith(
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                            Text(
+                              completedCount > 0
+                                  ? '$completedCount '
+                                        '${completedCount == 1 ? 'descarga' : 'descargas'}'
+                                  : 'Editar nombre y foto',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: theme.textTheme.bodySmall?.copyWith(
+                                color: scheme.onSurfaceVariant,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      Icon(
+                        CupertinoIcons.chevron_right,
+                        size: 15,
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        if (showProfile) const SizedBox(height: 16),
+        for (var g = 0; g < visibleGroups.length; g++) ...<Widget>[
+          if (g > 0) const SizedBox(height: 16),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                for (final category in visibleGroups[g])
+                  _CategoryRow(
+                    category: category,
+                    onTap: () => _openSettingsPage(context, category.page),
+                  ),
+              ],
+            ),
+          ),
+        ],
+        if (_query.isNotEmpty && visibleGroups.isEmpty && !showProfile)
+          Padding(
+            padding: const EdgeInsets.all(24),
+            child: Text(
+              'Sin resultados para "$_query".',
+              textAlign: TextAlign.center,
+              style: theme.textTheme.bodyMedium?.copyWith(
+                color: scheme.onSurfaceVariant,
+              ),
+            ),
+          ),
+        const SizedBox(height: 16),
+        const Divider(height: 1),
         ListTile(
           title: const Text('Buscar actualizaciones'),
           subtitle: Text(installedLabel),
@@ -112,60 +447,471 @@ class SettingsContent extends ConsumerWidget {
                     .read(updateControllerProvider.notifier)
                     .checkUpdate(manual: true),
         ),
-        const Divider(),
-        ListTile(
-          title: const Text('Vidrio líquido'),
-          subtitle: const Text('Encendido con FULL o FROST; apagado es OFF.'),
-          // Switch iOS 27 de BitChord (Ios27Switch): encendido =
-          // vidrio activo (FULL o FROST); apagarlo pone OFF.
-          trailing: Ios27Switch(
-            value: glassMode != GlassMode.off,
-            onChanged: (on) {
-              ref
-                  .read(glassModeProvider.notifier)
-                  .set(on ? GlassMode.full : GlassMode.off);
-            },
+      ],
+    );
+  }
+}
+
+/// Una categoría de la lista (Mornye `_CategoryRow` en estilo Mornye):
+/// baldosa de color 24×24 radio 6 con glifo blanco 15, título
+/// `bodyMedium`, subtítulo `bodySmall` `onSurfaceVariant`, chevron 15.
+class _CategoryRow extends StatelessWidget {
+  const _CategoryRow({required this.category, required this.onTap});
+
+  final _Category category;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(8),
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 36),
+            child: Row(
+              children: <Widget>[
+                Container(
+                  width: 24,
+                  height: 24,
+                  decoration: BoxDecoration(
+                    color: category.color,
+                    borderRadius: BorderRadius.circular(6),
+                  ),
+                  alignment: Alignment.center,
+                  child: Icon(category.icon, size: 15, color: Colors.white),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      Text(
+                        category.title,
+                        style: theme.textTheme.bodyMedium,
+                      ),
+                      Text(
+                        category.subtitle,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                Icon(
+                  CupertinoIcons.chevron_right,
+                  size: 15,
+                  color: scheme.onSurfaceVariant,
+                ),
+              ],
+            ),
           ),
         ),
-        const Divider(),
-        ListTile(
-          title: const Text('Modo de vidrio'),
-          subtitle: const Text(
-            'FULL: vidrio líquido completo. FROST: solo escarcha. '
-            'OFF: sin vidrio.',
+      ),
+    );
+  }
+}
+
+// ---- Subpáginas (navegación local, sin rutas en app.dart) ----
+
+/// Página de ajustes (Mornye `AppSliverHeader.page`): título grande
+/// 22 y contenido en lista.
+class _SubPage extends StatelessWidget {
+  const _SubPage({required this.title, required this.children});
+
+  final String title;
+  final List<Widget> children;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Scaffold(
+      body: CustomScrollView(
+        slivers: <Widget>[
+          SliverAppBar.large(
+            title: Text(title, style: theme.textTheme.titleLarge),
+          ),
+          SliverList(
+            delegate: SliverChildListDelegate(children),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Encabezado de sección de subpágina (`titleMedium` w600).
+class _PageSectionHeader extends StatelessWidget {
+  const _PageSectionHeader({required this.title});
+
+  final String title;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(20, 24, 20, 12),
+      child: Semantics(
+        header: true,
+        child: Text(
+          title,
+          style: theme.textTheme.titleMedium?.copyWith(
+            color: theme.colorScheme.onSurface,
+            fontWeight: FontWeight.w600,
           ),
         ),
-        RadioGroup<GlassMode>(
-          groupValue: glassMode,
-          onChanged: (value) {
-            if (value != null) {
-              ref.read(glassModeProvider.notifier).set(value);
-            }
+      ),
+    );
+  }
+}
+
+/// Nota al pie de una subpágina: texto tenue `bodySmall`.
+class _PageNote extends StatelessWidget {
+  const _PageNote({required this.text});
+
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(20, 24, 20, 32),
+      child: Text(
+        text,
+        style: theme.textTheme.bodySmall?.copyWith(
+          color: theme.colorScheme.onSurfaceVariant,
+        ),
+      ),
+    );
+  }
+}
+
+/// Fila informativa de subpágina (título + subtítulo; con `onTap` es
+/// una acción, sin él es solo lectura).
+class _InfoTile extends StatelessWidget {
+  const _InfoTile({
+    this.icon,
+    required this.title,
+    required this.subtitle,
+    this.onTap,
+  });
+
+  final IconData? icon;
+  final String title;
+  final String subtitle;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return ListTile(
+      contentPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 2),
+      leading: icon == null
+          ? null
+          : Icon(icon, color: theme.colorScheme.onSurfaceVariant),
+      title: Text(title),
+      subtitle: Text(
+        subtitle,
+        style: theme.textTheme.bodySmall?.copyWith(
+          color: theme.colorScheme.onSurfaceVariant,
+        ),
+      ),
+      trailing:
+          onTap != null
+              ? Icon(
+                  CupertinoIcons.chevron_right,
+                  size: 15,
+                  color: theme.colorScheme.onSurfaceVariant,
+                )
+              : null,
+      onTap: onTap,
+    );
+  }
+}
+
+/// Reproducción: lo que existe de verdad en esta app.
+///
+/// - "Salida de audio": acción real (`showSystemOutputSwitcher` del
+///   host: el selector de salida del sistema, teléfono/Bluetooth).
+/// - "Estado actual": valores EN VIVO del reproductor
+///   (`playerStateProvider`): repetición (0 sin repetir, 1 todo,
+///   2 una), aleatorio, velocidad y volumen. Son controles de sesión
+///   del reproductor, no ajustes guardados.
+/// - AutoMix, fundido y demás ajustes de Mornye NO existen en el
+///   motor: no se muestran como si existieran.
+class _PlaybackSettingsPage extends ConsumerWidget {
+  const _PlaybackSettingsPage();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final player = ref.watch(playerStateProvider);
+    final repeat = switch (player.repeatMode) {
+      1 => 'Repetir todo',
+      2 => 'Repetir una',
+      _ => 'Sin repetir',
+    };
+    return _SubPage(
+      title: 'Reproducción',
+      children: <Widget>[
+        _InfoTile(
+          icon: Icons.volume_up,
+          title: 'Salida de audio',
+          subtitle: 'Elige dónde suena la música: teléfono, Bluetooth…',
+          onTap: () => ref
+              .read(hostChannelProvider)
+              .showSystemOutputSwitcher(),
+        ),
+        const _PageSectionHeader(title: 'Estado actual'),
+        if (!player.hasTrack)
+          const _InfoTile(
+            title: 'No hay nada sonando',
+            subtitle: 'El estado aparece cuando suene una rola.',
+          )
+        else ...<Widget>[
+          _InfoTile(title: 'Repetición', subtitle: repeat),
+          _InfoTile(
+            title: 'Aleatorio',
+            subtitle: player.shuffle ? 'Activado' : 'Desactivado',
+          ),
+          _InfoTile(
+            title: 'Velocidad',
+            subtitle: '${player.playbackSpeed.toStringAsFixed(1)}x',
+          ),
+          _InfoTile(
+            title: 'Volumen',
+            subtitle: '${(player.volume * 100).round()}%',
+          ),
+        ],
+        const _PageNote(
+          text:
+              'Los ajustes de reproducción (AutoMix, fundido entre rolas '
+              'y otros) aún no existen en el motor de esta app.',
+        ),
+      ],
+    );
+  }
+}
+
+/// Letra: los 5 proveedores reales del host (`fetchLyrics` en
+/// `YoutubeDlRepository.kt`: en paralelo, gana el primero con tiempos
+/// por palabra). No hay ajustes de letra guardados (tamaño del texto,
+/// desenfoque, desfase): están pendientes.
+class _LyricsSettingsPage extends StatelessWidget {
+  const _LyricsSettingsPage();
+
+  @override
+  Widget build(BuildContext context) {
+    return const _SubPage(
+      title: 'Letra',
+      children: <Widget>[
+        _PageNote(
+          text:
+              'La letra sincronizada se busca sola para cada rola, en '
+              'paralelo en estos proveedores; gana el primero que traiga '
+              'tiempos por palabra. El reproductor muestra qué proveedor '
+              'la dio.',
+        ),
+        _InfoTile(title: 'lrc.red', subtitle: 'Letra sincronizada'),
+        _InfoTile(title: 'LRCLIB', subtitle: 'Letra sincronizada'),
+        _InfoTile(title: 'Unison', subtitle: 'Letra sincronizada'),
+        _InfoTile(title: 'YouTube Music', subtitle: 'Letra de YouTube Music'),
+        _InfoTile(title: 'InnerTubeX', subtitle: 'Transcripción del video'),
+        _PageNote(
+          text:
+              'Aún no hay ajustes de letra (tamaño del texto, desenfoque, '
+              'desfase): están pendientes.',
+        ),
+      ],
+    );
+  }
+}
+
+/// Descargar: las calidades reales de la hoja de descarga
+/// (`download_sheet.dart`, mapeo 1:1 con `startDownload` del host) +
+/// conteos reales de descargas. No hay calidad por defecto guardada:
+/// cada descarga elige su calidad en su hoja.
+class _DownloadSettingsPage extends ConsumerWidget {
+  const _DownloadSettingsPage();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final downloads = ref.watch(downloadsProvider).value ?? const [];
+    final completed = downloads
+        .where((d) => d.status == 'COMPLETED')
+        .length;
+    final inProgress = downloads
+        .where((d) => d.status == 'DOWNLOADING' || d.status == 'QUEUED')
+        .length;
+    final failed = downloads
+        .where((d) => d.status == 'FAILED' || d.status == 'ERROR')
+        .length;
+    return _SubPage(
+      title: 'Descargar',
+      children: <Widget>[
+        const _PageSectionHeader(title: 'Calidades'),
+        const _InfoTile(
+          icon: Icons.graphic_eq,
+          title: 'Best Audio',
+          subtitle: 'OPUS directo de YouTube, máxima calidad',
+        ),
+        const _InfoTile(
+          icon: Icons.music_note,
+          title: 'FLAC sin pérdida',
+          subtitle: '16-bit · el tamaño se calcula al descargar',
+        ),
+        const _InfoTile(
+          icon: Icons.audiotrack,
+          title: 'MP3 · 320 kbps',
+          subtitle: 'Compatible con todo',
+        ),
+        const _PageSectionHeader(title: 'Descarga rápida'),
+        const _InfoTile(
+          title: 'Menú ••• de una rola',
+          subtitle: 'Descarga en MP3 · 320 kbps',
+        ),
+        const _PageSectionHeader(title: 'Descargas'),
+        _InfoTile(title: 'Completadas', subtitle: '$completed'),
+        _InfoTile(title: 'En curso', subtitle: '$inProgress'),
+        _InfoTile(title: 'Fallidas', subtitle: '$failed'),
+        const _PageNote(
+          text:
+              'La calidad por defecto aún no se puede cambiar: cada '
+              'descarga elige su calidad en su hoja. FLAC 24/32-bit '
+              'llega cuando el canal del host pase la profundidad de '
+              'bits.',
+        ),
+      ],
+    );
+  }
+}
+
+/// Almacenamiento & caché: conteos reales de descargas + borrado real
+/// del caché de imágenes en memoria (`imageCache`). No hay caché en
+/// disco en Dart (las portadas usan `Image.network`) ni canal que
+/// exponga el tamaño en disco de las descargas.
+class _StorageSettingsPage extends ConsumerWidget {
+  const _StorageSettingsPage();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final downloads = ref.watch(downloadsProvider).value ?? const [];
+    final completed = downloads
+        .where((d) => d.status == 'COMPLETED')
+        .length;
+    final inProgress = downloads
+        .where((d) => d.status == 'DOWNLOADING' || d.status == 'QUEUED')
+        .length;
+    final failed = downloads
+        .where((d) => d.status == 'FAILED' || d.status == 'ERROR')
+        .length;
+    return _SubPage(
+      title: 'Almacenamiento & caché',
+      children: <Widget>[
+        const _PageSectionHeader(title: 'Descargas'),
+        _InfoTile(title: 'Completadas', subtitle: '$completed'),
+        _InfoTile(title: 'En curso', subtitle: '$inProgress'),
+        _InfoTile(title: 'Fallidas', subtitle: '$failed'),
+        const _PageSectionHeader(title: 'Caché'),
+        _InfoTile(
+          icon: Icons.delete_outline,
+          title: 'Borrar caché de imágenes',
+          subtitle: 'Libera las portadas guardadas en memoria',
+          onTap: () {
+            PaintingBinding.instance.imageCache.clear();
+            PaintingBinding.instance.imageCache.clearLiveImages();
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(
+                content: Text('Caché de imágenes borrada.'),
+              ),
+            );
           },
-          child: Column(
-            children: <Widget>[
-              RadioListTile<GlassMode>(
-                title: const Text('FULL'),
-                value: GlassMode.full,
-              ),
-              RadioListTile<GlassMode>(
-                title: const Text('FROST'),
-                value: GlassMode.frost,
-              ),
-              RadioListTile<GlassMode>(
-                title: const Text('OFF'),
-                value: GlassMode.off,
-              ),
-            ],
-          ),
         ),
-        const Divider(),
-        ListTile(
-          title: const Text('ACERCA DE'),
-          subtitle: Text(
-            'PocoyiTUBE Music ${updateState.installedVersionName ?? '2.0.0'} (Flutter)\n'
-            'App ID: djfaraon.pocoyitube.music\n'
-            'Licencia: GPL-3.0\n\n'
+        const _PageNote(
+          text:
+              'Las descargas viven en la carpeta de descargas de la app. '
+              'El tamaño en disco y la ubicación aún no se exponen en '
+              'Flutter.',
+        ),
+      ],
+    );
+  }
+}
+
+/// Registros: las rutas EXACTAS donde el host escribe sus logs
+/// (`AppLog` en Kotlin). No hay visor dentro de la app: leerlos
+/// necesita un canal del host (pendiente).
+class _LogsSettingsPage extends StatelessWidget {
+  const _LogsSettingsPage();
+
+  @override
+  Widget build(BuildContext context) {
+    return const _SubPage(
+      title: 'Registros',
+      children: <Widget>[
+        _PageSectionHeader(title: 'Archivos de registro'),
+        _InfoTile(
+          title: 'last_action.log',
+          subtitle: 'Descargas/PocoyiTUBE Music/last_action.log',
+        ),
+        _InfoTile(
+          title: 'crash.log',
+          subtitle: 'Descargas/PocoyiTUBE Music/crash.log',
+        ),
+        _InfoTile(
+          title: 'action_plain.log',
+          subtitle:
+              'Android/data/djfaraon.pocoyitube.music/files/action_plain.log',
+        ),
+        _InfoTile(
+          title: 'startup.log',
+          subtitle:
+              'Android/data/djfaraon.pocoyitube.music/files/startup.log',
+        ),
+        _PageNote(
+          text:
+              'La app escribe estos registros en el teléfono. Aún no hay '
+              'visor dentro de la app: leerlos necesita un canal del '
+              'host.',
+        ),
+      ],
+    );
+  }
+}
+
+/// Acerca de: versión real instalada + atribución Mornye (LGPL-3.0-only,
+/// Copyright 2026 zarzet), igual que en la versión Kotlin.
+class _AboutSettingsPage extends ConsumerWidget {
+  const _AboutSettingsPage();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final updateState = ref.watch(updateControllerProvider);
+    final theme = Theme.of(context);
+    final version =
+        '${updateState.installedVersionName ?? '2.0.0'} '
+        '(build ${updateState.installedVersionCode ?? '?'})';
+    return _SubPage(
+      title: 'Acerca de',
+      children: <Widget>[
+        _InfoTile(title: 'Versión', subtitle: version),
+        const _InfoTile(
+          title: 'App ID',
+          subtitle: 'djfaraon.pocoyitube.music',
+        ),
+        const _InfoTile(title: 'Licencia', subtitle: 'GPL-3.0'),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(20, 24, 20, 32),
+          child: Text(
+            'PocoyiTUBE Music (Flutter)\n\n'
             'El inicio, el liquid glass y la barra inferior están '
             'adaptados de Mornye (https://github.com/mornyeapp/Mornye), '
             'Copyright 2026 zarzet, bajo GNU Lesser General Public '

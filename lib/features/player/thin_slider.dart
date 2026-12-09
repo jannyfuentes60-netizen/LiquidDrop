@@ -5,11 +5,15 @@ import '../../core/theme/mornye_tokens.dart';
 
 /// Sliders del reproductor Mornye.
 ///
-/// Seek (`player_playback_controls.dart:160-191`): Slider de Material
-/// con track 4 dp, perilla redonda 10 dp, overlay 24 dp, activo
-/// onSurface, inactivo onSurface 0.18. Volumen
-/// (`player_volume_control.dart:215-278`): pista sin perilla, alto
-/// 44 dp, track 6 dp, activo blanco 0.70, inactivo blanco 0.12,
+/// Seek (`mornye_player_slider.dart` + `playback_seek_slider.dart`):
+/// pista de 6 dp SIN perilla en ningún estado, banda táctil de 44 dp,
+/// inset horizontal 8, activo onSurface, inactivo onSurface 0.18. El
+/// vídeo lo confirma: la pista es una cápsula lisa, sin círculo. El
+/// `Slider` de Material de la 3.3 (track 4 + perilla 10 dp) no era
+/// Mornye: se fue.
+///
+/// Volumen (`player_volume_control.dart:215-278`): pista sin perilla,
+/// alto 44 dp, track 6 dp, activo blanco 0.70, inactivo blanco 0.12,
 /// bocinas 16 dp alfa 0.54 a los lados.
 ///
 /// El seek confirma al soltar (`onChangeEnd`); el volumen cambia en
@@ -38,24 +42,24 @@ class MornyeSeekSlider extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
-    return SliderTheme(
-      data: SliderTheme.of(context).copyWith(
-        trackHeight: MornyePlayer.seekTrackHeight,
-        activeTrackColor: colorScheme.onSurface,
-        inactiveTrackColor: colorScheme.onSurface.withValues(alpha: 0.18),
-        thumbColor: colorScheme.onSurface,
-        thumbShape: const RoundSliderThumbShape(
-          enabledThumbRadius: MornyePlayer.seekThumbRadius,
+    return SizedBox(
+      height: 44,
+      child: SliderTheme(
+        data: SliderTheme.of(context).copyWith(
+          trackHeight: 6,
+          trackShape: const RoundedRectSliderTrackShape(),
+          activeTrackColor: colorScheme.onSurface,
+          inactiveTrackColor: colorScheme.onSurface.withValues(alpha: 0.18),
+          thumbShape: SliderComponentShape.noThumb,
+          overlayShape: SliderComponentShape.noOverlay,
         ),
-        overlayShape: const RoundSliderOverlayShape(
-          overlayRadius: MornyePlayer.seekOverlayRadius,
+        child: Slider(
+          padding: const EdgeInsets.symmetric(horizontal: 8),
+          value: value.clamp(0.0, 1.0),
+          onChanged: onChanged,
+          onChangeStart: onChangeStart,
+          onChangeEnd: onChangeEnd,
         ),
-      ),
-      child: Slider(
-        value: value.clamp(0.0, 1.0),
-        onChanged: onChanged,
-        onChangeStart: onChangeStart,
-        onChangeEnd: onChangeEnd,
       ),
     );
   }
@@ -90,12 +94,17 @@ class MornyeVolumeSlider extends StatelessWidget {
             child: SliderTheme(
               data: SliderTheme.of(context).copyWith(
                 trackHeight: MornyePlayer.volumeTrackHeight,
+                trackShape: const RoundedRectSliderTrackShape(),
                 activeTrackColor: Colors.white.withValues(alpha: 0.70),
                 inactiveTrackColor: Colors.white.withValues(alpha: 0.12),
                 thumbShape: SliderComponentShape.noThumb,
                 overlayShape: SliderComponentShape.noOverlay,
               ),
-              child: Slider(value: value.clamp(0.0, 1.0), onChanged: onChanged),
+              child: Slider(
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+                value: value.clamp(0.0, 1.0),
+                onChanged: onChanged,
+              ),
             ),
           ),
           const SizedBox(width: 10),

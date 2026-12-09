@@ -284,6 +284,22 @@ class HostChannel {
     return _deepCast(result) as Map<String, dynamic>;
   }
 
+  /// Info técnica de la rola que suena, para la hoja Audio info
+  /// (fase 3.4, `lib/features/player/audio_info_sheet.dart`).
+  ///
+  /// Local: metadata real del archivo (MediaMetadataRetriever: formato,
+  /// códec, muestreo, bitDepth, bitrate, duración) + ubicación
+  /// (`shared` = carpeta compartida, `local` = almacenamiento del
+  /// dispositivo). Stream: formato real del track de ExoPlayer — el
+  /// resolve solo devuelve la URL, sin metadata de formato. Null si no
+  /// hay rola o el host no responde. Los campos que no se saben vienen
+  /// null: la hoja los muestra como "No disponible", nunca inventados.
+  Future<Map<String, dynamic>?> getAudioInfo() async {
+    final result = await _call<Map<Object?, Object?>>('getAudioInfo');
+    if (result == null) return null;
+    return _deepCast(result) as Map<String, dynamic>;
+  }
+
   Future<void> showSystemOutputSwitcher() =>
       _call<void>('showSystemOutputSwitcher');
 }

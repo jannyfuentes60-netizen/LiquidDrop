@@ -31,8 +31,13 @@ Future<T?> showMornyeSheet<T>(
           alignment: Alignment.bottomCenter,
           child: Padding(
             padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+            // 90 fps: una hoja es una superficie grande; el lente
+            // cuesta por píxel en cada frame. Mornye usa `refracts:
+            // false` en sus hojas (`app_bottom_sheet.dart:544`): blur
+            // de fondo sin refracción.
             child: MornyeGlass.navigation(
               radius: 32,
+              refracts: false,
               blurEnabled: glassEnabled,
               child: Material(
                 color: Colors.transparent,

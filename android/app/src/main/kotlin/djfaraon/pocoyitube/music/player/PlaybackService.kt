@@ -8,10 +8,15 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import androidx.core.app.NotificationCompat
+import androidx.media3.common.Rating
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
+import androidx.media3.session.SessionCommand
+import androidx.media3.session.SessionResult
+import com.google.common.util.concurrent.ListenableFuture
+import com.google.common.util.concurrent.SettableFuture
 import djfaraon.pocoyitube.music.LiquidDropApp
 import djfaraon.pocoyitube.music.MainActivity
 import djfaraon.pocoyitube.music.util.AppLog
@@ -70,7 +75,8 @@ class PlaybackService : MediaSessionService() {
         // Sesión creada desde el arranque (no perezosa): los controles
         // del sistema la ven en cuanto hay algo sonando. Tocar la
         // notificación abre la app.
-        val player = (application as LiquidDropApp).container.playerManager.player
+        val playerManager = (application as LiquidDropApp).container.playerManager
+        val player = playerManager.player
         val sessionActivity = PendingIntent.getActivity(
             this,
             0,
@@ -79,6 +85,7 @@ class PlaybackService : MediaSessionService() {
         )
         mediaSession = MediaSession.Builder(this, player)
             .setSessionActivity(sessionActivity)
+            .setCallback(PocoyiSessionCallback(playerManager))
             .build()
         // REGISTRAR la sesión en el servicio (v1.10.1): construirla NO
         // basta. Sin addSession(), el MediaNotificationManager de Media3
@@ -123,5 +130,75 @@ class PlaybackService : MediaSessionService() {
     companion object {
         private const val CHANNEL_ID = "pocoyitube_playback"
         private const val NOTIFICATION_ID = 1001
+    }
+}
+
+/**
+ * Callback de la sesión para el panel de medios del sistema (One UI
+ * "Salida multimedia", pantalla de bloqueo, Bluetooth, Android Auto).
+ *
+ * El video de Mornye muestra en ese panel: portada, título, artista,
+ * progreso, estrella de "me gusta", anterior / play / siguiente y
+ * shuffle. Portada, título, artista y progreso ya vienen de los
+ * metadatos que pone PlayerManager (`toMediaItem`) y de los comandos
+ * por defecto del reproductor; lo que faltaba era la estrella:
+ *
+ * * La estrella solo aparece si la sesión anuncia el comando de
+ *   rating (`COMMAND_CODE_SESSION_SET_RATING`). Sin anunciarlo, el
+ *   panel no la dibuja y `onSetRating` jamás llega.
+ * * Al tocarla, alterna el like de la rola actual: el mismo
+ *   `toggleLike()` del reproductor (y de la estrella del reproductor
+ *   completo en Flutter).
+ *
+ * Estado de la estrella (llena/vacía): lo lee el sistema de
+ * `MediaMetadata.userRating` de la rola actual. Eso lo pone
+ * PlayerManager al construir los metadatos, NO este archivo: hasta
+ * que PlayerManager lo ponga, la estrella aparece pero siempre
+ * vacía. Pendiente en ese frente.
+ *
+ * Shuffle: NO se anuncia aquí a propósito. El shuffle de la app es
+ * de cola (PlayerManager reordena su propia cola y la vuelve a poner
+ * en ExoPlayer); si la sesión anunciara `SET_SHUFFLE_MODE`, el
+ * sistema lo mandaría a ExoPlayer, que reordenaría su timeline por
+ * su cuenta y desincronizaría la cola (`currentIndex`,
+ * `onMediaItemTransition`). Publicar el botón sin poder reportar su
+ * estado real sería peor que no tenerlo: tocarlo no se reflejaría.
+ * El arreglo correcto vive en PlayerManager (sincronizar
+ * `player.shuffleModeEnabled` con un `ShuffleOrder` identidad, o
+ * exponer el estado del shuffle a la sesión).
+ */
+@OptIn(UnstableApi::class)
+private class PocoyiSessionCallback(
+    private val playerManager: PlayerManager,
+) : MediaSession.Callback {
+
+    override fun onConnect(
+        session: MediaSession,
+        controller: MediaSession.ControllerInfo,
+    ): MediaSession.ConnectionResult {
+        // Se conservan los comandos de sesión por defecto
+        // (`DEFAULT_SESSION_COMMANDS`) y solo se agrega el de rating.
+        val commands = MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS
+            .buildUpon()
+            .addSessionCommand(
+                SessionCommand(SessionCommand.COMMAND_CODE_SESSION_SET_RATING),
+            )
+            .build()
+        return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
+            .setAvailableSessionCommands(commands)
+            .build()
+    }
+
+    override fun onSetRating(
+        session: MediaSession,
+        controller: MediaSession.ControllerInfo,
+        rating: Rating,
+    ): ListenableFuture<SessionResult> {
+        // La estrella es un "me gusta" sin más: alterna el like de la
+        // rola actual, sea corazón o porcentaje lo que mande el panel.
+        playerManager.toggleLike()
+        val result = SettableFuture.create<SessionResult>()
+        result.set(SessionResult(SessionResult.RESULT_SUCCESS))
+        return result
     }
 }

@@ -77,6 +77,20 @@ import '../settings/settings_screen.dart';
 ///   (fase 4 o cuando el motor lo emita).
 /// - La sección de mixes que alimenta Top Picks no se repite abajo en
 ///   las secciones de YT Music (como en Kotlin).
+///
+/// 90 fps (fase 3.4): cada sección lleva su propio margen superior y
+/// su `AnimatedSize` con el spring standard de Mornye (primera
+/// `top: 8`, resto `top: 28`), y tiene `ValueKey` estable, así que al
+/// llegar datos solo se reconstruye la sección que cambió. En
+/// particular "Añadidos recientemente" es SU PROPIO widget
+/// (`_RecentlyAddedSection`) que observa `downloadsProvider`: cuando
+/// avanza una descarga solo se reconstruye esa sección, no todo el
+/// inicio — y si no hay descargas no ocupa nada, ni el margen. El
+/// `build` del inicio solo observa `downloadsProvider` con `select`
+/// del NÚMERO de completadas (los ticks de progreso no lo cambian, así
+/// que no reconstruyen nada) para decidir el estado vacío. Las
+/// portadas van en `RepaintBoundary` para que el scroll no repinte
+/// la imagen con cada frame.
 class HomeScreen extends ConsumerWidget {
   const HomeScreen({super.key});
 
@@ -99,7 +113,6 @@ class HomeScreen extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final sectionsAsync = ref.watch(homeSectionsProvider);
-    final downloadsAsync = ref.watch(downloadsProvider);
     final layoutAsync = ref.watch(homeLayoutProvider);
     final glassEnabled = ref.watch(glassActuallyEnabledProvider);
     return CustomScrollView(
@@ -136,14 +149,33 @@ class HomeScreen extends ConsumerWidget {
         ),
         sectionsAsync.when(
           data: (sections) {
+            // Solo el NÚMERO de descargas completadas: los ticks de
+            // progreso no cambian el conteo y por tanto no reconstruyen
+            // el inicio. Sirve para el estado vacío: sin secciones de
+            // YT Music ni descargas, el inicio muestra su EmptyState
+            // (sin esto, el slot de "Añadidos recientemente" — vacío —
+            // lo taparía).
+            final completedCount = ref.watch(
+              downloadsProvider.select(
+                (async) =>
+                    (async.value ?? const <DownloadEntity>[])
+                        .where(
+                          (d) =>
+                              d.status == 'COMPLETED' &&
+                              d.filePath != null &&
+                              d.filePath!.isNotEmpty,
+                        )
+                        .length,
+              ),
+            );
             final widgets = _buildHomeWidgets(
               context,
               ref,
               sections,
               layoutAsync.value ?? _factoryLayout,
-              downloadsAsync.value ?? const <DownloadEntity>[],
             );
-            if (widgets.isEmpty) {
+            if (widgets.isEmpty ||
+                (sections.isEmpty && completedCount == 0)) {
               return const SliverFillRemaining(
                 hasScrollBody: false,
                 child: _EmptyHome(),
@@ -158,18 +190,9 @@ class HomeScreen extends ConsumerWidget {
                     child: _EditHomeButton(),
                   );
                 }
-                // Primera sección top 8, resto top 28; cada sección
-                // conserva su slot y anima su altura con el spring
-                // standard de Mornye (350 ms / 0).
-                return Padding(
-                  padding: EdgeInsets.only(top: index == 0 ? 8 : 28),
-                  child: AnimatedSize(
-                    alignment: AlignmentDirectional.topStart,
-                    duration: const Duration(milliseconds: 350),
-                    curve: SpringCurve.of(MornyeSprings.standard.description),
-                    child: widgets[index],
-                  ),
-                );
+                // Cada sección lleva su propio margen superior y su
+                // AnimatedSize (ver el doc de la clase).
+                return widgets[index];
               }, childCount: widgets.length + 1),
             );
           },
@@ -191,12 +214,15 @@ class HomeScreen extends ConsumerWidget {
 
   /// Secciones curadas (BitChord) en el orden de Edit Home + resto de
   /// secciones reales de YT Music en el orden del servidor.
+  ///
+  /// Cada sección lleva su `top` (8 la primera, 28 el resto) y su
+  /// `ValueKey` estable: al llegar datos solo se reconstruye la que
+  /// cambió.
   List<Widget> _buildHomeWidgets(
     BuildContext context,
     WidgetRef ref,
     List<HomeSection> sections,
     List<({String id, bool visible})> layout,
-    List<DownloadEntity> downloads,
   ) {
     // Top Picks: la sección de mixes de YT Music (Kotlin DiscoverScreen:
     // primera sección no-lista con "mix" en el título, si no la primera
@@ -213,25 +239,6 @@ class HomeScreen extends ConsumerWidget {
     final quickPlayItems = nonList.isEmpty
         ? const <MediaItem>[]
         : nonList.first.items.take(9).toList();
-    // Añadidos recientemente: descargas completadas con archivo.
-    final recentlyAdded = downloads
-        .where(
-          (d) =>
-              d.status == 'COMPLETED' &&
-              d.filePath != null &&
-              d.filePath!.isNotEmpty,
-        )
-        .map(
-          (d) => MediaItem(
-            id: 'local:${d.id}',
-            title: d.title,
-            channel: d.channel,
-            thumbnailUrl: d.thumbnailUrl,
-            webpageUrl: d.filePath,
-            isLocal: true,
-          ),
-        )
-        .toList();
     // Recommended: resto de secciones de YT Music (sin la de mixes y
     // sin video), en el orden del servidor.
     final recommended = sections
@@ -241,6 +248,8 @@ class HomeScreen extends ConsumerWidget {
         .toList();
 
     final widgets = <Widget>[];
+    // Margen superior de la siguiente sección que se añada.
+    double topForNext() => widgets.isEmpty ? 8 : 28;
     for (final entry in layout) {
       if (!entry.visible) continue;
       switch (entry.id) {
@@ -248,6 +257,8 @@ class HomeScreen extends ConsumerWidget {
           if (mixes != null && mixes.items.isNotEmpty) {
             widgets.add(
               _CuratedSection(
+                key: const ValueKey<String>('curated:topPicks'),
+                top: topForNext(),
                 title: _curatedTitles['topPicks']!,
                 child: _TopPicksRow(
                   items: mixes.items,
@@ -272,6 +283,8 @@ class HomeScreen extends ConsumerWidget {
           if (quickPlayItems.isNotEmpty) {
             widgets.add(
               _CuratedSection(
+                key: const ValueKey<String>('curated:quickPlay'),
+                top: topForNext(),
                 title: _curatedTitles['quickPlay']!,
                 child: _QuickPlayGrid(
                   items: quickPlayItems,
@@ -288,22 +301,20 @@ class HomeScreen extends ConsumerWidget {
             );
           }
         case 'recentlyAdded':
-          if (recentlyAdded.isNotEmpty) {
-            widgets.add(
-              _CuratedSection(
-                title: _curatedTitles['recentlyAdded']!,
-                child: _ShelfRow(
-                  items: recentlyAdded,
-                  onTap: (item) => _play(context, ref, item, null),
-                  onLongPress: null,
-                ),
-              ),
-            );
-          }
+          // Widget aparte con su propio provider (ver su doc): si no
+          // hay descargas no ocupa nada, ni el margen.
+          widgets.add(
+            _RecentlyAddedSection(
+              key: const ValueKey<String>('curated:recentlyAdded'),
+              top: topForNext(),
+            ),
+          );
         case 'recommended':
           if (recommended.isNotEmpty) {
             widgets.add(
               _CuratedSection(
+                key: const ValueKey<String>('curated:recommended'),
+                top: topForNext(),
                 title: _curatedTitles['recommended']!,
                 child: _ShelfRow(
                   items: recommended,
@@ -325,7 +336,13 @@ class HomeScreen extends ConsumerWidget {
     // servidor; la de mixes ya vive en Top Picks y no se repite.
     for (final section in sections) {
       if (section == mixes) continue;
-      widgets.add(_HomeSectionView(section: section));
+      widgets.add(
+        _HomeSectionView(
+          key: ValueKey<String>('ytm:${section.source}:${section.title}'),
+          section: section,
+          top: topForNext(),
+        ),
+      );
     }
     return widgets;
   }
@@ -376,33 +393,99 @@ class HomeScreen extends ConsumerWidget {
 
 /// Sección curada con su encabezado Mornye (`titleMedium` w600,
 /// padding `fromLTRB(20, 0, 20, 12)`).
+///
+/// Lleva su propio margen superior ([top]: 8 la primera, 28 el resto)
+/// y anima su altura con el spring standard de Mornye (350 ms / 0).
 class _CuratedSection extends StatelessWidget {
-  const _CuratedSection({required this.title, required this.child});
+  const _CuratedSection({
+    super.key,
+    required this.title,
+    required this.child,
+    this.top = 28,
+  });
 
   final String title;
   final Widget child;
 
+  /// Margen superior (8 la primera sección, 28 el resto).
+  final double top;
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: <Widget>[
-        Padding(
-          padding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
-          child: Semantics(
-            header: true,
-            child: Text(
-              title,
-              style: theme.textTheme.titleMedium?.copyWith(
-                color: theme.colorScheme.onSurface,
-                fontWeight: FontWeight.w600,
+    return Padding(
+      padding: EdgeInsets.only(top: top),
+      child: AnimatedSize(
+        alignment: AlignmentDirectional.topStart,
+        duration: const Duration(milliseconds: 350),
+        curve: SpringCurve.of(MornyeSprings.standard.description),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
+              child: Semantics(
+                header: true,
+                child: Text(
+                  title,
+                  style: theme.textTheme.titleMedium?.copyWith(
+                    color: theme.colorScheme.onSurface,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
               ),
             ),
-          ),
+            child,
+          ],
         ),
-        child,
-      ],
+      ),
+    );
+  }
+}
+
+/// "Añadidos recientemente": descargas completadas con archivo.
+///
+/// Es SU PROPIO widget que observa `downloadsProvider`: cuando avanza
+/// una descarga solo se reconstruye esta sección, no todo el inicio
+/// (rebuild acotado). Si no hay descargas no ocupa nada, ni el margen
+/// superior.
+class _RecentlyAddedSection extends ConsumerWidget {
+  const _RecentlyAddedSection({super.key, this.top = 28});
+
+  /// Margen superior (8 si es la primera sección, 28 si no).
+  final double top;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final downloadsAsync = ref.watch(downloadsProvider);
+    final recentlyAdded =
+        (downloadsAsync.value ?? const <DownloadEntity>[])
+            .where(
+              (d) =>
+                  d.status == 'COMPLETED' &&
+                  d.filePath != null &&
+                  d.filePath!.isNotEmpty,
+            )
+            .map(
+              (d) => MediaItem(
+                id: 'local:${d.id}',
+                title: d.title,
+                channel: d.channel,
+                thumbnailUrl: d.thumbnailUrl,
+                webpageUrl: d.filePath,
+                isLocal: true,
+              ),
+            )
+            .toList();
+    if (recentlyAdded.isEmpty) return const SizedBox.shrink();
+    return _CuratedSection(
+      title: HomeScreen._curatedTitles['recentlyAdded']!,
+      top: top,
+      child: _ShelfRow(
+        items: recentlyAdded,
+        onTap: (item) => HomeScreen._play(context, ref, item, null),
+        onLongPress: null,
+      ),
     );
   }
 }
@@ -474,97 +557,117 @@ class _EditHomeButton extends StatelessWidget {
 }
 
 class _HomeSectionView extends ConsumerWidget {
-  const _HomeSectionView({required this.section});
+  const _HomeSectionView({super.key, required this.section, this.top = 28});
 
   final HomeSection section;
+
+  /// Margen superior (8 la primera sección, 28 el resto).
+  final double top;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final theme = Theme.of(context);
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: <Widget>[
-        Padding(
-          padding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
-          child: Semantics(
-            header: true,
-            child: Text(
-              section.title,
-              style: theme.textTheme.titleMedium?.copyWith(
-                color: theme.colorScheme.onSurface,
-                fontWeight: FontWeight.w600,
+    return Padding(
+      padding: EdgeInsets.only(top: top),
+      child: AnimatedSize(
+        alignment: AlignmentDirectional.topStart,
+        duration: const Duration(milliseconds: 350),
+        curve: SpringCurve.of(MornyeSprings.standard.description),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
+              child: Semantics(
+                header: true,
+                child: Text(
+                  section.title,
+                  style: theme.textTheme.titleMedium?.copyWith(
+                    color: theme.colorScheme.onSurface,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
               ),
             ),
-          ),
+            switch (section.kind) {
+              'topPicks' => _TopPicksRow(
+                items: section.items,
+                onTap: (item) =>
+                    HomeScreen._play(context, ref, item, section.items),
+                onLongPress: (item, anchor) => showSongContextMenu(
+                  context,
+                  ref,
+                  item,
+                  anchor: anchor,
+                  queue: section.items,
+                ),
+              ),
+              'quickPlay' => _QuickPlayGrid(
+                items: section.items,
+                onTap: (item) =>
+                    HomeScreen._play(context, ref, item, section.items),
+                onLongPress: (item, anchor) => showSongContextMenu(
+                  context,
+                  ref,
+                  item,
+                  anchor: anchor,
+                  queue: section.items,
+                ),
+              ),
+              'ytmList' => _YtmList(
+                items: section.items,
+                onTap: (item) =>
+                    HomeScreen._play(context, ref, item, section.items),
+                onLongPress: (item, anchor) => showSongContextMenu(
+                  context,
+                  ref,
+                  item,
+                  anchor: anchor,
+                  queue: section.items,
+                ),
+              ),
+              // 'recentlyPlayed', 'recentlyAdded', 'recommended',
+              // 'ytmShelf' y cualquier kind desconocido: estantería
+              // horizontal. Si el host marcó la sección como lista,
+              // también va en vertical.
+              _ =>
+                section.isList
+                    ? _YtmList(
+                        items: section.items,
+                        onTap: (item) => HomeScreen._play(
+                          context,
+                          ref,
+                          item,
+                          section.items,
+                        ),
+                        onLongPress: (item, anchor) => showSongContextMenu(
+                          context,
+                          ref,
+                          item,
+                          anchor: anchor,
+                          queue: section.items,
+                        ),
+                      )
+                    : _ShelfRow(
+                        items: section.items,
+                        onTap: (item) => HomeScreen._play(
+                          context,
+                          ref,
+                          item,
+                          section.items,
+                        ),
+                        onLongPress: (item, anchor) => showSongContextMenu(
+                          context,
+                          ref,
+                          item,
+                          anchor: anchor,
+                          queue: section.items,
+                        ),
+                      ),
+            },
+          ],
         ),
-        switch (section.kind) {
-          'topPicks' => _TopPicksRow(
-            items: section.items,
-            onTap: (item) =>
-                HomeScreen._play(context, ref, item, section.items),
-            onLongPress: (item, anchor) => showSongContextMenu(
-              context,
-              ref,
-              item,
-              anchor: anchor,
-              queue: section.items,
-            ),
-          ),
-          'quickPlay' => _QuickPlayGrid(
-            items: section.items,
-            onTap: (item) =>
-                HomeScreen._play(context, ref, item, section.items),
-            onLongPress: (item, anchor) => showSongContextMenu(
-              context,
-              ref,
-              item,
-              anchor: anchor,
-              queue: section.items,
-            ),
-          ),
-          'ytmList' => _YtmList(
-            items: section.items,
-            onTap: (item) =>
-                HomeScreen._play(context, ref, item, section.items),
-            onLongPress: (item, anchor) => showSongContextMenu(
-              context,
-              ref,
-              item,
-              anchor: anchor,
-              queue: section.items,
-            ),
-          ),
-          // 'recentlyPlayed', 'recentlyAdded', 'recommended', 'ytmShelf'
-          // y cualquier kind desconocido: estantería horizontal. Si el
-          // host marcó la sección como lista, también va en vertical.
-          _ =>
-            section.isList
-                ? _YtmList(
-                    items: section.items,
-                    onTap: (item) =>
-                        HomeScreen._play(context, ref, item, section.items),
-                    onLongPress: (item, anchor) => showSongContextMenu(
-                      context,
-                      ref,
-                      item,
-                      anchor: anchor,
-                      queue: section.items,
-                    ),
-                  )
-                : _ShelfRow(
-                    items: section.items,
-                    onTap: (item) =>
-                        HomeScreen._play(context, ref, item, section.items),
-                    onLongPress: (item, anchor) => showSongContextMenu(
-                      context,
-                      ref,
-                      item,
-                      anchor: anchor,
-                      queue: section.items,
-                    ),
-                  ),
-        },
-      ],
+      ),
     );
   }
 }
@@ -578,15 +681,18 @@ Widget _coverImage(
   required double radius,
 }) {
   final theme = Theme.of(context);
-  return ClipRRect(
-    borderRadius: BorderRadius.circular(radius),
-    child: Container(
-      width: width,
-      height: height,
-      color: theme.colorScheme.surfaceContainerHigh,
-      child: item.thumbnailUrl != null
-          ? Image.network(item.thumbnailUrl!, fit: BoxFit.cover)
-          : const Icon(Icons.music_note, size: 40),
+  // RepaintBoundary: el scroll no repinta la portada con cada frame.
+  return RepaintBoundary(
+    child: ClipRRect(
+      borderRadius: BorderRadius.circular(radius),
+      child: Container(
+        width: width,
+        height: height,
+        color: theme.colorScheme.surfaceContainerHigh,
+        child: item.thumbnailUrl != null
+            ? Image.network(item.thumbnailUrl!, fit: BoxFit.cover)
+            : const Icon(Icons.music_note, size: 40),
+      ),
     ),
   );
 }
@@ -673,23 +779,24 @@ class _TopPicksRow extends StatelessWidget {
           return _withSongMenu(
             item,
             onLongPress,
-            child: SizedBox(
-              width: cardWidth,
-              child: InkWell(
-                onTap: () => onTap(item),
-                borderRadius: BorderRadius.circular(12),
-                child: ClipRRect(
+            child: RepaintBoundary(
+              child: SizedBox(
+                width: cardWidth,
+                child: InkWell(
+                  onTap: () => onTap(item),
                   borderRadius: BorderRadius.circular(12),
-                  child: Stack(
-                    fit: StackFit.expand,
-                    children: <Widget>[
-                      if (item.thumbnailUrl != null)
-                        Image.network(item.thumbnailUrl!, fit: BoxFit.cover)
-                      else
-                        Container(
-                          color: theme.colorScheme.surfaceContainerHigh,
-                          child: const Icon(Icons.music_note, size: 40),
-                        ),
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(12),
+                    child: Stack(
+                      fit: StackFit.expand,
+                      children: <Widget>[
+                        if (item.thumbnailUrl != null)
+                          Image.network(item.thumbnailUrl!, fit: BoxFit.cover)
+                        else
+                          Container(
+                            color: theme.colorScheme.surfaceContainerHigh,
+                            child: const Icon(Icons.music_note, size: 40),
+                          ),
                       Container(
                         decoration: const BoxDecoration(
                           gradient: LinearGradient(
@@ -739,6 +846,7 @@ class _TopPicksRow extends StatelessWidget {
                   ),
                 ),
               ),
+            ),
             ),
           );
         },
@@ -835,55 +943,57 @@ class _QuickPlayGrid extends StatelessWidget {
             _withSongMenu(
               item,
               onLongPress,
-              child: InkWell(
-                onTap: () => onTap(item),
-                borderRadius: BorderRadius.circular(10),
-                child: ClipRRect(
+              child: RepaintBoundary(
+                child: InkWell(
+                  onTap: () => onTap(item),
                   borderRadius: BorderRadius.circular(10),
-                  child: Stack(
-                    fit: StackFit.expand,
-                    children: <Widget>[
-                      if (item.thumbnailUrl != null)
-                        Image.network(item.thumbnailUrl!, fit: BoxFit.cover)
-                      else
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(10),
+                    child: Stack(
+                      fit: StackFit.expand,
+                      children: <Widget>[
+                        if (item.thumbnailUrl != null)
+                          Image.network(item.thumbnailUrl!, fit: BoxFit.cover)
+                        else
+                          Container(
+                            color: Theme.of(context)
+                                .colorScheme
+                                .surfaceContainerHigh,
+                            child: const Icon(Icons.music_note, size: 40),
+                          ),
                         Container(
-                          color: Theme.of(context)
-                              .colorScheme
-                              .surfaceContainerHigh,
-                          child: const Icon(Icons.music_note, size: 40),
-                        ),
-                      Container(
-                        decoration: const BoxDecoration(
-                          gradient: LinearGradient(
-                            begin: Alignment.topCenter,
-                            end: Alignment.bottomCenter,
-                            colors: <Color>[
-                              Colors.transparent,
-                              Color(0x99000000),
-                            ],
-                            stops: <double>[0.45, 1.0],
+                          decoration: const BoxDecoration(
+                            gradient: LinearGradient(
+                              begin: Alignment.topCenter,
+                              end: Alignment.bottomCenter,
+                              colors: <Color>[
+                                Colors.transparent,
+                                Color(0x99000000),
+                              ],
+                              stops: <double>[0.45, 1.0],
+                            ),
                           ),
                         ),
-                      ),
-                      Align(
-                        alignment: Alignment.bottomLeft,
-                        child: Padding(
-                          padding: const EdgeInsets.fromLTRB(8, 0, 8, 7),
-                          child: Text(
-                            item.title,
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                            style: Theme.of(context).textTheme.labelLarge
-                                ?.copyWith(
-                                  color: Colors.white,
-                                  fontSize: 13,
-                                  height: 1.2,
-                                  fontWeight: FontWeight.w600,
-                                ),
+                        Align(
+                          alignment: Alignment.bottomLeft,
+                          child: Padding(
+                            padding: const EdgeInsets.fromLTRB(8, 0, 8, 7),
+                            child: Text(
+                              item.title,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: Theme.of(context).textTheme.labelLarge
+                                  ?.copyWith(
+                                    color: Colors.white,
+                                    fontSize: 13,
+                                    height: 1.2,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                            ),
                           ),
                         ),
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
                 ),
               ),
@@ -925,15 +1035,17 @@ class _YtmList extends StatelessWidget {
                 horizontal: 20,
                 vertical: 4,
               ),
-              leading: ClipRRect(
-                borderRadius: BorderRadius.circular(8),
-                child: Container(
-                  width: 48,
-                  height: 48,
-                  color: theme.colorScheme.surfaceContainerHigh,
-                  child: item.thumbnailUrl != null
-                      ? Image.network(item.thumbnailUrl!, fit: BoxFit.cover)
-                      : const Icon(Icons.music_note),
+              leading: RepaintBoundary(
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(8),
+                  child: Container(
+                    width: 48,
+                    height: 48,
+                    color: theme.colorScheme.surfaceContainerHigh,
+                    child: item.thumbnailUrl != null
+                        ? Image.network(item.thumbnailUrl!, fit: BoxFit.cover)
+                        : const Icon(Icons.music_note),
+                  ),
                 ),
               ),
               title: Text(

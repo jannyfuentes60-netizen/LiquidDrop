@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:math' as math;
+import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -17,14 +18,29 @@ import '../../widgets/mornye_sheet.dart';
 /// (`player_lyrics.dart`, `player_lyrics_word_sweep.dart`,
 /// `player_lyrics_line_style.dart`, `synced_lyrics_scroll.dart`).
 ///
-/// Tipografía Mornye: **34 sp Bold (w700), lineHeight 1.4**
-/// (`_mornyeLyricFontSize`, `lyricsLineHeight`), padding vertical
-/// **10 dp** por fila (`lyricsLinePaddingV`), lista con inset
-/// horizontal **36 dp** (28 + 8) y arriba `focusInset` = 6% de la
-/// altura clamped 16–48. Línea vacía: hueco de 24 dp. Activa **1.0**,
-/// inactiva **0.48** con escala **0.96** (`_LyricFocusScale` +
+/// Tipografía Mornye: **34 sp Bold (w700), lineHeight 1.3**
+/// (tema Mornye `lyricsLineHeight: 1.3`; el token nuestro
+/// `MornyePlayer.lyricLineHeight` dice 1.4 y está mal, pero no es de
+/// este frente — aquí va la constante local `_lyricLineHeight`),
+/// padding vertical **10 dp** por fila (`lyricsLinePaddingV`), lista
+/// con inset horizontal **36 dp** (28 + 8) y arriba `focusInset` = 6%
+/// de la altura clamped 16–48. Línea vacía: hueco de 24 dp. Activa
+/// **1.0**, inactiva **0.48** con escala **0.96** (`_LyricFocusScale` +
 /// `AnimatedOpacity`); sin tiempos (letra plana) todas a 1.0 — en
 /// Mornye el 0.48 solo tiene sentido cuando hay una línea activa.
+///
+/// El 0.48 lo pone SOLO el padre (`AnimatedOpacity`): la línea
+/// inactiva pinta a alfa 1.0 por dentro. La 3.3 ponía 0.45 dentro
+/// además del 0.48 del padre (0.48 × 0.45 ≈ 0.22 efectivo) y la
+/// letra quedaba casi ilegible; Mornye pone 0.48 plano
+/// (`player_lyrics.dart:1499`).
+///
+/// Desenfoque por distancia (Mornye `LyricBlur`, solo con vidrio
+/// FULL): la activa y la de foco (lead) no se desenfocan; las demás
+/// sigma 2.4 (distancia 1) / 3.6 (distancia 2) / 4.8 (≥3 o sin línea
+/// activa), fuerza 1.0, animado 420 ms easeInOutCubic al cambiar el
+/// foco. Ese desenfoque —no la opacidad— es el "atenuado progresivo"
+/// que se ve en el vídeo.
 ///
 /// Mecanismo de letra (Mornye, `player_lyrics.dart:504-730`):
 /// * **Timer en el límite** (`_scheduleNextLine`): dispara en el
@@ -76,6 +92,12 @@ import '../../widgets/mornye_sheet.dart';
 /// * Botón ⋯ flotante de opciones de letra (círculo de vidrio 44 dp):
 ///   se auto-oculta a los **5 s** y queda un **punto mínimo** (28 dp);
 ///   menú solo con acciones reales: **Copiar letra / Compartir letra**.
+
+/// Altura de línea de la letra (Mornye tema `lyricsLineHeight: 1.3`).
+/// El token `MornyePlayer.lyricLineHeight` dice 1.4 y está mal, pero
+/// no es de este frente: aquí va esta constante local.
+const _lyricLineHeight = 1.3;
+
 class SyncedLyricsView extends ConsumerStatefulWidget {
   const SyncedLyricsView({
     super.key,
@@ -336,6 +358,20 @@ class _SyncedLyricsViewState extends ConsumerState<SyncedLyricsView> {
     });
   }
 
+  /// Sigma de desenfoque por distancia (Mornye `LyricBlur`): 0 en la
+  /// activa y en la de foco (lead), 2.4 / 3.6 / 4.8 según la distancia
+  /// al foco, 4.8 si no hay foco. Solo con vidrio FULL y letra con
+  /// tiempos; fuerza 1.0 (la de Mornye por defecto).
+  double _distanceBlurSigma(int index, bool isActive, bool glassFull) {
+    if (!glassFull) return 0;
+    if (isActive || index == _focusIndex) return 0;
+    if (_focusIndex < 0) return 4.8;
+    final distance = (index - _focusIndex).abs();
+    if (distance == 1) return 2.4;
+    if (distance == 2) return 3.6;
+    return 4.8;
+  }
+
   @override
   Widget build(BuildContext context) {
     // Ancla del reloj + re-arme del timer en CADA reporte del host
@@ -403,15 +439,26 @@ class _SyncedLyricsViewState extends ConsumerState<SyncedLyricsView> {
           });
         }
         final lines = result.lines;
-        final player = ref.watch(playerStateProvider);
+        // Rebuild acotado: el ticker del reproductor (~250 ms) solo
+        // reconstruye la letra cuando cambia uno de estos tres
+        // booleanos (cargando / buffering / empezó a sonar). La
+        // posición viva la lleva el reloj de 50 ms (`_clock`) y el
+        // timer de límite de línea, no este watch: antes el watch
+        // entero reconstruía toda la lista en cada reporte.
+        final (isLoadingStream, isBuffering, hasPosition) = ref.watch(
+          playerStateProvider.select(
+            (p) => (p.isLoadingStream, p.isBuffering, p.positionMs > 0),
+          ),
+        );
         final glassFull = ref.watch(glassModeProvider) == GlassMode.full;
         final hasTiming = _hasTiming(lines);
         // Mientras carga/buffering, la activa es -1 (ninguna); tampoco
         // empieza hasta que suena o la posición > 0.
         final active =
             !hasTiming ||
-                (player.isLoadingStream || player.isBuffering) ||
-                (!_hasStarted && player.positionMs <= 0)
+                isLoadingStream ||
+                isBuffering ||
+                (!_hasStarted && !hasPosition)
             ? -1
             : _activeIndex;
         final viewportHeight = MediaQuery.sizeOf(context).height;
@@ -421,7 +468,7 @@ class _SyncedLyricsViewState extends ConsumerState<SyncedLyricsView> {
         // foco que las demás (Mornye).
         final bottomPadding =
             (viewportHeight -
-                    (MornyePlayer.lyricFontSize * MornyePlayer.lyricLineHeight +
+                    (MornyePlayer.lyricFontSize * _lyricLineHeight +
                         MornyePlayer.lyricPaddingV * 2) -
                     focusInset)
                 .clamp(focusInset, double.infinity);
@@ -462,7 +509,6 @@ class _SyncedLyricsViewState extends ConsumerState<SyncedLyricsView> {
                       : _LyricLineRow(
                           line: line,
                           isActive: isActive,
-                          hasTiming: hasTiming,
                           clock: _clock,
                           glassFull: glassFull,
                         );
@@ -473,8 +519,21 @@ class _SyncedLyricsViewState extends ConsumerState<SyncedLyricsView> {
                     ),
                     child: row,
                   );
+                  // Desenfoque por distancia (Mornye `LyricBlur`): la
+                  // activa y la de foco van nítidas; las demás se
+                  // desenfocan según lo lejos que estén del foco.
+                  // Solo con vidrio FULL y letra con tiempos.
+                  final blurredRow = _LyricDistanceBlur(
+                    sigma: hasTiming
+                        ? _distanceBlurSigma(index, isActive, glassFull)
+                        : 0,
+                    child: paddedRow,
+                  );
                   // Opacidad Mornye: activa 1, inactiva 0.48, escala
-                  // 0.96; sin tiempos todas a 1.0. Tap en línea → seek;
+                  // 0.96; sin tiempos todas a 1.0. La opacidad la
+                  // pone SOLO este padre: la fila pinta a alfa 1.0
+                  // por dentro (doble atenuado corregido, ver
+                  // `_LyricLineRow`). Tap en línea → seek;
                   // long-press → copiar esa línea.
                   final opacity = !hasTiming
                       ? 1.0
@@ -504,7 +563,7 @@ class _SyncedLyricsViewState extends ConsumerState<SyncedLyricsView> {
                         alignment: Alignment.centerLeft,
                         duration: MornyeMotion.panelMotion.duration,
                         curve: Curves.easeOutCubic,
-                        child: paddedRow,
+                        child: blurredRow,
                       ),
                     ),
                   );
@@ -653,24 +712,55 @@ class _NoLyrics extends StatelessWidget {
   }
 }
 
-/// Una línea de letra: **34 sp Bold, lineHeight 1.4** (Mornye
-/// `_primaryLyricStyle`). La activa se distingue por alfa y barrido,
-/// no por tamaño. La opacidad la pone el padre; aquí solo va el
-/// estilo: activa plena, inactiva sin tiempos por palabra a 0.45
-/// (palabra aún no cantada), base tenue de la activa con barrido a
-/// 0.40 (Mornye pending).
+/// Desenfoque por distancia de una línea (Mornye `LyricBlur`,
+/// simplificado): el sigma objetivo se anima 420 ms easeInOutCubic
+/// al cambiar el foco (`TweenAnimationBuilder` arranca desde el
+/// valor actual, así que no salta). Mientras el valor es 0 no hay
+/// filtro: la línea pinta directa. Con sigma > 0 el `ImageFiltered`
+/// vive dentro de un `RepaintBoundary`, así el desenfoque no vuelve
+/// a correrse al hacer scroll (Mornye rasteriza al asentarse; aquí
+/// el límite lo ponen el boundary y que el sigma solo cambia al
+/// cambiar de foco).
+class _LyricDistanceBlur extends StatelessWidget {
+  const _LyricDistanceBlur({required this.sigma, required this.child});
+
+  final double sigma;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    return TweenAnimationBuilder<double>(
+      tween: Tween(end: sigma),
+      duration: const Duration(milliseconds: 420),
+      curve: Curves.easeInOutCubic,
+      child: RepaintBoundary(child: child),
+      builder: (context, value, child) {
+        if (value <= 0.01) return child!;
+        return ImageFiltered(
+          imageFilter: ui.ImageFilter.blur(sigmaX: value, sigmaY: value),
+          child: child!,
+        );
+      },
+    );
+  }
+}
+
+/// Una línea de letra: **34 sp Bold, lineHeight 1.3** (Mornye
+/// `_primaryLyricStyle`, tema `lyricsLineHeight: 1.3`). La activa se
+/// distingue por alfa y barrido, no por tamaño. La opacidad la pone
+/// el padre (0.48 en inactivas); aquí la inactiva pinta a alfa 1.0 —
+/// el 0.45 de la 3.3 duplicaba el atenuado. La activa con barrido
+/// lleva base tenue a 0.40 (Mornye) y las palabras cantadas a 1.0.
 class _LyricLineRow extends StatelessWidget {
   const _LyricLineRow({
     required this.line,
     required this.isActive,
-    required this.hasTiming,
     required this.clock,
     required this.glassFull,
   });
 
   final LyricLine line;
   final bool isActive;
-  final bool hasTiming;
   final ValueListenable<int> clock;
   final bool glassFull;
 
@@ -680,17 +770,15 @@ class _LyricLineRow extends StatelessWidget {
       fontSize: MornyePlayer.lyricFontSize,
       color: theme.colorScheme.onSurface.withValues(alpha: alpha),
       fontWeight: FontWeight.w700,
-      height: MornyePlayer.lyricLineHeight,
+      height: _lyricLineHeight,
     );
   }
 
   @override
   Widget build(BuildContext context) {
     if (!isActive || line.words.isEmpty) {
-      return Text(
-        line.text,
-        style: _baseStyle(context, alpha: isActive ? 1.0 : 0.45),
-      );
+      // Inactiva: alfa 1.0 por dentro; el 0.48 lo pone el padre.
+      return Text(line.text, style: _baseStyle(context, alpha: 1.0));
     }
     return ValueListenableBuilder<int>(
       valueListenable: clock,
@@ -783,14 +871,35 @@ class _WordSweepPainter extends CustomPainter {
     return word.startMs + 650;
   }
 
-  @override
-  void paint(Canvas canvas, Size size) {
+  /// Layout de una sola entrada: el layout (TextPainters de cada
+  /// palabra y sus rectángulos) solo depende de (línea, ancho,
+  /// estilos); la posición solo mueve el clip y el lift. Sin caché,
+  /// cada tick de 50 ms re-maquetaba la línea entera y cada palabra
+  /// — el trabajo más pesado por fotograma de la letra. El glow no
+  /// se cachea: su estilo lleva la fuerza del momento.
+  static _SweepLayout? _cachedLayout;
+
+  _SweepLayout _layoutFor(double width) {
+    final cached = _cachedLayout;
+    if (cached != null &&
+        identical(cached.line, line) &&
+        cached.width == width &&
+        cached.dimStyle == dimStyle &&
+        cached.brightStyle == brightStyle) {
+      return cached;
+    }
+    final layout = _buildLayout(width);
+    _cachedLayout = layout;
+    return layout;
+  }
+
+  _SweepLayout _buildLayout(double width) {
     final text = line.text;
     final layout = TextPainter(
       text: TextSpan(text: text, style: dimStyle),
       textDirection: TextDirection.ltr,
       maxLines: 10,
-    )..layout(maxWidth: size.width);
+    )..layout(maxWidth: width);
     // Rangos de cada palabra dentro de line.text, en orden.
     var cursor = 0;
     final wordPainters = <TextPainter?>[];
@@ -824,6 +933,23 @@ class _WordSweepPainter extends CustomPainter {
       );
       wordEnds.add(_wordEndMs(i));
     }
+    return _SweepLayout(
+      line: line,
+      width: width,
+      dimStyle: dimStyle,
+      brightStyle: brightStyle,
+      wordPainters: wordPainters,
+      wordRects: wordRects,
+      wordEnds: wordEnds,
+    );
+  }
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final sweep = _layoutFor(size.width);
+    final wordPainters = sweep.wordPainters;
+    final wordRects = sweep.wordRects;
+    final wordEnds = sweep.wordEnds;
     // 1) Glow: halo desenfocado detrás de las palabras largas que se
     // están cantando (o hasta 500 ms después), solo vidrio FULL.
     if (glassFull) {
@@ -916,4 +1042,28 @@ class _WordSweepPainter extends CustomPainter {
   bool shouldRepaint(_WordSweepPainter oldDelegate) {
     return oldDelegate.positionMs != positionMs || oldDelegate.line != line;
   }
+}
+
+/// Layout cacheado del barrido por palabra: los TextPainters de cada
+/// palabra, sus rectángulos y sus fines efectivos. La clave es
+/// (línea por identidad, ancho, estilos): si cambia la línea, el
+/// ancho o el estilo, se reconstruye una sola vez.
+class _SweepLayout {
+  _SweepLayout({
+    required this.line,
+    required this.width,
+    required this.dimStyle,
+    required this.brightStyle,
+    required this.wordPainters,
+    required this.wordRects,
+    required this.wordEnds,
+  });
+
+  final LyricLine line;
+  final double width;
+  final TextStyle dimStyle;
+  final TextStyle brightStyle;
+  final List<TextPainter?> wordPainters;
+  final List<Rect> wordRects;
+  final List<int> wordEnds;
 }

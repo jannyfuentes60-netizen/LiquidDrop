@@ -12,7 +12,8 @@ import '../../widgets/mornye_menu.dart';
 /// Descargas (= Biblioteca): vista general de Mornye + lista de descargas.
 ///
 /// Diseño de la biblioteca de Mornye (verificado contra
-/// mornyeapp/Mornye, clon fresco 2026-12-09):
+/// mornyeapp/Mornye, clon fresco 2026-12-09, y contra los fotogramas
+/// del video original):
 /// - Cabecera grande de pestaña (`AppSliverHeader.tabRoot`,
 ///   `lib/widgets/app_sliver_header.dart`): título `titleLarge` (22),
 ///   contenido alineado al margen de página 20
@@ -22,7 +23,19 @@ import '../../widgets/mornye_menu.dart';
 ///   altura 51, icono 26, gap 13, etiqueta 17, chevron 18
 ///   `onSurfaceVariant` 0.6, padding interno 12 (así la fila se alinea
 ///   al margen 20 con un padding exterior de 8), badge con el conteo
-///   antes del chevron en la fila de Descargas.
+///   antes del chevron en la fila de Descargas. Orden exacto del
+///   video: Listas de reproducción, Artistas, Álbumes, Canciones,
+///   Genres, Folders, Descargas, Open audio.
+/// - "Agregados recientemente": cuadrícula de 2 columnas
+///   (`_buildAlbumGrid`, mornye_library_screen.dart:908-955: ~160 pt,
+///   gap 20, mainAxisSpacing 16) con las descargas COMPLETED reales
+///   del host (Room, vía EventChannel).
+/// - Lista de Descargas del video: encabezado "Descargando (N)" en
+///   rojo, fila con anillo de progreso sobre la portada
+///   ("Se están recuperando los metad…" con 0%, "Descargando… N%" con
+///   progreso), botón rojo de parar. Sin bytes en el modelo Dart
+///   (el host no los mapea), el "0.5 MB / 2.5 MB" del video no se
+///   puede mostrar: solo el porcentaje.
 /// - Filas de álbum (`_buildAlbumTile`, mornye_library_screen.dart:1769):
 ///   portada 48 radio 8, título 16, subtítulo 14 `onSurfaceVariant`,
 ///   filas alineadas al margen 20.
@@ -30,35 +43,64 @@ import '../../widgets/mornye_menu.dart';
 ///   `onSurfaceVariant`, gap 16, título `titleLarge` 22 w700, mensaje
 ///   gap 8, `bodyLarge` 17 `onSurfaceVariant`, padding 24.
 ///
+/// 90 fps: la pantalla solo observa el `downloadsProvider` con
+/// `select` a valores estables (el estado vista: loading/error/
+/// empty/data, y el conteo de activas), así los ticks de progreso
+/// NO reconstruyen los slivers. La cuadrícula y la lista se suscriben
+/// por su cuenta al EventChannel y solo hacen `setState` cuando
+/// cambia lo que muestran: la cuadrícula solo cuando cambia el
+/// conjunto de completadas, la lista solo cuando cambia la lista de
+/// ids o algún estado, y cada fila solo cuando cambia SU descarga.
+/// Cada portada va en `RepaintBoundary` con `ValueKey` por id.
+///
 /// Qué está completo y qué queda para la fase 4 (biblioteca local):
-/// - COMPLETO: las filas de sección de la vista general y la lista de
-///   descargas (la sección "Descargas" de Mornye, con su badge de
-///   descargas activas y su menú contextual: Reproducir / Cancelar).
-/// - PENDIENTE FASE 4 (anotado, no inventado): la cuadrícula de álbumes
-///   de la vista general (~160 pt, 2 columnas en teléfono, gap 20,
-///   mornye_library_screen.dart:908-955) necesita los álbumes locales,
-///   que hoy no existen en Flutter. Tampoco existen las páginas de
-///   Canciones, Álbumes, Artistas, Listas, Géneros ni Carpetas: sus
-///   filas están visibles (para que la vista general se vea como la de
-///   Mornye) pero avisan que llegan con la biblioteca local en vez de
-///   abrir una página vacía o inventar contenido. Al migrar, la
-///   biblioteca interna (Room) NO se traspasa de la app Kotlin: la
-///   primera vez se escanean los archivos ya descargados en
-///   `Music/PocoyiTUBE Music` (carpeta pública compartida).
+/// - COMPLETO: las filas de sección de la vista general, la
+///   cuadrícula de Agregados recientemente (descargas completadas) y
+///   la lista de descargas (con su badge de descargas activas y su
+///   menú contextual: Reproducir / Cancelar).
+/// - PENDIENTE FASE 4 (anotado, no inventado): las páginas de
+///   Canciones, Álbumes, Artistas, Listas, Géneros, Carpetas y "Open
+///   audio": sus filas están visibles (para que la vista general se
+///   vea como la de Mornye) pero avisan que llegan con la biblioteca
+///   local en vez de abrir una página vacía o inventar contenido. Al
+///   migrar, la biblioteca interna (Room) NO se traspasa de la app
+///   Kotlin: la primera vez se escanean los archivos ya descargados
+///   en `Music/PocoyiTUBE Music` (carpeta pública compartida).
 /// - PENDIENTE FASE 4: borrar y reintentar una descarga. El host hoy
 ///   solo expone `cancelDownload`; no hay método de borrado ni de
 ///   reintento, así que el menú no los ofrece (no se simulan).
+/// - PENDIENTE (host): `startDownload` y `cancelDownload` todavía no
+///   existen en el Kotlin (MainActivity no los tiene en su `when`):
+///   la hoja de descarga avisa cuando la llamada no arranca nada, y
+///   el botón de parar hace la llamada que hoy es no-op hasta que el
+///   host la implemente.
 class DownloadsScreen extends ConsumerWidget {
   const DownloadsScreen({super.key});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final downloadsAsync = ref.watch(downloadsProvider);
-    final activeCount =
-        downloadsAsync.value
-            ?.where((d) => d.status == 'DOWNLOADING' || d.status == 'QUEUED')
-            .length ??
-        0;
+    // Solo el estado de la vista (loading/error/empty/data): un tick
+    // de progreso no cambia este String, así que no reconstruye nada.
+    final viewState = ref.watch(
+      downloadsProvider.select(
+        (async) => async.when(
+          data: (items) => items.isEmpty ? 'empty' : 'data',
+          loading: () => 'loading',
+          error: (_, _) => 'error',
+        ),
+      ),
+    );
+    final activeCount = ref.watch(
+      downloadsProvider.select(
+        (async) =>
+            async.value
+                ?.where(
+                  (d) => d.status == 'DOWNLOADING' || d.status == 'QUEUED',
+                )
+                .length ??
+            0,
+      ),
+    );
     // Ancla de la lista de descargas: la fila "Descargas" de la vista
     // general baja hasta aquí.
     final downloadsKey = GlobalKey();
@@ -86,80 +128,25 @@ class DownloadsScreen extends ConsumerWidget {
             },
           ),
         ),
-        downloadsAsync.when(
-          data: (downloads) {
-            if (downloads.isEmpty) {
-              return const SliverFillRemaining(
-                hasScrollBody: false,
-                child: _EmptyDownloads(),
-              );
-            }
-            return SliverList(
-              delegate: SliverChildBuilderDelegate((context, index) {
-                if (index == 0) {
-                  return _DownloadsHeader(key: downloadsKey);
-                }
-                final item = downloads[index - 1];
-                final playable =
-                    item.status == 'COMPLETED' &&
-                    item.filePath != null &&
-                    item.filePath!.isNotEmpty;
-                return _DownloadRow(
-                  item: item,
-                  playable: playable,
-                  onTap: playable
-                      ? () {
-                          ref
-                              .read(hostChannelProvider)
-                              .playStream(
-                                MediaItem(
-                                  id: 'local:${item.id}',
-                                  title: item.title,
-                                  channel: item.channel,
-                                  thumbnailUrl: item.thumbnailUrl,
-                                  webpageUrl: item.filePath,
-                                  isLocal: true,
-                                ),
-                              );
-                        }
-                      : null,
-                );
-              }, childCount: downloads.length + 1),
-            );
-          },
-          loading: () => const SliverFillRemaining(
+        switch (viewState) {
+          'loading' => const SliverFillRemaining(
             hasScrollBody: false,
             child: Center(child: CircularProgressIndicator()),
           ),
-          error: (error, _) => SliverFillRemaining(
+          'error' => const SliverFillRemaining(
             hasScrollBody: false,
-            child: Center(child: Text('Error: $error')),
+            child: Center(child: Text('No se pudieron cargar las descargas.')),
           ),
-        ),
+          'empty' => const SliverFillRemaining(
+            hasScrollBody: false,
+            child: _EmptyDownloads(),
+          ),
+          _ => _RecentlyAddedSection(key: const ValueKey('recently-added')),
+        },
+        if (viewState == 'data') ...<Widget>[
+          _DownloadsListSection(downloadsKey: downloadsKey),
+        ],
       ],
-    );
-  }
-}
-
-/// Encabezado de la lista de descargas (ancla de la fila "Descargas").
-class _DownloadsHeader extends StatelessWidget {
-  const _DownloadsHeader({super.key});
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(20, 16, 20, 12),
-      child: Semantics(
-        header: true,
-        child: Text(
-          'Descargas',
-          style: theme.textTheme.titleMedium?.copyWith(
-            color: theme.colorScheme.onSurface,
-            fontWeight: FontWeight.w600,
-          ),
-        ),
-      ),
     );
   }
 }
@@ -210,12 +197,13 @@ class _EmptyDownloads extends StatelessWidget {
 }
 
 /// Filas de sección de la vista general de Mornye
-/// (`MornyeLibrarySectionRow`): Canciones, Álbumes, Artistas, Listas,
-/// Géneros, Carpetas y Descargas (con badge de activas).
+/// (`MornyeLibrarySectionRow`): orden exacto del video: Listas de
+/// reproducción, Artistas, Álbumes, Canciones, Genres, Folders,
+/// Descargas (con badge de activas) y Open audio.
 ///
-/// Solo "Descargas" tiene datos reales hoy: baja a la lista. Las demás
-/// avisan que llegan con la biblioteca local (fase 4); no abren páginas
-/// vacías ni inventan contenido.
+/// Solo "Descargas" tiene datos reales hoy: baja a la lista. Las
+/// demás avisan que llegan con la biblioteca local (fase 4); no abren
+/// páginas vacías ni inventan contenido.
 class _LibraryOverviewRows extends StatelessWidget {
   const _LibraryOverviewRows({
     required this.activeDownloads,
@@ -225,15 +213,24 @@ class _LibraryOverviewRows extends StatelessWidget {
   final int activeDownloads;
   final VoidCallback onOpenDownloads;
 
-  static const List<({IconData icon, String label, bool phase4})> _rows =
-      <({IconData icon, String label, bool phase4})>[
-        (icon: CupertinoIcons.music_note, label: 'Canciones', phase4: true),
-        (icon: CupertinoIcons.square_stack, label: 'Álbumes', phase4: true),
-        (icon: CupertinoIcons.person, label: 'Artistas', phase4: true),
-        (icon: CupertinoIcons.music_note_list, label: 'Listas', phase4: true),
-        (icon: CupertinoIcons.tag, label: 'Géneros', phase4: true),
-        (icon: CupertinoIcons.folder, label: 'Carpetas', phase4: true),
+  static const List<({IconData icon, String label})> _rows =
+      <({IconData icon, String label})>[
+        (icon: CupertinoIcons.music_note_list, label: 'Listas de reproducción'),
+        (icon: CupertinoIcons.mic, label: 'Artistas'),
+        (icon: CupertinoIcons.square_stack, label: 'Álbumes'),
+        (icon: CupertinoIcons.music_note, label: 'Canciones'),
+        (icon: CupertinoIcons.tag, label: 'Genres'),
+        (icon: CupertinoIcons.folder, label: 'Folders'),
       ];
+
+  void _phase4Notice(BuildContext context, String label) {
+    HapticFeedback.selectionClick();
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text('$label: llega con la biblioteca local (fase 4).'),
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -246,17 +243,7 @@ class _LibraryOverviewRows extends StatelessWidget {
             _LibrarySectionRow(
               icon: row.icon,
               label: row.label,
-              onOpen: () {
-                HapticFeedback.selectionClick();
-                ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(
-                    content: Text(
-                      '${row.label}: llega con la biblioteca local '
-                      '(fase 4).',
-                    ),
-                  ),
-                );
-              },
+              onOpen: () => _phase4Notice(context, row.label),
             ),
           _LibrarySectionRow(
             icon: CupertinoIcons.arrow_down_circle,
@@ -266,6 +253,11 @@ class _LibraryOverviewRows extends StatelessWidget {
               HapticFeedback.selectionClick();
               onOpenDownloads();
             },
+          ),
+          _LibrarySectionRow(
+            icon: CupertinoIcons.folder_open,
+            label: 'Open audio',
+            onOpen: () => _phase4Notice(context, 'Open audio'),
           ),
         ],
       ),
@@ -331,55 +323,398 @@ class _LibrarySectionRow extends StatelessWidget {
   }
 }
 
-/// Una descarga: portada 48 radio 8, título 16, subtítulo 14
-/// `onSurfaceVariant`, alineada al margen de página 20 (Mornye
-/// `_buildAlbumTile`, mornye_library_screen.dart:1769).
+/// "Agregados recientemente": cuadrícula de 2 columnas con las
+/// descargas COMPLETED reales del host (Mornye `_buildAlbumGrid`:
+/// ~160 pt, gap 20, mainAxisSpacing 16; título 2 líneas + artista
+/// debajo de la portada).
 ///
-/// Long-press o el botón "•••" abre su menú contextual de vidrio
-/// (Reproducir / Cancelar descarga / Ver error). Borrar y reintentar
-/// no existen en el host todavía (fase 4), así que no se ofrecen.
-class _DownloadRow extends ConsumerWidget {
-  const _DownloadRow({
+/// Rebuild acotado: se suscribe por su cuenta al EventChannel de
+/// descargas y solo hace `setState` cuando cambia el conjunto de
+/// completadas (sus ids). Un tick de progreso de una descarga activa
+/// no toca esta cuadrícula. Sin completadas, la sección no ocupa
+/// nada.
+class _RecentlyAddedSection extends ConsumerStatefulWidget {
+  const _RecentlyAddedSection({super.key});
+
+  @override
+  ConsumerState<_RecentlyAddedSection> createState() =>
+      _RecentlyAddedSectionState();
+}
+
+class _RecentlyAddedSectionState extends ConsumerState<_RecentlyAddedSection> {
+  StreamSubscription<List<DownloadEntity>>? _subscription;
+  List<DownloadEntity> _completed = const <DownloadEntity>[];
+  String _signature = '';
+
+  @override
+  void initState() {
+    super.initState();
+    _subscription = ref
+        .read(hostChannelProvider)
+        .downloadsStream
+        .listen(_onDownloads, onError: (_) {});
+  }
+
+  @override
+  void dispose() {
+    _subscription?.cancel();
+    super.dispose();
+  }
+
+  void _onDownloads(List<DownloadEntity> items) {
+    final completed = items
+        .where((d) => d.status == 'COMPLETED')
+        .toList(growable: false);
+    final signature = completed.map((d) => d.id).join(',');
+    if (signature == _signature) return;
+    _signature = signature;
+    if (!mounted) return;
+    setState(() => _completed = completed);
+  }
+
+  void _play(DownloadEntity item) {
+    if (item.filePath == null || item.filePath!.isEmpty) return;
+    ref
+        .read(hostChannelProvider)
+        .playStream(
+          MediaItem(
+            id: 'local:${item.id}',
+            title: item.title,
+            channel: item.channel,
+            thumbnailUrl: item.thumbnailUrl,
+            webpageUrl: item.filePath,
+            isLocal: true,
+          ),
+        );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_completed.isEmpty) {
+      return const SliverToBoxAdapter(child: SizedBox.shrink());
+    }
+    final theme = Theme.of(context);
+    final width = MediaQuery.sizeOf(context).width;
+    // 2 columnas, margen 20, gap 20 (Mornye): portada cuadrada +
+    // título (2 líneas) + artista.
+    final tileWidth = (width - 40 - 20) / 2;
+    final aspectRatio = tileWidth / (tileWidth + 64);
+    return SliverToBoxAdapter(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 16, 20, 12),
+            child: Text(
+              'Agregados recientemente',
+              style: theme.textTheme.titleMedium?.copyWith(
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 20),
+            child: GridView.builder(
+              shrinkWrap: true,
+              physics: const NeverScrollableScrollPhysics(),
+              gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                crossAxisCount: 2,
+                crossAxisSpacing: 20,
+                mainAxisSpacing: 16,
+                childAspectRatio: aspectRatio,
+              ),
+              itemCount: _completed.length,
+              itemBuilder: (context, index) {
+                final item = _completed[index];
+                return _RecentlyAddedTile(
+                  key: ValueKey('recent-${item.id}'),
+                  item: item,
+                  onTap: () => _play(item),
+                );
+              },
+            ),
+          ),
+          const SizedBox(height: 8),
+        ],
+      ),
+    );
+  }
+}
+
+/// Una celda de "Agregados recientemente": portada con radio 12,
+/// título 16 w600 (2 líneas) y artista 14 tenue.
+class _RecentlyAddedTile extends StatelessWidget {
+  const _RecentlyAddedTile({
+    super.key,
     required this.item,
-    required this.playable,
     required this.onTap,
   });
 
   final DownloadEntity item;
-  final bool playable;
-  final VoidCallback? onTap;
+  final VoidCallback onTap;
 
-  Future<void> _showMenu(
-    BuildContext context,
-    WidgetRef ref,
-    Offset anchor,
-  ) async {
-    final failed = item.status == 'FAILED' || item.status == 'ERROR';
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: () {
+          HapticFeedback.selectionClick();
+          onTap();
+        },
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Expanded(
+              child: RepaintBoundary(
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(12),
+                  child: Container(
+                    width: double.infinity,
+                    color: theme.colorScheme.surfaceContainerHigh,
+                    child: item.thumbnailUrl != null
+                        ? Image.network(
+                            item.thumbnailUrl!,
+                            fit: BoxFit.cover,
+                            errorBuilder: (_, _, _) => Icon(
+                              Icons.music_note,
+                              color: theme.colorScheme.onSurfaceVariant,
+                            ),
+                          )
+                        : Icon(
+                            Icons.music_note,
+                            color: theme.colorScheme.onSurfaceVariant,
+                          ),
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              item.title,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+            ),
+            Text(
+              item.channel,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 14,
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// La lista de descargas (sección "Descargas" de Mornye).
+///
+/// Rebuild acotado: se suscribe por su cuenta al EventChannel y solo
+/// hace `setState` cuando cambia la lista de ids o el estado de
+/// alguna descarga. El progreso de cada fila lo maneja la propia
+/// fila ([_DownloadRow]), no esta lista.
+class _DownloadsListSection extends ConsumerStatefulWidget {
+  const _DownloadsListSection({required this.downloadsKey});
+
+  final GlobalKey downloadsKey;
+
+  @override
+  ConsumerState<_DownloadsListSection> createState() =>
+      _DownloadsListSectionState();
+}
+
+class _DownloadsListSectionState extends ConsumerState<_DownloadsListSection> {
+  StreamSubscription<List<DownloadEntity>>? _subscription;
+  List<DownloadEntity> _items = const <DownloadEntity>[];
+  String _signature = '';
+
+  @override
+  void initState() {
+    super.initState();
+    _subscription = ref
+        .read(hostChannelProvider)
+        .downloadsStream
+        .listen(_onDownloads, onError: (_) {});
+  }
+
+  @override
+  void dispose() {
+    _subscription?.cancel();
+    super.dispose();
+  }
+
+  void _onDownloads(List<DownloadEntity> items) {
+    final signature = items.map((d) => '${d.id}:${d.status}').join(',');
+    if (signature == _signature) return;
+    _signature = signature;
+    if (!mounted) return;
+    setState(() => _items = items);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final dark = theme.brightness == Brightness.dark;
+    final red = dark ? const Color(0xFFFF453A) : const Color(0xFFFF3B30);
+    final activeCount = _items
+        .where((d) => d.status == 'DOWNLOADING' || d.status == 'QUEUED')
+        .length;
+    return SliverList(
+      delegate: SliverChildBuilderDelegate((context, index) {
+        if (index == 0) {
+          return Padding(
+            key: widget.downloadsKey,
+            padding: const EdgeInsets.fromLTRB(20, 16, 20, 12),
+            child: Semantics(
+              header: true,
+              child: Text(
+                activeCount > 0 ? 'Descargando ($activeCount)' : 'Descargas',
+                style: theme.textTheme.titleMedium?.copyWith(
+                  color: activeCount > 0 ? red : theme.colorScheme.onSurface,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+          );
+        }
+        final item = _items[index - 1];
+        return _DownloadRow(key: ValueKey('download-${item.id}'), item: item);
+      }, childCount: _items.length + 1),
+    );
+  }
+}
+
+/// Una descarga: portada 48 radio 8, título 16, subtítulo 14
+/// `onSurfaceVariant`, alineada al margen de página 20 (Mornye
+/// `_buildAlbumTile`, mornye_library_screen.dart:1769).
+///
+/// Video: la descarga activa lleva el anillo de progreso SOBRE la
+/// portada (con el porcentaje dentro) y un botón rojo de parar a la
+/// derecha; la completada lleva el botón "•••". El subtítulo activo
+/// es "Se están recuperando los metad…" con 0% y "Descargando… N%"
+/// con progreso (los MB del video no se pueden mostrar: el modelo
+/// Dart no trae bytes).
+///
+/// Rebuild acotado por fila: se suscribe por su cuenta al
+/// EventChannel y solo hace `setState` cuando cambia SU descarga
+/// (progreso, estado o título). El resto de la lista no se entera.
+///
+/// Long-press o el botón "•••" abre su menú contextual de vidrio
+/// (Reproducir / Cancelar descarga / Ver error). Borrar y reintentar
+/// no existen en el host todavía (fase 4), así que no se ofrecen.
+class _DownloadRow extends ConsumerStatefulWidget {
+  const _DownloadRow({super.key, required this.item});
+
+  final DownloadEntity item;
+
+  @override
+  ConsumerState<_DownloadRow> createState() => _DownloadRowState();
+}
+
+class _DownloadRowState extends ConsumerState<_DownloadRow> {
+  StreamSubscription<List<DownloadEntity>>? _subscription;
+  late DownloadEntity _item;
+
+  @override
+  void initState() {
+    super.initState();
+    _item = widget.item;
+    _subscription = ref
+        .read(hostChannelProvider)
+        .downloadsStream
+        .listen(_onDownloads, onError: (_) {});
+  }
+
+  @override
+  void didUpdateWidget(covariant _DownloadRow oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    // La lista le pasa un ítem nuevo cuando cambia su firma: si trae
+    // datos más recientes que los de la suscripción propia, se adoptan.
+    if (widget.item.id != _item.id ||
+        widget.item.status != _item.status ||
+        widget.item.progress != _item.progress) {
+      _item = widget.item;
+    }
+  }
+
+  @override
+  void dispose() {
+    _subscription?.cancel();
+    super.dispose();
+  }
+
+  void _onDownloads(List<DownloadEntity> items) {
+    final next = items.where((d) => d.id == _item.id).firstOrNull;
+    if (next == null) return;
+    if (next.progress == _item.progress &&
+        next.status == _item.status &&
+        next.title == _item.title &&
+        next.filePath == _item.filePath &&
+        next.errorMessage == _item.errorMessage) {
+      return;
+    }
+    if (!mounted) return;
+    setState(() => _item = next);
+  }
+
+  bool get _active => _item.status == 'DOWNLOADING' || _item.status == 'QUEUED';
+
+  bool get _playable =>
+      _item.status == 'COMPLETED' &&
+      _item.filePath != null &&
+      _item.filePath!.isNotEmpty;
+
+  void _play() {
+    // Fase 3: una descarga completada suena como archivo
+    // local (pastilla de formato con datos reales).
+    ref
+        .read(hostChannelProvider)
+        .playStream(
+          MediaItem(
+            id: 'local:${_item.id}',
+            title: _item.title,
+            channel: _item.channel,
+            thumbnailUrl: _item.thumbnailUrl,
+            webpageUrl: _item.filePath,
+            isLocal: true,
+          ),
+        );
+  }
+
+  Future<void> _stop() async {
+    await ref.read(hostChannelProvider).cancelDownload(_item.id);
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+        .showSnackBar(const SnackBar(content: Text('Descarga cancelada')));
+  }
+
+  Future<void> _showMenu(Offset anchor) async {
+    final failed = _item.status == 'FAILED' || _item.status == 'ERROR';
     await showMornyeContextMenu<void>(
       context,
       anchor: anchor,
       groups: <List<MornyeMenuAction>>[
-        if (playable)
+        if (_playable)
           <MornyeMenuAction>[
             MornyeMenuAction(
               icon: CupertinoIcons.play_fill,
               label: 'Reproducir',
-              onPressed: onTap,
+              onPressed: _play,
             ),
           ],
-        if (item.status == 'DOWNLOADING' || item.status == 'QUEUED')
+        if (_active)
           <MornyeMenuAction>[
             MornyeMenuAction(
               icon: CupertinoIcons.xmark_circle,
               label: 'Cancelar descarga',
               destructive: true,
-              onPressed: () async {
-                await ref.read(hostChannelProvider).cancelDownload(item.id);
-                if (!context.mounted) return;
-                ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(content: Text('Descarga cancelada')),
-                );
-              },
+              onPressed: _stop,
             ),
           ],
         if (failed)
@@ -387,11 +722,11 @@ class _DownloadRow extends ConsumerWidget {
             MornyeMenuAction(
               icon: CupertinoIcons.exclamationmark_triangle,
               label: 'Ver error',
-              subtitle: item.errorMessage ?? 'La descarga falló.',
+              subtitle: _item.errorMessage ?? 'La descarga falló.',
               onPressed: () {
                 ScaffoldMessenger.of(context).showSnackBar(
                   SnackBar(
-                    content: Text(item.errorMessage ?? 'La descarga falló.'),
+                    content: Text(_item.errorMessage ?? 'La descarga falló.'),
                   ),
                 );
               },
@@ -401,67 +736,170 @@ class _DownloadRow extends ConsumerWidget {
     );
   }
 
+  String _subtitle() {
+    if (_item.status == 'DOWNLOADING') {
+      if (_item.progress <= 0) return 'Se están recuperando los metad…';
+      return 'Descargando… ${_item.progress}%';
+    }
+    if (_item.status == 'QUEUED') return 'En cola';
+    if (_item.status == 'FAILED' || _item.status == 'ERROR') {
+      return _item.errorMessage ?? 'La descarga falló.';
+    }
+    return _item.channel;
+  }
+
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final dark = theme.brightness == Brightness.dark;
+    final red = dark ? const Color(0xFFFF453A) : const Color(0xFFFF3B30);
     return GestureDetector(
       onLongPressStart: (details) =>
-          _showMenu(context, ref, details.globalPosition),
-      child: ListTile(
-        contentPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 4),
-        leading: ClipRRect(
-          borderRadius: BorderRadius.circular(8),
-          child: Container(
-            width: 48,
-            height: 48,
-            color: theme.colorScheme.surfaceContainerHigh,
-            child: item.thumbnailUrl != null
-                ? Image.network(item.thumbnailUrl!, fit: BoxFit.cover)
-                : const Icon(Icons.music_note),
-          ),
-        ),
-        title: Text(
-          item.title,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: const TextStyle(fontSize: 16),
-        ),
-        subtitle: Text(
-          '${item.channel} · ${item.status}',
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: TextStyle(
-            fontSize: 14,
-            color: theme.colorScheme.onSurfaceVariant,
-          ),
-        ),
-        trailing: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            if (item.status == 'DOWNLOADING')
-              SizedBox(
-                width: 24,
-                height: 24,
-                child: CircularProgressIndicator(value: item.progress / 100),
-              ),
-            IconButton(
-              icon: const Icon(CupertinoIcons.ellipsis, size: 22),
-              tooltip: 'Opciones',
-              onPressed: () {
-                final box = context.findRenderObject();
-                final anchor = box is RenderBox
-                    ? box.localToGlobal(
-                        Offset(box.size.width - 24, box.size.height / 2),
-                      )
-                    : Offset(MediaQuery.sizeOf(context).width - 32, 100);
-                unawaited(_showMenu(context, ref, anchor));
-              },
+          unawaited(_showMenu(details.globalPosition)),
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          onTap: _playable ? _play : null,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 4),
+            child: Row(
+              children: <Widget>[
+                RepaintBoundary(
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(8),
+                    child: SizedBox(
+                      width: 48,
+                      height: 48,
+                      child: Stack(
+                        fit: StackFit.expand,
+                        children: <Widget>[
+                          Container(
+                            color: theme.colorScheme.surfaceContainerHigh,
+                            child: _item.thumbnailUrl != null
+                                ? Image.network(
+                                    _item.thumbnailUrl!,
+                                    fit: BoxFit.cover,
+                                    errorBuilder: (_, _, _) =>
+                                        const Icon(Icons.music_note),
+                                  )
+                                : const Icon(Icons.music_note),
+                          ),
+                          if (_active && _item.status == 'DOWNLOADING')
+                            Container(
+                              color: Colors.black.withValues(alpha: 0.35),
+                              child: Center(
+                                child: Stack(
+                                  alignment: Alignment.center,
+                                  children: <Widget>[
+                                    SizedBox(
+                                      width: 36,
+                                      height: 36,
+                                      child: CircularProgressIndicator(
+                                        value: _item.progress / 100,
+                                        strokeWidth: 3,
+                                        color: Colors.white,
+                                        backgroundColor: Colors.white
+                                            .withValues(alpha: 0.25),
+                                      ),
+                                    ),
+                                    Text(
+                                      '${_item.progress}',
+                                      style: const TextStyle(
+                                        fontSize: 10,
+                                        fontWeight: FontWeight.w700,
+                                        color: Colors.white,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Text(
+                        _item.title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontSize: 16),
+                      ),
+                      Text(
+                        _subtitle(),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 14,
+                          color: _item.status == 'DOWNLOADING'
+                              ? red
+                              : theme.colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                if (_active)
+                  _StopButton(onPressed: _stop)
+                else
+                  IconButton(
+                    icon: const Icon(CupertinoIcons.ellipsis, size: 22),
+                    tooltip: 'Opciones',
+                    onPressed: () {
+                      final box = context.findRenderObject();
+                      final anchor = box is RenderBox
+                          ? box.localToGlobal(
+                              Offset(box.size.width - 24, box.size.height / 2),
+                            )
+                          : Offset(MediaQuery.sizeOf(context).width - 32, 100);
+                      unawaited(_showMenu(anchor));
+                    },
+                  ),
+              ],
             ),
-          ],
+          ),
         ),
-        // Fase 3: una descarga completada suena como archivo
-        // local (pastilla de formato con datos reales).
-        onTap: onTap,
+      ),
+    );
+  }
+}
+
+/// Botón rojo de parar de Mornye (círculo rojo con cuadrado blanco).
+class _StopButton extends StatelessWidget {
+  const _StopButton({required this.onPressed});
+
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final dark = theme.brightness == Brightness.dark;
+    final red = dark ? const Color(0xFFFF453A) : const Color(0xFFFF3B30);
+    return SizedBox(
+      width: 40,
+      height: 40,
+      child: Material(
+        color: red,
+        shape: const CircleBorder(),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: () {
+            HapticFeedback.selectionClick();
+            onPressed();
+          },
+          child: const Center(
+            child: Icon(
+              CupertinoIcons.stop_fill,
+              size: 14,
+              color: Colors.white,
+            ),
+          ),
+        ),
       ),
     );
   }

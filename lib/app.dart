@@ -8,6 +8,7 @@ import 'package:go_router/go_router.dart';
 import 'core/providers/providers.dart';
 import 'core/theme/mornye_motion.dart';
 import 'core/theme/mornye_tokens.dart';
+import 'features/album/album_page.dart';
 import 'features/downloads/downloads_screen.dart';
 import 'features/home/edit_home_screen.dart';
 import 'features/home/home_screen.dart';
@@ -66,6 +67,17 @@ class PocoyiTubeApp extends ConsumerWidget {
         builder: (context, state) => const EditHomeScreen(),
       ),
       GoRoute(
+        // Página de álbum (fase 3.4): se abre con
+        // `context.push('/album', extra: AlbumPageArgs(album: item))`.
+        // Sin args muestra un aviso, no inventa un álbum.
+        path: '/album',
+        builder: (context, state) {
+          final args = state.extra as AlbumPageArgs?;
+          if (args == null) return const AlbumPageNoArgs();
+          return AlbumPage(args: args);
+        },
+      ),
+      GoRoute(
         path: '/player',
         pageBuilder: (context, state) => CustomTransitionPage<void>(
           fullscreenDialog: true,
@@ -97,12 +109,16 @@ class PocoyiTubeApp extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final update = ref.watch(updateControllerProvider);
+    // Apariencia (fase 3.4): el tema Sistema/Claro/Oscuro elegido en
+    // Apariencia tiene efecto app-wide; el resto (acento, claridad,
+    // contornos, fuente) sigue pendiente de conectar al tema.
+    final appearance = ref.watch(appearanceSettingsProvider);
     return MaterialApp.router(
       title: 'PocoyiTUBE Music',
       debugShowCheckedModeBanner: false,
       theme: PocoyiTheme.light,
       darkTheme: PocoyiTheme.dark,
-      themeMode: ThemeMode.system,
+      themeMode: appearance.themeMode,
       routerConfig: _router,
       // Actualización obligatoria: pantalla de bloqueo a pantalla completa
       // encima de todo (incluso del reproductor), sin forma de cerrarla.

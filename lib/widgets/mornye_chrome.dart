@@ -6,6 +6,7 @@ import 'package:flutter/physics.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:pocoyitube_music/core/providers/runtime_profile_provider.dart';
 import 'package:pocoyitube_music/core/theme/mornye_theme.dart';
+import 'package:pocoyitube_music/core/theme/mornye_tokens.dart';
 import 'package:pocoyitube_music/widgets/desktop_platform.dart';
 import 'package:pocoyitube_music/widgets/mornye_glass_press.dart';
 import 'package:pocoyitube_music/widgets/mornye_selection_pill.dart';
@@ -716,6 +717,9 @@ class MornyeTabBar extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final scheme = Theme.of(context).colorScheme;
+    // La pestaña activa es ROJA en el video (acento rojo de Mornye),
+    // no el primary blanco/negro de la paleta Pocoyi.
+    final accent = MornyeRed.redOf(context);
     final contrastBlocked = ref.watch(
       mornyeGlassContrastBlockedProvider(MediaQuery.highContrastOf(context)),
     );
@@ -729,7 +733,7 @@ class MornyeTabBar extends ConsumerWidget {
       padding: EdgeInsets.symmetric(vertical: floating ? 8 : 0),
       child: MornyeSelectionPill(
         contrastBlocked: contrastBlocked,
-        selectionColor: scheme.primary,
+        selectionColor: accent,
         // A dark well keeps the accent glyph readable on dark glass.
         restingFill: scheme.brightness == Brightness.dark
             ? Colors.black.withValues(alpha: 0.42)
@@ -800,7 +804,7 @@ class MornyeTabBar extends ConsumerWidget {
                 IconTheme(
                   data: IconThemeData(
                     size: 25,
-                    color: selected ? scheme.primary : scheme.onSurface,
+                    color: selected ? accent : scheme.onSurface,
                   ),
                   child: Opacity(
                     opacity: hiddenIconIndices.contains(index) ? 0 : 1,
@@ -820,7 +824,7 @@ class MornyeTabBar extends ConsumerWidget {
                     style: Theme.of(context).textTheme.labelSmall?.copyWith(
                       fontSize: floating ? 11 : null,
                       fontWeight: FontWeight.w600,
-                      color: selected ? scheme.primary : scheme.onSurface,
+                      color: selected ? accent : scheme.onSurface,
                     ),
                   ),
                 ),

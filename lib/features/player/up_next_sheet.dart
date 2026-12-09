@@ -8,28 +8,40 @@ import '../../core/providers/providers.dart';
 import '../../core/theme/mornye_tokens.dart';
 import '../../widgets/mornye_sheet.dart';
 
-/// "Seguir escuchando" — PORT FIEL de Mornye fase 3.3
-/// (`mornye_player_queue.dart`, `player_queue_sheet.dart`).
+/// "Seguir escuchando" — PORT FIEL de Mornye fase 3.4
+/// (`mornye_player_queue.dart`).
 ///
 /// En Mornye la cola es la **página 2** del reproductor (no una hoja):
 /// `UpNextPage` va en el `PageView` del reproductor. La hoja
 /// (`showUpNextSheet`, mismo contenido en `showMornyeSheet`) queda
 /// para quien la abra desde fuera del reproductor.
 ///
+/// * **Solo lo que sigue**: `start = currentIndex + 1`, filas =
+///   `queue.sublist(start)`. La rola que suena NO está en la lista:
+///   la 3.3 mostraba toda la cola con la actual resaltada y se abría
+///   en ella; Mornye no la muestra.
 /// * Botones de modo (shuffle / repeat / autoplay): cápsulas
 ///   `StadiumBorder`, fondo blanco 0.30 seleccionado / 0.12 apagado,
-///   alto mínimo 44 dp, padding horizontal 8, icono 24 dp.
-///   AutoMix NO va (decisión del usuario).
+///   alto mínimo 44 dp, padding horizontal 8, icono 24 dp, hueco 12,
+///   padding horizontal 28. AutoMix NO va (decisión del usuario).
 /// * Título "Seguir escuchando" (`titleLarge` w600) + subtítulo
 ///   "Autoplay desde la biblioteca" cuando el autoplay está activo y
-///   no hay repeat; guardar como playlist (28 dp, icono 17) y
-///   bloqueo de cola.
-/// * Filas: portada 44 dp radio 6, radio de fila 16 dp; la actual con
-///   fondo blanco 0.12 + play/pausa 18 dp y título en primary w600.
-///   Se abre en la rola que suena (con la anterior aún visible).
-/// * Cada fila tiene su press (InkWell) y su háptico ligero; tap →
-///   `playAt(index)` del host.
-/// * El refill de autoplay sigue siendo el del host (`fetchAutoplay`).
+///   no hay repeat; bloqueo de cola (`lock_open` desbloqueada /
+///   `lock_fill` bloqueada, fondo blanco 0.3 bloqueada, 44 dp,
+///   icono 20). Sin guardar-como-playlist: no existe ninguna
+///   playlist (fase 6).
+/// * Filas: `ListTile` minTileHeight 55, minVerticalPadding 6,
+///   contentPadding start 12, portada 40 dp radio 6, título
+///   bodyLarge blanco, subtítulo bodySmall blanco 0.7, padding de
+///   lista horizontal 16 / abajo 8. Sin tirador de arrastre: el host
+///   no expone reordenar ni quitar (en Mornye es el inicio del
+///   arrastre de reordenar, aquí sería un control muerto).
+/// * Vacía: texto alineado a la izquierda, padding 28, bodyMedium
+///   blanco 0.7 ("La cola está vacía" si no hay cola; "Nada en cola
+///   después de esta rola" si la rola que suena es la última).
+/// * Cada fila: tap → `playAt(start + index)` del host, háptico
+///   ligero. El refill de autoplay sigue siendo el del host
+///   (`fetchAutoplay`).
 class UpNextPage extends ConsumerStatefulWidget {
   const UpNextPage({
     super.key,
@@ -51,33 +63,9 @@ class UpNextPage extends ConsumerStatefulWidget {
 }
 
 class _UpNextPageState extends ConsumerState<UpNextPage> {
-  final ScrollController _scrollController = ScrollController();
-
   /// Bloqueo de cola (Mornye `queueLocked`): ajuste local; el host no
   /// expone reordenar, así que solo queda el estado del candado.
   bool _locked = false;
-
-  static const double _rowHeight = 58;
-
-  @override
-  void initState() {
-    super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || !_scrollController.hasClients) return;
-      final index = widget.player.currentIndex.clamp(0, 1000000);
-      final offset = (index * _rowHeight - 100).clamp(
-        0.0,
-        _scrollController.position.maxScrollExtent,
-      );
-      _scrollController.jumpTo(offset);
-    });
-  }
-
-  @override
-  void dispose() {
-    _scrollController.dispose();
-    super.dispose();
-  }
 
   @override
   Widget build(BuildContext context) {
@@ -89,6 +77,10 @@ class _UpNextPageState extends ConsumerState<UpNextPage> {
       messenger.showSnackBar(SnackBar(content: Text(message)));
     }
 
+    // Solo lo que sigue (Mornye: `start = currentIndex + 1`,
+    // `queue.sublist(start)`): la rola que suena no se lista.
+    final start = (player.currentIndex + 1).clamp(0, player.queue.length);
+    final upcoming = player.queue.sublist(start);
     final autoplayOn = true; // El autoplay lo maneja el host siempre.
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -133,9 +125,10 @@ class _UpNextPageState extends ConsumerState<UpNextPage> {
             ],
           ),
         ),
-        // Título + guardar como playlist + bloqueo de cola.
+        // Título + bloqueo de cola (Mornye: padding vertical 12
+        // dentro de la columna con inset horizontal 28).
         Padding(
-          padding: const EdgeInsets.fromLTRB(28, 12, 12, 12),
+          padding: const EdgeInsets.fromLTRB(28, 12, 28, 12),
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.center,
             children: <Widget>[
@@ -162,18 +155,19 @@ class _UpNextPageState extends ConsumerState<UpNextPage> {
                   ],
                 ),
               ),
-              IconButton(
-                icon: const Icon(CupertinoIcons.text_badge_plus, size: 20),
-                color: Colors.white,
-                tooltip: 'Guardar como playlist',
-                onPressed: () => snack('Guardar como playlist llega en fase 6'),
-              ),
+              // Sin guardar-como-playlist: no existe ninguna playlist.
               IconButton(
                 icon: Icon(
-                  _locked ? CupertinoIcons.lock_fill : CupertinoIcons.lock,
+                  _locked ? CupertinoIcons.lock_fill : CupertinoIcons.lock_open,
                   size: 20,
                 ),
                 color: Colors.white,
+                style: IconButton.styleFrom(
+                  minimumSize: const Size.square(44),
+                  backgroundColor: Colors.white.withValues(
+                    alpha: _locked ? 0.3 : 0,
+                  ),
+                ),
                 tooltip: _locked ? 'Cola bloqueada' : 'Bloquear cola',
                 onPressed: () {
                   HapticFeedback.lightImpact();
@@ -183,83 +177,65 @@ class _UpNextPageState extends ConsumerState<UpNextPage> {
             ],
           ),
         ),
-        if (player.queue.isEmpty)
-          const Expanded(child: Center(child: Text('La cola está vacía')))
+        if (upcoming.isEmpty)
+          Padding(
+            padding: const EdgeInsets.all(28),
+            child: Text(
+              player.queue.isEmpty
+                  ? 'La cola está vacía'
+                  : 'Nada en cola después de esta rola',
+              style: theme.textTheme.bodyMedium?.copyWith(
+                color: Colors.white.withValues(alpha: 0.7),
+              ),
+            ),
+          )
         else
           Expanded(
             child: ListView.builder(
-              controller: _scrollController,
-              padding: const EdgeInsets.symmetric(horizontal: 12),
-              itemCount: player.queue.length,
-              itemExtent: _rowHeight,
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+              itemCount: upcoming.length,
+              itemExtent: 55,
               itemBuilder: (context, index) {
-                final track = player.queue[index];
-                final isCurrent = index == player.currentIndex;
-                return Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 1),
-                  child: Material(
-                    color: Colors.transparent,
-                    child: InkWell(
-                      borderRadius: BorderRadius.circular(16),
-                      splashColor: Colors.white.withValues(alpha: 0.10),
-                      onTap: () {
-                        HapticFeedback.lightImpact();
-                        widget.onClose?.call();
-                        widget.onPlayAt(index);
-                      },
-                      child: Container(
-                        decoration: BoxDecoration(
-                          color: isCurrent
-                              ? Colors.white.withValues(alpha: 0.12)
-                              : Colors.transparent,
-                          borderRadius: BorderRadius.circular(16),
-                        ),
-                        child: ListTile(
-                          leading: ClipRRect(
-                            borderRadius: BorderRadius.circular(6),
-                            child: Container(
-                              width: 44,
-                              height: 44,
-                              color: PocoyiColors.darkSurfaceVariant,
-                              child: track.thumbnailUrl != null
-                                  ? Image.network(
-                                      track.thumbnailUrl!,
-                                      fit: BoxFit.cover,
-                                    )
-                                  : const Icon(Icons.music_note),
-                            ),
-                          ),
-                          title: Text(
-                            track.title,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: isCurrent
-                                ? TextStyle(
-                                    color: theme.colorScheme.primary,
-                                    fontWeight: FontWeight.w600,
-                                  )
-                                : null,
-                          ),
-                          subtitle: Text(
-                            track.channel,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: theme.textTheme.bodyMedium?.copyWith(
-                              color: PocoyiColors.darkSecondary,
-                            ),
-                          ),
-                          trailing: isCurrent
-                              ? Icon(
-                                  player.isPlaying
-                                      ? Icons.pause
-                                      : Icons.play_arrow,
-                                  size: 18,
-                                )
-                              : null,
-                        ),
-                      ),
+                final track = upcoming[index];
+                return ListTile(
+                  contentPadding: const EdgeInsetsDirectional.only(start: 12),
+                  minTileHeight: 55,
+                  minVerticalPadding: 6,
+                  leading: ClipRRect(
+                    borderRadius: BorderRadius.circular(6),
+                    child: Container(
+                      width: 40,
+                      height: 40,
+                      color: PocoyiColors.darkSurfaceVariant,
+                      child: track.thumbnailUrl != null
+                          ? Image.network(
+                              track.thumbnailUrl!,
+                              fit: BoxFit.cover,
+                            )
+                          : const Icon(Icons.music_note),
                     ),
                   ),
+                  title: Text(
+                    track.title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.bodyLarge?.copyWith(
+                      color: Colors.white,
+                    ),
+                  ),
+                  subtitle: Text(
+                    track.channel,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: Colors.white.withValues(alpha: 0.7),
+                    ),
+                  ),
+                  onTap: () {
+                    HapticFeedback.lightImpact();
+                    widget.onClose?.call();
+                    widget.onPlayAt(start + index);
+                  },
                 );
               },
             ),

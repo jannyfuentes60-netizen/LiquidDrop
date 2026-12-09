@@ -20,7 +20,7 @@
         android:maxSdkVersion="28" />
 
     <application
-        android:label="PocoyiTUBE Music"
+        android:label="PocoyiTUBE 2.0"
         android:name=".LiquidDropApp"
         android:icon="@mipmap/ic_launcher">
         <activity

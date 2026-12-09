@@ -9,20 +9,25 @@ import '../../core/models/media.dart';
 import '../../core/providers/providers.dart';
 import '../../core/theme/mornye_motion.dart';
 import '../../core/theme/mornye_tokens.dart';
+import '../../widgets/mornye_menu.dart';
 import '../../widgets/mornye_sheet.dart';
 import 'artwork_mesh.dart';
+import 'audio_info_sheet.dart';
 import 'synced_lyrics_view.dart';
 import 'thin_slider.dart';
 import 'up_next_sheet.dart';
 
-/// Reproductor completo — PORT FIEL de Mornye, fase 3.3.
+/// Reproductor completo — PORT FIEL de Mornye, fase 3.4.
 ///
-/// La fusión BitChord+Mornye de la 3.1 se fue: esto es el reproductor
-/// de Mornye (`now_playing_screen.dart`, `mornye_player_layout.dart`,
-/// `player_playback_controls.dart`, `player_lyrics.dart`,
+/// Medido fotograma por fotograma contra el vídeo de Mornye original
+/// (`/tmp/mornye-frames/`) y contra su código real (`mornye_player_
+/// layout.dart`, `player_playback_controls.dart`, `player_lyrics.dart`,
 /// `mornye_player_actions_sheet.dart`, `mornye_player_queue.dart`,
-/// `now_playing_route.dart`, `app_motion.dart`), con sus valores
-/// exactos, sobre NUESTRO motor (canales del host).
+/// `mornye_player_slider.dart`, `overflow_marquee.dart`,
+/// `mornye_playback_button.dart`, `app_motion.dart`), con las
+/// animaciones ORIGINALES afinadas para 90 fps en el A07 (mismos
+/// springs, mismas trayectorias, mismas duraciones; sin rediseñar el
+/// movimiento ni inventar animaciones nuevas).
 ///
 /// * Fondo: degradado Mornye de dos tonos apagados del color fuente
 ///   de la portada, el mismo en las tres páginas.
@@ -31,40 +36,44 @@ import 'up_next_sheet.dart';
 /// * Páginas **0 = portada, 1 = letra, 2 = Up Next** (Mornye). La
 ///   portada hace morph al header compacto de 72 dp con el panel
 ///   motion (standard 350/0): título 20→18, artista 18→16, estrella
-///   24→28 dp. Sin puntos indicadores.
-/// * Portada radio **12**, escala **0.73 al pausar** (panel motion);
-///   0.94 es solo el crecimiento de una portada nueva en crossfade.
+///   24→28 dp. Sin puntos indicadores. El morph escala con
+///   `Transform.scale` (Mornye): nunca interpola `fontSize` por
+///   fotograma, así que el texto no se vuelve a medir mientras se
+///   mueve.
+/// * Portada radio **12**, escala **0.73 al pausar** (panel motion).
 ///   Hero `'now-playing-artwork'` compartido con la pastilla.
-/// * Título **20 w600 lineHeight 1.2** con marquee, artista **18
-///   alfa 0.72**, tira de la línea que suena debajo (tap → letra),
-///   estrella + ⋯ (48 dp, icono 24; compacto 28) a la derecha.
-/// * Seek: Slider track **4 dp**, perilla **10 dp**, overlay **24 dp**,
-///   activo onSurface, inactivo 0.18; tiempos bodySmall
-///   onSurfaceVariant levantados **-12 dp**, pastilla de formato
-///   entre ellos.
-/// * Transporte: spaceEvenly, padding 32: shuffle/repeat como botones
-///   de modo (icono **20 dp**, seleccionado → fondo blanco 0.18),
-///   saltos **40 dp** (`backward_fill`/`forward_fill`), play **60 dp**
-///   sonando / **54 dp** en pausa con objetivo táctil de **68 dp** y
-///   háptico fuerte.
-/// * Volumen: alto **44 dp**, pista 6 dp, activo blanco 0.70,
-///   inactivo 0.12, bocinas 16 dp alfa 0.54.
+/// * Título **20 w600 lineHeight 1.2** con marquee de Mornye (hueco
+///   32, pausa 3 s, 28 dp/s, bucle sin costura; en pausa descansa al
+///   inicio), artista **18 alfa 0.72**, tira de la línea que suena
+///   debajo (tap → letra), estrella + ⋯ (48 dp, icono 24; compacto
+///   28) a la derecha. Badge E cuando el host mande el flag
+///   explícito (hoy no lo manda: pendiente, ver TODO en el header).
+/// * Seek: pista de **6 dp SIN perilla** (Mornye `MornyePlayerSlider`),
+///   banda táctil 44 dp, inset 8; tiempos bodySmall onSurfaceVariant
+///   levantados **-12 dp**, pastilla de formato entre ellos.
+/// * Transporte: SOLO anterior / play-pausa / siguiente (shuffle y
+///   repeat viven en la cola, no aquí), spaceEvenly, padding 32;
+///   saltos **40 dp**, play **60 dp** sonando / **54 dp** en pausa
+///   con objetivo táctil de **68 dp**; el glifo cambia con el spring
+///   de reemplazo de Mornye (480 ms / 0.38, salida en 100 ms), press
+///   0.95 + 0.72, y los saltos se estiran 7.9% al soltar (370 ms).
+/// * Volumen: alto **44 dp**, pista 6 dp sin perilla, activo blanco
+///   0.70, inactivo 0.12, bocinas 16 dp alfa 0.54.
 /// * Fila inferior 72% del ancho, spaceBetween: [letra] [salida]
-///   [A continuación]; seleccionado → fondo blanco 0.16.
-/// * Fila "Playing on" 36 dp solo si alto ≥ 720 dp: nombre real o
-///   etiqueta de fuente — **nunca "Playing on Phone"** (el host no
-///   expone la ruta de audio: el botón avisa con snackbar, fase 5).
+///   [A continuación]; seleccionado → fondo blanco 0.16. La salida
+///   abre el selector del sistema (`showSystemOutputSwitcher`).
+/// * Fila "Playing on" 36 dp solo si alto ≥ 720 dp: Mornye la reserva
+///   VACÍA en reposo (el vídeo no muestra texto ahí).
 /// * Cierre por arrastre (Mornye): se cierra si se baja más del
 ///   **30%** de la altura o la velocidad supera **1 altura/s**, con
 ///   landing 500 ms / 0.22 + dip de la pastilla.
 /// * Auto-ocultado de controles a los **5 s** en letra/cola.
-/// * Menú ⋯ como hoja Mornye (`showMornyeSheet`, vidrio real, entrada
-///   slow 500 ms / salida fast 250 ms), filas `MornyeMenuRow` 44 dp
-///   con háptico ligero, en el orden de Mornye y solo con acciones
-///   reales. Nada de `PopupMenuButton` ni `AlertDialog`.
+/// * Menú ⋯ como MENÚ CONTEXTUAL anclado al botón (Mornye
+///   `MornyePlayerActionsSheet`, denso, vidrio, glassMorph 480 ms /
+///   0.22), atajos Favorito + Compartir arriba y grupos después, solo
+///   con acciones reales; el botón ⋯ vuelve con `MornyeMenuReturn`.
 /// * Se conserva: ruta `/player` (500 ms / 300 ms), Tempo y Sleep
-///   timer reales, pastilla de formato solo para audio local, y los
-///   avisos honestos con snackbar.
+///   timer reales, pastilla de formato solo para audio local.
 enum PlayerPanel { cover, lyrics, queue }
 
 class PlayerScreen extends ConsumerStatefulWidget {
@@ -76,9 +85,19 @@ class PlayerScreen extends ConsumerStatefulWidget {
 
 class _PlayerScreenState extends ConsumerState<PlayerScreen>
     with SingleTickerProviderStateMixin {
+  // El panel motion se construye una sola vez: el getter
+  // `_panelMotion` corre la simulación de asentamiento
+  // del spring en cada acceso, y el cover lo lee en cada fotograma
+  // del arrastre de página.
+  static final _panelMotion = MornyeMotion.panelMotion;
+
   late final PageController _pageController;
   late final AnimationController _dragAnim;
-  late final AnimationController _playIconAnim;
+
+  /// El botón ⋯ vuelve a su sitio cuando el menú se cierra (Mornye
+  /// `MornyeMenuReturn`: se comprime a 0.78 y rebota en 420 ms).
+  final GlobalKey<_MenuReturnState> _menuReturnKey =
+      GlobalKey<_MenuReturnState>();
 
   /// Progreso de página 0..2 (el dedo lo mueve por frames; los
   /// estados redondeados van por `_page`).
@@ -103,12 +122,6 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     super.initState();
     _pageController = PageController();
     _dragAnim = AnimationController.unbounded(vsync: this);
-    _playIconAnim = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 300),
-    );
-    final initial = ref.read(playerStateProvider);
-    _playIconAnim.value = initial.isPlaying && !initial.isSeeking ? 1 : 0;
     _pageController.addListener(() {
       final page = _pageController.page;
       if (page == null) return;
@@ -125,7 +138,6 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   void dispose() {
     _pageController.dispose();
     _dragAnim.dispose();
-    _playIconAnim.dispose();
     _pageProgress.dispose();
     _sleepTimer?.cancel();
     _idleTimer?.cancel();
@@ -138,7 +150,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   }
 
   void _goToPage(PlayerPanel panel) {
-    final motion = MornyeMotion.panelMotion;
+    final motion = _panelMotion;
     _pageController.animateToPage(
       panel.index,
       duration: motion.duration,
@@ -203,14 +215,6 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     final screenSize = MediaQuery.sizeOf(context);
     final isLandscape = screenSize.width > screenSize.height;
 
-    // Icono play-pausa: reacciona a cada estado que llega del host.
-    ref.listen(playerStateProvider, (previous, next) {
-      if (next.isPlaying && !next.isSeeking) {
-        _playIconAnim.forward();
-      } else {
-        _playIconAnim.reverse();
-      }
-    });
     _updateSourceColor(player.thumbnailUrl);
 
     final lyricsAsync = ref.watch(
@@ -244,7 +248,11 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
             body: Stack(
               children: <Widget>[
                 Positioned.fill(
-                  child: MornyePlayerBackground(sourceColor: _sourceColor),
+                  child: RepaintBoundary(
+                    child: MornyePlayerBackground(
+                      sourceColor: _sourceColor,
+                    ),
+                  ),
                 ),
                 SafeArea(
                   child: Column(
@@ -385,11 +393,13 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                               opacity: 1 - (p - 1).clamp(0.0, 1.0),
                               child: IgnorePointer(
                                 ignoring: p >= 1.5,
-                                child: SyncedLyricsView(
-                                  videoId: player.videoId,
-                                  title: player.title ?? '',
-                                  artist: player.channel ?? '',
-                                  durationMs: player.durationMs,
+                                child: RepaintBoundary(
+                                  child: SyncedLyricsView(
+                                    videoId: player.videoId,
+                                    title: player.title ?? '',
+                                    artist: player.channel ?? '',
+                                    durationMs: player.durationMs,
+                                  ),
                                 ),
                               ),
                             ),
@@ -397,11 +407,13 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                               opacity: (p - 1).clamp(0.0, 1.0),
                               child: IgnorePointer(
                                 ignoring: p < 1.5,
-                                child: UpNextPage(
-                                  player: player,
-                                  onPlayAt: (index) => ref
-                                      .read(hostChannelProvider)
-                                      .playAt(index),
+                                child: RepaintBoundary(
+                                  child: UpNextPage(
+                                    player: player,
+                                    onPlayAt: (index) => ref
+                                        .read(hostChannelProvider)
+                                        .playAt(index),
+                                  ),
                                 ),
                               ),
                             ),
@@ -429,36 +441,38 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                               ? 1.0
                               : MornyePlayer.coverPausedScale,
                         ),
-                        duration: MornyeMotion.panelMotion.duration,
-                        curve: MornyeMotion.panelMotion.curve,
+                        duration: _panelMotion.duration,
+                        curve: _panelMotion.curve,
                         builder: (context, scale, child) {
                           return Transform.scale(scale: scale, child: child);
                         },
-                        child: DecoratedBox(
-                          decoration: BoxDecoration(
-                            borderRadius: BorderRadius.circular(
-                              MornyePlayer.coverRadius,
-                            ),
-                            boxShadow: const <BoxShadow>[
-                              BoxShadow(
-                                color: Colors.black38,
-                                blurRadius: 24,
-                                offset: Offset(0, 8),
+                        child: RepaintBoundary(
+                          child: DecoratedBox(
+                            decoration: BoxDecoration(
+                              borderRadius: BorderRadius.circular(
+                                MornyePlayer.coverRadius,
                               ),
-                            ],
-                          ),
-                          child: ClipRRect(
-                            borderRadius: BorderRadius.circular(
-                              MornyePlayer.coverRadius,
+                              boxShadow: const <BoxShadow>[
+                                BoxShadow(
+                                  color: Colors.black38,
+                                  blurRadius: 24,
+                                  offset: Offset(0, 8),
+                                ),
+                              ],
                             ),
-                            child: Container(
-                              color: PocoyiColors.darkSurfaceVariant,
-                              child: player.thumbnailUrl != null
-                                  ? Image.network(
-                                      player.thumbnailUrl!,
-                                      fit: BoxFit.cover,
-                                    )
-                                  : const Icon(Icons.music_note, size: 96),
+                            child: ClipRRect(
+                              borderRadius: BorderRadius.circular(
+                                MornyePlayer.coverRadius,
+                              ),
+                              child: Container(
+                                color: PocoyiColors.darkSurfaceVariant,
+                                child: player.thumbnailUrl != null
+                                    ? Image.network(
+                                        player.thumbnailUrl!,
+                                        fit: BoxFit.cover,
+                                      )
+                                    : const Icon(Icons.music_note, size: 96),
+                              ),
                             ),
                           ),
                         ),
@@ -518,26 +532,28 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                           ? 1.0
                           : MornyePlayer.coverPausedScale,
                     ),
-                    duration: MornyeMotion.panelMotion.duration,
-                    curve: MornyeMotion.panelMotion.curve,
+                    duration: _panelMotion.duration,
+                    curve: _panelMotion.curve,
                     builder: (context, scale, child) {
                       return Transform.scale(scale: scale, child: child);
                     },
-                    child: SizedBox(
-                      width: coverSize,
-                      height: coverSize,
-                      child: ClipRRect(
-                        borderRadius: BorderRadius.circular(
-                          MornyePlayer.coverRadius,
-                        ),
-                        child: Container(
-                          color: PocoyiColors.darkSurfaceVariant,
-                          child: player.thumbnailUrl != null
-                              ? Image.network(
-                                  player.thumbnailUrl!,
-                                  fit: BoxFit.cover,
-                                )
-                              : const Icon(Icons.music_note, size: 96),
+                    child: RepaintBoundary(
+                      child: SizedBox(
+                        width: coverSize,
+                        height: coverSize,
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(
+                            MornyePlayer.coverRadius,
+                          ),
+                          child: Container(
+                            color: PocoyiColors.darkSurfaceVariant,
+                            child: player.thumbnailUrl != null
+                                ? Image.network(
+                                    player.thumbnailUrl!,
+                                    fit: BoxFit.cover,
+                                  )
+                                : const Icon(Icons.music_note, size: 96),
+                          ),
                         ),
                       ),
                     ),
@@ -559,11 +575,13 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                 opacity: _page >= 0.5 && _page < 1.5 ? 1.0 : 0.0,
                 child: IgnorePointer(
                   ignoring: _page < 0.5 || _page >= 1.5,
-                  child: SyncedLyricsView(
-                    videoId: player.videoId,
-                    title: player.title ?? '',
-                    artist: player.channel ?? '',
-                    durationMs: player.durationMs,
+                  child: RepaintBoundary(
+                    child: SyncedLyricsView(
+                      videoId: player.videoId,
+                      title: player.title ?? '',
+                      artist: player.channel ?? '',
+                      durationMs: player.durationMs,
+                    ),
                   ),
                 ),
               ),
@@ -571,10 +589,12 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                 opacity: _page >= 1.5 ? 1.0 : 0.0,
                 child: IgnorePointer(
                   ignoring: _page < 1.5,
-                  child: UpNextPage(
-                    player: player,
-                    onPlayAt: (index) =>
-                        ref.read(hostChannelProvider).playAt(index),
+                  child: RepaintBoundary(
+                    child: UpNextPage(
+                      player: player,
+                      onPlayAt: (index) =>
+                          ref.read(hostChannelProvider).playAt(index),
+                    ),
                   ),
                 ),
               ),
@@ -589,18 +609,28 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   /// lineHeight 1.2 con marquee, artista 18 alfa 0.72, tira de la
   /// línea que suena debajo, estrella + ⋯ (48 dp, icono 24; compacto
   /// 28) a la derecha. En compacto los tamaños bajan a 18/16.
+  ///
+  /// El morph NO interpola `fontSize` por fotograma (eso vuelve a
+  /// medir el texto en cada frame y tironea a 90 Hz): Mornye escala
+  /// con `Transform.scale` — el título expandido (20) se encoge a
+  /// 0.9 durante la transición y al reposar se cambia por el compacto
+  /// (18) a tamaño nativo; los iconos crecen 24→28 con su propia
+  /// escala. El mismo recorrido, sin rebotes ni re-layouts.
   Widget _buildHeader({
     required PlayerState player,
     required LyricsResult? lyrics,
     required double progress,
   }) {
     final p = progress.clamp(0.0, 1.0);
-    final titleSize =
-        MornyePlayer.titleFontSize + (18 - MornyePlayer.titleFontSize) * p;
-    final artistSize =
-        MornyePlayer.artistFontSize + (16 - MornyePlayer.artistFontSize) * p;
-    final iconSize = 24 + (MornyePlayer.compactIconSize - 24) * p;
-    final messenger = ScaffoldMessenger.of(context);
+    final transitioning = p > 0.001 && p < 0.999;
+    final compact = p >= 0.999;
+    final titleSize = compact ? 18.0 : MornyePlayer.titleFontSize;
+    final artistSize = compact ? 16.0 : MornyePlayer.artistFontSize;
+    final iconSize = compact
+        ? MornyePlayer.compactIconSize
+        : 24.0;
+    final textScale = transitioning ? (20 - 2 * p) / 20 : 1.0;
+    final iconScale = transitioning ? (24 + 4 * p) / 24 : 1.0;
     final channel = player.channel ?? '';
     final artists = channel
         .split(RegExp(r'\s*,\s*|\s+&\s+|\s+ft\.?\s+|\s+feat\.?\s+'))
@@ -618,15 +648,15 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
           crossAxisAlignment: CrossAxisAlignment.center,
           children: <Widget>[
             Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: <Widget>[
-                  GestureDetector(
-                    onTap: () => messenger.showSnackBar(
-                      const SnackBar(content: Text('Aún no disponible')),
-                    ),
-                    child: _MarqueeText(
+              child: Transform.scale(
+                scale: textScale,
+                alignment: Alignment.centerLeft,
+                filterQuality: transitioning ? FilterQuality.low : null,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    _MarqueeText(
                       player.title ?? 'Sin pista',
                       style: Theme.of(context).textTheme.titleLarge?.copyWith(
                         fontSize: titleSize,
@@ -634,76 +664,100 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                         fontWeight: FontWeight.w600,
                         color: Colors.white,
                       ),
+                      // TODO(integración): el host aún no manda el flag
+                      // explícito en el JSON del estado; cuando
+                      // `PlayerState` lo tenga (`explicit`), pásalo aquí
+                      // y el badge E se enciende solo.
+                      explicit: false,
+                      playing: player.isPlaying,
                     ),
-                  ),
-                  const SizedBox(height: 2),
-                  GestureDetector(
-                    onTap: multiArtist
-                        ? () => setState(
-                            () => _artistsExpanded = !_artistsExpanded,
-                          )
-                        : null,
-                    child: Text(
-                      artistText,
-                      maxLines: _artistsExpanded ? null : 1,
-                      overflow: _artistsExpanded
-                          ? TextOverflow.visible
-                          : TextOverflow.ellipsis,
-                      style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                        fontSize: artistSize,
-                        height: MornyePlayer.headerLineHeight,
-                        color: Colors.white.withValues(
-                          alpha: MornyePlayer.artistAlpha,
-                        ),
-                      ),
-                    ),
-                  ),
-                  if (multiArtist)
+                    const SizedBox(height: 2),
                     GestureDetector(
-                      onTap: () =>
-                          setState(() => _artistsExpanded = !_artistsExpanded),
-                      child: Padding(
-                        padding: const EdgeInsets.only(top: 2),
-                        child: Text(
-                          _artistsExpanded ? 'Ver menos' : 'Ver más',
-                          style: Theme.of(context).textTheme.bodySmall
-                              ?.copyWith(
-                                color: Theme.of(context).colorScheme.primary,
+                      onTap: multiArtist
+                          ? () => setState(
+                              () => _artistsExpanded = !_artistsExpanded,
+                            )
+                          : null,
+                      child: Text(
+                        artistText,
+                        maxLines: _artistsExpanded ? null : 1,
+                        overflow: _artistsExpanded
+                            ? TextOverflow.visible
+                            : TextOverflow.ellipsis,
+                        style: Theme.of(context).textTheme.bodyMedium
+                            ?.copyWith(
+                              fontSize: artistSize,
+                              height: MornyePlayer.headerLineHeight,
+                              color: Colors.white.withValues(
+                                alpha: MornyePlayer.artistAlpha,
                               ),
-                        ),
+                            ),
                       ),
                     ),
-                ],
+                    if (multiArtist)
+                      GestureDetector(
+                        onTap: () => setState(
+                          () => _artistsExpanded = !_artistsExpanded,
+                        ),
+                        child: Padding(
+                          padding: const EdgeInsets.only(top: 2),
+                          child: Text(
+                            _artistsExpanded ? 'Ver menos' : 'Ver más',
+                            style: Theme.of(context).textTheme.bodySmall
+                                ?.copyWith(
+                                  color: Theme.of(
+                                    context,
+                                  ).colorScheme.primary,
+                                ),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
               ),
             ),
             const SizedBox(width: 8),
             // Estrella de favorito (Mornye `PlayerFavoriteSlot`).
-            SizedBox.square(
-              dimension: MornyePlayer.headerButtonSize,
-              child: IconButton(
-                iconSize: iconSize,
-                color: Colors.white,
-                tooltip: player.isLiked ? 'Quitar de favoritos' : 'Favorito',
-                icon: Icon(
-                  player.isLiked
-                      ? CupertinoIcons.star_fill
-                      : CupertinoIcons.star,
+            Transform.scale(
+              scale: iconScale,
+              filterQuality: transitioning ? FilterQuality.low : null,
+              child: SizedBox.square(
+                dimension: MornyePlayer.headerButtonSize,
+                child: IconButton(
+                  iconSize: iconSize,
+                  color: Colors.white,
+                  tooltip: player.isLiked ? 'Quitar de favoritos' : 'Favorito',
+                  icon: Icon(
+                    player.isLiked
+                        ? CupertinoIcons.star_fill
+                        : CupertinoIcons.star,
+                  ),
+                  onPressed: () {
+                    HapticFeedback.lightImpact();
+                    ref.read(hostChannelProvider).toggleLike();
+                  },
                 ),
-                onPressed: () {
-                  HapticFeedback.lightImpact();
-                  ref.read(hostChannelProvider).toggleLike();
-                },
               ),
             ),
-            // ⋯ más acciones (Mornye `MornyeMenuReturn` + menú).
-            SizedBox.square(
-              dimension: MornyePlayer.headerButtonSize,
-              child: IconButton(
-                iconSize: iconSize,
-                color: Colors.white,
-                tooltip: 'Más opciones',
-                icon: const Icon(CupertinoIcons.ellipsis),
-                onPressed: () => _showActionsSheet(context, player),
+            // ⋯ más acciones (Mornye `MornyeMenuReturn` + menú anclado).
+            Transform.scale(
+              scale: iconScale,
+              filterQuality: transitioning ? FilterQuality.low : null,
+              child: _MenuReturn(
+                key: _menuReturnKey,
+                child: SizedBox.square(
+                  dimension: MornyePlayer.headerButtonSize,
+                  child: Builder(
+                    builder: (buttonContext) => IconButton(
+                      iconSize: iconSize,
+                      color: Colors.white,
+                      tooltip: 'Más opciones',
+                      icon: const Icon(CupertinoIcons.ellipsis),
+                      onPressed: () =>
+                          _showActionsSheet(buttonContext, player),
+                    ),
+                  ),
+                ),
               ),
             ),
           ],
@@ -747,13 +801,13 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
 
     return AnimatedOpacity(
       opacity: _controlsVisible || !onLyricsPage ? 1 : 0,
-      duration: MornyeMotion.panelMotion.duration,
+      duration: _panelMotion.duration,
       child: AnimatedSlide(
         offset: _controlsVisible || !onLyricsPage
             ? Offset.zero
             : const Offset(0, 0.2),
-        duration: MornyeMotion.panelMotion.duration,
-        curve: MornyeMotion.panelMotion.curve,
+        duration: _panelMotion.duration,
+        curve: _panelMotion.curve,
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: <Widget>[
@@ -841,9 +895,12 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                 ],
               ),
             ),
-            // Transporte: spaceEvenly, padding 32; shuffle/repeat en
-            // los extremos (Mornye los lleva en la cola del transporte
-            // en teléfono), saltos 40, play 60/54 con objetivo 68.
+            // Transporte (Mornye `player_playback_controls.dart`):
+            // en teléfono SOLO anterior / play-pausa / siguiente,
+            // spaceEvenly, padding 32. Shuffle y repeat viven en la
+            // cola (Up Next), no aquí: la 3.3 los puso en el transporte
+            // y el vídeo los desmiente. Play 60 dp sonando / 54 en
+            // pausa, objetivo táctil 68; saltos 40 dp.
             Padding(
               padding: const EdgeInsets.symmetric(
                 horizontal: MornyePlayer.transportPaddingH,
@@ -852,20 +909,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                 mainAxisAlignment: MainAxisAlignment.spaceEvenly,
                 crossAxisAlignment: CrossAxisAlignment.center,
                 children: <Widget>[
-                  _ModeButton(
-                    icon: Icons.shuffle,
-                    selected: player.shuffle,
-                    tooltip: player.shuffle
-                        ? 'Aleatorio activado'
-                        : 'Aleatorio desactivado',
-                    onPressed: () {
-                      HapticFeedback.lightImpact();
-                      host.toggleShuffle();
-                    },
-                  ),
-                  _TransportButton(
+                  _SkipButton(
                     icon: CupertinoIcons.backward_fill,
-                    iconSize: MornyePlayer.skipIconSize,
                     tooltip: 'Anterior',
                     onPressed: () {
                       HapticFeedback.lightImpact();
@@ -878,65 +923,28 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                     child: Center(
                       child: player.isLoadingStream
                           ? const SizedBox(
-                              width: 38,
-                              height: 38,
+                              width: 32,
+                              height: 32,
                               child: CircularProgressIndicator(
                                 strokeWidth: 3,
                                 color: Colors.white,
                               ),
                             )
-                          : IconButton(
-                              iconSize: player.isPlaying
-                                  ? MornyePlayer.playIconPlaying
-                                  : MornyePlayer.playIconPaused,
-                              padding: EdgeInsets.all(
-                                (MornyePlayer.playTouchTarget -
-                                        (player.isPlaying
-                                            ? MornyePlayer.playIconPlaying
-                                            : MornyePlayer.playIconPaused)) /
-                                    2,
-                              ),
-                              constraints: const BoxConstraints(
-                                minWidth: MornyePlayer.playTouchTarget,
-                                minHeight: MornyePlayer.playTouchTarget,
-                              ),
-                              icon: AnimatedIcon(
-                                icon: AnimatedIcons.play_pause,
-                                progress: _playIconAnim,
-                                color: Colors.white,
-                              ),
+                          : _PlayPauseButton(
+                              isPlaying: player.isPlaying,
                               onPressed: () {
                                 HapticFeedback.heavyImpact();
                                 host.togglePlay();
                               },
-                              tooltip: player.isPlaying
-                                  ? 'Pausar'
-                                  : 'Reproducir',
                             ),
                     ),
                   ),
-                  _TransportButton(
+                  _SkipButton(
                     icon: CupertinoIcons.forward_fill,
-                    iconSize: MornyePlayer.skipIconSize,
                     tooltip: 'Siguiente',
                     onPressed: () {
                       HapticFeedback.lightImpact();
                       host.next();
-                    },
-                  ),
-                  _ModeButton(
-                    icon: player.repeatMode == 2
-                        ? CupertinoIcons.repeat_1
-                        : Icons.repeat,
-                    selected: player.repeatMode != 0,
-                    tooltip: switch (player.repeatMode) {
-                      1 => 'Repetir todo',
-                      2 => 'Repetir una',
-                      _ => 'Sin repetir',
-                    },
-                    onPressed: () {
-                      HapticFeedback.lightImpact();
-                      host.cycleRepeatMode();
                     },
                   ),
                 ],
@@ -986,16 +994,13 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                   IconButton(
                     tooltip: 'Salida de audio',
                     color: Colors.white,
-                    icon: const Icon(Icons.speaker_outlined),
+                    // Mornye `AudioOutputButton`: icono de grupo de
+                    // bocinas. Abre el selector de salida del sistema
+                    // (el host lo expone: `showSystemOutputSwitcher`).
+                    icon: const Icon(Icons.speaker_group_outlined),
                     onPressed: () {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(
-                          content: Text(
-                            'La salida de audio llega en fase 5: '
-                            'el host aún no expone la ruta de audio',
-                          ),
-                        ),
-                      );
+                      HapticFeedback.lightImpact();
+                      host.showSystemOutputSwitcher();
                     },
                   ),
                   IconButton(
@@ -1015,173 +1020,130 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
               ),
             ),
             // Fila "Playing on" reservada (36 dp, solo si alto ≥ 720
-            // dp): nombre real o etiqueta de fuente; nunca
-            // "Playing on Phone".
+            // dp). Mornye la reserva VACÍA mientras no hay un receptor
+            // o una fuente de red que nombrar (`PlaybackSourceLabel`
+            // devuelve vacío en reposo): el vídeo no muestra texto
+            // aquí, solo el hueco que mantiene los controles en su
+            // sitio. Sin texto inventado ("Archivo local" /
+            // "YouTube Music" se fueron).
             if (screenHeight >= MornyePlayer.playingOnMinHeight)
-              SizedBox(
-                height: MornyePlayer.playingOnRowHeight,
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: <Widget>[
-                    Icon(
-                      Icons.music_note,
-                      size: 13,
-                      color: Colors.white.withValues(alpha: 0.55),
-                    ),
-                    const SizedBox(width: 5),
-                    Text(
-                      _sourceLabel(player),
-                      style: Theme.of(context).textTheme.labelMedium
-                          ?.copyWith(fontWeight: FontWeight.w600),
-                    ),
-                  ],
-                ),
-              ),
+              const SizedBox(height: MornyePlayer.playingOnRowHeight),
           ],
         ),
       ),
     );
   }
 
-  /// Etiqueta de fuente (Mornye `PlaybackSourceLabel` como `idle`):
-  /// "YouTube Music" en streams, "Archivo local" en locales.
-  String _sourceLabel(PlayerState player) {
-    if (player.videoId.isEmpty || player.videoId.startsWith('local:')) {
-      return 'Archivo local';
-    }
-    return 'YouTube Music';
-  }
-
-  /// Menú ⋯ como hoja Mornye (`showMornyeSheet`, vidrio real,
-  /// surfaceEntrance: entra slow 500 ms / sale fast 250 ms), filas
-  /// `MornyeMenuRow` 44 dp con háptico ligero, en el orden de Mornye
-  /// (`MornyePlayerActionsSheet`) y solo con acciones reales: lo no
-  /// construido avisa con snackbar honesto, nunca finge la función.
-  void _showActionsSheet(BuildContext context, PlayerState player) {
+  /// Menú ⋯ (Mornye `MornyePlayerActionsSheet`): menú contextual de
+  /// vidrio ANCLADO al botón (no hoja inferior), denso, con atajos
+  /// compactos arriba (Favorito, Compartir) y grupos separados. Solo
+  /// con acciones REALES, en el orden de Mornye:
+  ///
+  /// * Atajos: Favorito (like real) y Compartir (copia el enlace real
+  ///   de YT Music; no hay share de sistema en la app todavía).
+  /// * Grupo 1: Detalles (hoja Audio info del frente 2) y Share
+  ///   lyrics (solo si hay letra cargada).
+  /// * Grupo 2: Tempo (real), Mostrar/Ocultar volumen (real) y Sleep
+  ///   timer (real).
+  ///
+  /// NO están: Añadir a lista (no existe ninguna lista), Ir al álbum
+  /// (la página existe pero el estado del reproductor no trae el
+  /// álbum: ni nombre ni browseId; Mornye solo muestra el ítem
+  /// cuando el álbum no está vacío), Ir al artista (no hay pantalla
+  /// de artista), Equalizer ni Speed and pitch (no existen). Al
+  /// cerrarse el menú, el botón ⋯ vuelve a su sitio
+  /// (`MornyeMenuReturn`).
+  Future<void> _showActionsSheet(
+    BuildContext buttonContext,
+    PlayerState player,
+  ) async {
     final host = ref.read(hostChannelProvider);
-    showMornyeSheet<void>(
+    final box = buttonContext.findRenderObject();
+    final anchor = box is RenderBox
+        ? box.localToGlobal(box.size.center(Offset.zero))
+        : Offset.zero;
+    final lyrics = ref
+        .read(
+          lyricsProvider((
+            videoId: player.videoId,
+            title: player.title ?? '',
+            artist: player.channel ?? '',
+            durationMs: player.durationMs,
+          )),
+        )
+        .value;
+    final hasLyrics = lyrics != null && lyrics.lines.isNotEmpty;
+    final messenger = ScaffoldMessenger.of(context);
+    await showMornyeContextMenu<void>(
       context,
-      glassEnabled: ref.read(glassActuallyEnabledProvider),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: <Widget>[
-          const MornyeSheetHandle(),
-          const SizedBox(height: 8),
-          MornyeMenuRow(
-            icon: player.isLiked
-                ? CupertinoIcons.star_fill
-                : CupertinoIcons.star,
-            label: player.isLiked ? 'Quitar de favoritos' : 'Favorito',
-            selected: player.isLiked,
-            onTap: () {
-              Navigator.of(context).pop();
-              host.toggleLike();
-            },
-          ),
-          MornyeMenuRow(
-            icon: CupertinoIcons.share_solid,
-            label: 'Compartir',
-            onTap: () {
-              Navigator.of(context).pop();
-              final link = player.videoId.isNotEmpty
-                  ? 'https://music.youtube.com/watch?v=${player.videoId}'
-                  : '${player.title ?? ''} - ${player.channel ?? ''}';
-              Clipboard.setData(ClipboardData(text: link));
-              ScaffoldMessenger.of(
-                context,
-              ).showSnackBar(const SnackBar(content: Text('Enlace copiado')));
-            },
-          ),
-          const _MenuDivider(),
-          MornyeMenuRow(
-            icon: CupertinoIcons.text_badge_plus,
-            label: 'Añadir a lista',
-            onTap: () {
-              Navigator.of(context).pop();
-              ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(content: Text('Las listas llegan en fase 6')),
-              );
-            },
-          ),
-          const _MenuDivider(),
-          MornyeMenuRow(
-            icon: CupertinoIcons.square_stack,
-            label: 'Ir al álbum',
-            onTap: () {
-              Navigator.of(context).pop();
-              ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(content: Text('Aún no disponible')),
-              );
-            },
-          ),
-          MornyeMenuRow(
-            icon: CupertinoIcons.mic,
-            label: 'Ir a artista',
-            onTap: () {
-              Navigator.of(context).pop();
-              ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(content: Text('Aún no disponible')),
-              );
-            },
-          ),
-          MornyeMenuRow(
+      anchor: anchor,
+      dense: true,
+      quickActions: <MornyeMenuAction>[
+        MornyeMenuAction(
+          icon: player.isLiked
+              ? CupertinoIcons.star_fill
+              : CupertinoIcons.star,
+          label: 'Favorito',
+          selected: player.isLiked,
+          onPressed: () => host.toggleLike(),
+        ),
+        MornyeMenuAction(
+          icon: CupertinoIcons.share_solid,
+          label: 'Compartir',
+          onPressed: () {
+            final link = player.videoId.isNotEmpty
+                ? 'https://music.youtube.com/watch?v=${player.videoId}'
+                : '${player.title ?? ''} - ${player.channel ?? ''}';
+            Clipboard.setData(ClipboardData(text: link));
+            messenger.showSnackBar(
+              const SnackBar(content: Text('Enlace copiado')),
+            );
+          },
+        ),
+      ],
+      groups: <List<MornyeMenuAction>>[
+        <MornyeMenuAction>[
+          MornyeMenuAction(
             icon: CupertinoIcons.info,
             label: 'Detalles',
-            onTap: () {
-              Navigator.of(context).pop();
-              _showDetails(context, player);
-            },
+            onPressed: () => showAudioInfoSheet(
+              context,
+              player: player,
+              host: host,
+              glassEnabled: ref.read(glassActuallyEnabledProvider),
+            ),
           ),
-          MornyeMenuRow(
-            icon: CupertinoIcons.quote_bubble,
-            label: 'Share lyrics',
-            onTap: () {
-              Navigator.of(context).pop();
-              _shareLyrics(context, player);
-            },
-          ),
-          const _MenuDivider(),
-          MornyeMenuRow(
-            icon: CupertinoIcons.slider_horizontal_3,
-            label: 'Equalizer',
-            onTap: () {
-              Navigator.of(context).pop();
-              ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(content: Text('El ecualizador llega en fase 6')),
-              );
-            },
-          ),
-          MornyeMenuRow(
+          if (hasLyrics)
+            MornyeMenuAction(
+              icon: CupertinoIcons.quote_bubble,
+              label: 'Share lyrics',
+              onPressed: () => _shareLyrics(context, player),
+            ),
+        ],
+        <MornyeMenuAction>[
+          MornyeMenuAction(
             icon: CupertinoIcons.gauge,
             label: 'Tempo',
             subtitle: '${player.playbackSpeed}×',
-            onTap: () {
-              Navigator.of(context).pop();
-              _showTempoMenu(context, player);
-            },
+            onPressed: () => _showTempoMenu(context, player),
           ),
-          MornyeMenuRow(
+          MornyeMenuAction(
             icon: _showVolume
                 ? CupertinoIcons.speaker_slash
                 : CupertinoIcons.speaker_2,
             label: _showVolume ? 'Ocultar volumen' : 'Mostrar volumen',
-            onTap: () {
-              Navigator.of(context).pop();
-              setState(() => _showVolume = !_showVolume);
-            },
+            onPressed: () => setState(() => _showVolume = !_showVolume),
           ),
-          MornyeMenuRow(
+          MornyeMenuAction(
             icon: CupertinoIcons.moon_zzz,
             label: 'Sleep timer',
             subtitle: _sleepMinutes == null ? null : '$_sleepMinutes min',
-            onTap: () {
-              Navigator.of(context).pop();
-              _showSleepMenu(context);
-            },
+            onPressed: () => _showSleepMenu(context),
           ),
         ],
-      ),
+      ],
     );
+    _menuReturnKey.currentState?.push();
   }
 
   void _shareLyrics(BuildContext context, PlayerState player) {
@@ -1255,111 +1217,6 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       ),
     );
   }
-
-  void _showDetails(BuildContext context, PlayerState player) {
-    showMornyeSheet<void>(
-      context,
-      glassEnabled: ref.read(glassActuallyEnabledProvider),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          const MornyeSheetHandle(),
-          const SizedBox(height: 8),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-            child: Text(
-              'Detalles',
-              style: Theme.of(context).textTheme.titleLarge
-                  ?.copyWith(fontWeight: FontWeight.w600),
-            ),
-          ),
-          _DetailRow('Título', player.title ?? '—'),
-          _DetailRow('Artista', player.channel ?? '—'),
-          _DetailRow('Duración', _formatDuration(player.durationMs)),
-          _DetailRow('Formato', player.formatInfo?.qualityLabel ?? 'Stream'),
-          const SizedBox(height: 8),
-        ],
-      ),
-    );
-  }
-}
-
-/// Separador entre grupos del menú (Mornye `MornyeContextMenu`).
-class _MenuDivider extends StatelessWidget {
-  const _MenuDivider();
-
-  @override
-  Widget build(BuildContext context) {
-    return Divider(
-      height: 1,
-      thickness: 1,
-      color: Colors.white.withValues(alpha: 0.12),
-      indent: 16,
-      endIndent: 16,
-    );
-  }
-}
-
-/// Botón de modo del transporte (Mornye `PlayerPlaybackModeButton`):
-/// icono 20 dp, seleccionado → fondo blanco 0.18.
-class _ModeButton extends StatelessWidget {
-  const _ModeButton({
-    required this.icon,
-    required this.selected,
-    required this.tooltip,
-    required this.onPressed,
-  });
-
-  final IconData icon;
-  final bool selected;
-  final String tooltip;
-  final VoidCallback onPressed;
-
-  @override
-  Widget build(BuildContext context) {
-    return Semantics(
-      toggled: selected,
-      child: IconButton(
-        iconSize: MornyePlayer.modeIconSize,
-        color: Colors.white,
-        tooltip: tooltip,
-        style: IconButton.styleFrom(
-          backgroundColor: selected
-              ? Colors.white.withValues(alpha: 0.18)
-              : Colors.transparent,
-        ),
-        icon: Icon(icon),
-        onPressed: onPressed,
-      ),
-    );
-  }
-}
-
-/// Salto anterior/siguiente (Mornye `MornyePlaybackButton`).
-class _TransportButton extends StatelessWidget {
-  const _TransportButton({
-    required this.icon,
-    required this.iconSize,
-    required this.tooltip,
-    required this.onPressed,
-  });
-
-  final IconData icon;
-  final double iconSize;
-  final String tooltip;
-  final VoidCallback onPressed;
-
-  @override
-  Widget build(BuildContext context) {
-    return IconButton(
-      iconSize: iconSize,
-      color: Colors.white,
-      tooltip: tooltip,
-      icon: Icon(icon),
-      onPressed: onPressed,
-    );
-  }
 }
 
 /// Tira de la línea que suena (Mornye `PlayerLyricPreview`): hueco
@@ -1426,20 +1283,46 @@ class _LyricsStrip extends StatelessWidget {
 }
 
 /// Título con marquee (Mornye `OverflowMarquee`): si el texto no cabe,
-/// se desplaza solo; si cabe, queda fijo. Si la medición falla, elipsis.
+/// se desplaza solo en un bucle sin costura; si cabe, queda fijo.
+///
+/// El original, sin atajos: hueco de 32 dp entre copias, pausa de 3 s
+/// antes de cada pasada, 28 dp/s lineal, y al terminar la pasada el
+/// offset vuelve a 0 sin que se note (la segunda copia queda donde
+/// estaba la primera). En pausa termina la pasada en curso y descansa
+/// al inicio. El badge E (si lo hay) rueda con el título y cuenta en
+/// la medida del desborde.
 class _MarqueeText extends StatefulWidget {
-  const _MarqueeText(this.text, {required this.style});
+  const _MarqueeText(
+    this.text, {
+    required this.style,
+    this.explicit = false,
+    this.playing = true,
+  });
 
   final String text;
   final TextStyle? style;
+
+  /// Badge E de explícito, pegado al título (Mornye
+  /// `ExplicitTrackTitle`, hueco 6).
+  final bool explicit;
+
+  /// En pausa descansa al inicio; sonando, rueda.
+  final bool playing;
 
   @override
   State<_MarqueeText> createState() => _MarqueeTextState();
 }
 
 class _MarqueeTextState extends State<_MarqueeText> {
+  static const _gap = 32.0;
+
   final ScrollController _controller = ScrollController();
+  final GlobalKey _contentKey = GlobalKey();
+  Timer? _pause;
+  int _generation = 0;
   bool _overflows = false;
+  bool _passInFlight = false;
+  double? _lastWidth;
 
   @override
   void initState() {
@@ -1450,66 +1333,165 @@ class _MarqueeTextState extends State<_MarqueeText> {
   @override
   void didUpdateWidget(_MarqueeText oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.text != widget.text) {
-      _overflows = false;
-      WidgetsBinding.instance.addPostFrameCallback((_) => _measure());
+    if (oldWidget.text != widget.text ||
+        oldWidget.explicit != widget.explicit ||
+        oldWidget.style?.fontSize != widget.style?.fontSize) {
+      _restart();
+    } else if (oldWidget.playing != widget.playing) {
+      _pause?.cancel();
+      if (widget.playing && _overflows && !_passInFlight) {
+        _scheduleCycle(_generation);
+      }
     }
   }
 
   @override
   void dispose() {
+    _pause?.cancel();
     _controller.dispose();
     super.dispose();
+  }
+
+  void _restart() {
+    _pause?.cancel();
+    _generation++;
+    _passInFlight = false;
+    WidgetsBinding.instance.addPostFrameCallback((_) => _measure());
   }
 
   void _measure() {
     final box = context.findRenderObject() as RenderBox?;
     if (box == null || !box.hasSize || !mounted) return;
-    final painter = TextPainter(
-      text: TextSpan(text: widget.text, style: widget.style),
-      textDirection: TextDirection.ltr,
-      maxLines: 1,
-    )..layout();
-    final overflows = painter.width > box.size.width;
+    _lastWidth = box.size.width;
+    final content =
+        _contentKey.currentContext?.findRenderObject() as RenderBox?;
+    if (content == null || !content.hasSize) return;
+    final overflows = content.size.width > box.size.width + 0.5;
     if (overflows != _overflows) setState(() => _overflows = overflows);
-    if (overflows) _loop();
+    if (_controller.hasClients && _controller.offset != 0) {
+      _controller.jumpTo(0);
+    }
+    if (overflows && widget.playing) _scheduleCycle(_generation);
   }
 
-  Future<void> _loop() async {
-    await Future<void>.delayed(const Duration(seconds: 1));
-    while (mounted && _overflows && _controller.hasClients) {
-      final max = _controller.position.maxScrollExtent;
-      if (max <= 0) return;
-      await _controller.animateTo(
-        max,
-        duration: Duration(milliseconds: (max * 30).round().clamp(1000, 8000)),
-        curve: Curves.linear,
-      );
-      await Future<void>.delayed(const Duration(seconds: 1));
-      if (!mounted || !_controller.hasClients) return;
-      await _controller.animateTo(
-        0,
-        duration: Duration(milliseconds: (max * 30).round().clamp(1000, 8000)),
-        curve: Curves.linear,
-      );
-      await Future<void>.delayed(const Duration(seconds: 1));
-    }
+  /// El morph portada↔compacto estrecha el hueco del título: si el
+  /// ancho cambió desde la última medida, se vuelve a medir (Mornye
+  /// reinicia el marquee al cambiar el ancho). Solo mide cuando el
+  /// ancho cambia, para no reiniciar la pausa de 3 s en cada tick
+  /// del reproductor.
+  void _checkWidth() {
+    final box = context.findRenderObject() as RenderBox?;
+    if (box == null || !box.hasSize || !mounted) return;
+    if (_lastWidth != box.size.width) _measure();
   }
+
+  void _scheduleCycle(int generation) {
+    _pause?.cancel();
+    if (!widget.playing) return;
+    _pause = Timer(const Duration(seconds: 3), () => _cycle(generation));
+  }
+
+  Future<void> _cycle(int generation) async {
+    if (!mounted || generation != _generation || !_controller.hasClients) {
+      return;
+    }
+    final content =
+        _contentKey.currentContext?.findRenderObject() as RenderBox?;
+    if (content == null || !content.hasSize) return;
+    final distance = content.size.width + _gap;
+    _passInFlight = true;
+    await _controller.animateTo(
+      distance,
+      duration: Duration(milliseconds: (distance / 28 * 1000).round()),
+      curve: Curves.linear,
+    );
+    if (!mounted || generation != _generation || !_controller.hasClients) {
+      return;
+    }
+    _passInFlight = false;
+    _controller.jumpTo(0);
+    _scheduleCycle(generation);
+  }
+
+  Widget _contentRow({Key? key}) => Row(
+    key: key,
+    mainAxisSize: MainAxisSize.min,
+    children: <Widget>[
+      Text(
+        widget.text,
+        maxLines: 1,
+        overflow: TextOverflow.visible,
+        style: widget.style,
+      ),
+      if (widget.explicit) ...<Widget>[
+        const SizedBox(width: 6),
+        const _ExplicitBadge(),
+      ],
+    ],
+  );
 
   @override
   Widget build(BuildContext context) {
-    final text = Text(
-      widget.text,
-      maxLines: 1,
-      overflow: _overflows ? TextOverflow.visible : TextOverflow.ellipsis,
-      style: widget.style,
-    );
-    if (!_overflows) return text;
+    WidgetsBinding.instance.addPostFrameCallback((_) => _checkWidth());
+    // Como Mornye: el scroll view vive siempre (así la medida del
+    // desborde existe aunque el título quepa); la segunda copia solo
+    // se añade cuando desborda, y si cabe no rueda nada.
     return SingleChildScrollView(
       controller: _controller,
       scrollDirection: Axis.horizontal,
       physics: const NeverScrollableScrollPhysics(),
-      child: text,
+      child: RepaintBoundary(
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            _contentRow(key: _contentKey),
+            if (_overflows) ...<Widget>[
+              const SizedBox(width: _gap),
+              ExcludeSemantics(child: IgnorePointer(child: _contentRow())),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Badge E de explícito (Mornye `ExplicitBadge` en
+/// `audio_quality_badges.dart`): mínimo 18×18, fondo onSurfaceVariant
+/// 0.85, radio del tema, "E" w700 con el color de la superficie.
+class _ExplicitBadge extends StatelessWidget {
+  const _ExplicitBadge();
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Semantics(
+      label: 'Explícito',
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minWidth: 18, minHeight: 18),
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            color: theme.colorScheme.onSurfaceVariant.withValues(alpha: 0.85),
+            borderRadius: BorderRadius.circular(4),
+          ),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 4),
+            child: Center(
+              widthFactor: 1,
+              heightFactor: 1,
+              child: Text(
+                'E',
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                  color: theme.colorScheme.surface,
+                  height: 1.0,
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
     );
   }
 }
@@ -1592,30 +1574,259 @@ class _TempoBadge extends StatelessWidget {
   }
 }
 
-class _DetailRow extends StatelessWidget {
-  const _DetailRow(this.label, this.value);
+/// Play-pausa (Mornye `MornyePlaybackButton`): glifos `pause_fill` /
+/// `play_fill`, 60 dp sonando / 54 en pausa, objetivo táctil 68.
+///
+/// El cambio de glifo NO es el morph de `AnimatedIcons.play_pause`
+/// (eso era la 3.3): el glifo viejo se encoge en 100 ms y el nuevo
+/// crece con el spring de reemplazo (480 ms / rebote 0.38). Al
+/// presionar, el glifo se encoge a 0.95 y se atenúa a 0.72 con el
+/// spring rápido (250 ms / 0); al soltar vuelve. La animación es la
+/// original; la ejecución es la pulida (un solo `AnimatedSwitcher`,
+/// sin reconstruir el transporte).
+class _PlayPauseButton extends StatefulWidget {
+  const _PlayPauseButton({required this.isPlaying, required this.onPressed});
 
-  final String label;
-  final String value;
+  final bool isPlaying;
+  final VoidCallback onPressed;
+
+  @override
+  State<_PlayPauseButton> createState() => _PlayPauseButtonState();
+}
+
+class _PlayPauseButtonState extends State<_PlayPauseButton> {
+  // Curvas construidas una sola vez: `SpringCurve.of` corre la
+  // simulación de asentamiento y no debe repetirse en cada build.
+  static final SpringCurve _replaceCurve = SpringCurve.of(
+    const MornyeSpring(480, 0.38).description,
+  );
+  static final SpringCurve _fastCurve = SpringCurve.of(
+    MornyeSprings.fast.description,
+  );
+  static final SpringCurve _dimCurve = SpringCurve.of(
+    MornyeSprings.effectsFast.description,
+  );
+
+  bool _pressed = false;
 
   @override
   Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          SizedBox(
-            width: 90,
-            child: Text(
-              label,
-              style: Theme.of(context).textTheme.bodyMedium
-                  ?.copyWith(color: Theme.of(context).colorScheme.secondary),
+    final iconSize = widget.isPlaying
+        ? MornyePlayer.playIconPlaying
+        : MornyePlayer.playIconPaused;
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTapDown: (_) => setState(() => _pressed = true),
+      onTapUp: (_) => setState(() => _pressed = false),
+      onTapCancel: () => setState(() => _pressed = false),
+      onTap: widget.onPressed,
+      child: SizedBox.square(
+        dimension: MornyePlayer.playTouchTarget,
+        child: Center(
+          child: AnimatedScale(
+            scale: _pressed ? 0.95 : 1.0,
+            duration: _fastCurve.duration,
+            curve: _fastCurve,
+            child: AnimatedOpacity(
+              opacity: _pressed ? 0.72 : 1.0,
+              duration: _dimCurve.duration,
+              curve: _dimCurve,
+              child: SizedBox.square(
+                dimension: iconSize,
+                child: AnimatedSwitcher(
+                  duration: _replaceCurve.duration,
+                  reverseDuration: const Duration(milliseconds: 100),
+                  switchInCurve: _replaceCurve,
+                  switchOutCurve: Curves.easeOut,
+                  transitionBuilder: (child, animation) {
+                    final leaving =
+                        animation.status == AnimationStatus.reverse;
+                    final scale = leaving
+                        ? animation.value
+                        : _replaceCurve.transform(animation.value);
+                    return Opacity(
+                      opacity: scale.clamp(0.0, 1.0),
+                      child: Transform.scale(scale: scale, child: child),
+                    );
+                  },
+                  child: Icon(
+                    widget.isPlaying
+                        ? CupertinoIcons.pause_fill
+                        : CupertinoIcons.play_fill,
+                    key: ValueKey<bool>(widget.isPlaying),
+                    size: iconSize,
+                    color: Colors.white,
+                  ),
+                ),
+              ),
             ),
           ),
-          Expanded(child: Text(value)),
-        ],
+        ),
       ),
     );
   }
 }
+
+/// Salto anterior/siguiente (Mornye `MornyePlaybackButton`): glifo
+/// `backward_fill` / `forward_fill` 40 dp, mismo press (0.95 + 0.72)
+/// y, al soltar, el estirón vertical de hasta 7.9% que se asienta en
+/// 370 ms (el pico a la quinta parte del recorrido).
+class _SkipButton extends StatefulWidget {
+  const _SkipButton({
+    required this.icon,
+    required this.tooltip,
+    required this.onPressed,
+  });
+
+  final IconData icon;
+  final String tooltip;
+  final VoidCallback onPressed;
+
+  @override
+  State<_SkipButton> createState() => _SkipButtonState();
+}
+
+class _SkipButtonState extends State<_SkipButton>
+    with SingleTickerProviderStateMixin {
+  static final SpringCurve _fastCurve = SpringCurve.of(
+    MornyeSprings.fast.description,
+  );
+  static final SpringCurve _dimCurve = SpringCurve.of(
+    MornyeSprings.effectsFast.description,
+  );
+
+  late final AnimationController _stretch;
+  bool _pressed = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _stretch = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 370),
+    );
+  }
+
+  @override
+  void dispose() {
+    _stretch.dispose();
+    super.dispose();
+  }
+
+  double get _stretchAmount {
+    if (!_stretch.isAnimating) return 0;
+    final t = _stretch.value;
+    return t < 0.18 ? 0.78 + 0.22 * t / 0.18 : 1 - (t - 0.18) / 0.82;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Tooltip(
+      message: widget.tooltip,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTapDown: (_) => setState(() => _pressed = true),
+        onTapUp: (_) {
+          setState(() => _pressed = false);
+          _stretch.forward(from: 0);
+        },
+        onTapCancel: () => setState(() => _pressed = false),
+        onTap: widget.onPressed,
+        child: SizedBox.square(
+          dimension: MornyePlayer.playTouchTarget,
+          child: Center(
+            child: AnimatedScale(
+              scale: _pressed ? 0.95 : 1.0,
+              duration: _fastCurve.duration,
+              curve: _fastCurve,
+              child: AnimatedBuilder(
+                animation: _stretch,
+                builder: (context, child) {
+                  // El estirón solo mueve el eje vertical; el press
+                  // (0.95) lo lleva el AnimatedScale de arriba.
+                  final stretch = 1 + 0.079 * _stretchAmount;
+                  return Transform(
+                    alignment: Alignment.center,
+                    transform: Matrix4.diagonal3Values(1.0, stretch, 1.0),
+                    child: child,
+                  );
+                },
+                child: AnimatedOpacity(
+                  opacity: _pressed ? 0.72 : 1.0,
+                  duration: _dimCurve.duration,
+                  curve: _dimCurve,
+                  child: Icon(
+                    widget.icon,
+                    size: MornyePlayer.skipIconSize,
+                    color: Colors.white,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// El botón ⋯ vuelve a su sitio cuando el menú se cierra (Mornye
+/// `MornyeMenuReturn`): se comprime a 0.78 y rebota en 420 ms
+/// (28% de bajada con easeOut, 72% de vuelta con easeOutBack).
+class _MenuReturn extends StatefulWidget {
+  const _MenuReturn({super.key, required this.child});
+
+  final Widget child;
+
+  @override
+  State<_MenuReturn> createState() => _MenuReturnState();
+}
+
+class _MenuReturnState extends State<_MenuReturn>
+    with SingleTickerProviderStateMixin {
+  static const _pressedScale = 0.78;
+
+  late final AnimationController _controller;
+  late final Animation<double> _scale;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = AnimationController(vsync: this);
+    _scale = TweenSequence<double>([
+      TweenSequenceItem(
+        tween: Tween(
+          begin: 1.0,
+          end: _pressedScale,
+        ).chain(CurveTween(curve: Curves.easeOut)),
+        weight: 28,
+      ),
+      TweenSequenceItem(
+        tween: Tween(
+          begin: _pressedScale,
+          end: 1.0,
+        ).chain(CurveTween(curve: Curves.easeOutBack)),
+        weight: 72,
+      ),
+    ]).animate(_controller);
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  /// Comprima el control y déjelo rebotar a su sitio.
+  void push() {
+    if (!mounted || MediaQuery.disableAnimationsOf(context)) return;
+    _controller
+      ..duration = const Duration(milliseconds: 420)
+      ..forward(from: 0);
+  }
+
+  @override
+  Widget build(BuildContext context) =>
+      ScaleTransition(scale: _scale, child: widget.child);
+}
+

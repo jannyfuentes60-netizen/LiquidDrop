@@ -20,6 +20,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
 
 /**
  * Lógica de reproducción del host (fase 3).
@@ -71,6 +72,9 @@ class PlayerHost(
     var currentFormatInfo: Map<String, Any?>? = null
         private set
 
+    /** URI del archivo local que suena (null en streams). */
+    private var currentLocalUri: String? = null
+
     private fun connectAutoplayRefill() {
         if (refillConnected) return
         refillConnected = true
@@ -94,6 +98,7 @@ class PlayerHost(
         streamJob?.cancel()
         resetAutoplay()
         currentFormatInfo = null
+        currentLocalUri = null
         // Cola de respaldo: la rola tocada + las siguientes canciones
         // de su lista (máx. 10). En búsqueda no hay respaldo.
         val startIndex =
@@ -176,6 +181,7 @@ class PlayerHost(
         streamJob?.cancel()
         resetAutoplay()
         currentFormatInfo = null
+        currentLocalUri = null
         scope.launch {
             val entity = runCatching {
                 container.database.downloadDao().getById(downloadId)
@@ -185,6 +191,7 @@ class PlayerHost(
                 onDone(false, "Archivo no encontrado")
                 return@launch
             }
+            currentLocalUri = uri
             currentFormatInfo = readLocalFormatInfo(uri)
             playerManager.showLoadingTrack(
                 entity.title, entity.channel, entity.thumbnailUrl, false, ""
@@ -453,9 +460,15 @@ class PlayerHost(
     }
 
     // Metadata de formato de un archivo local (MediaMetadataRetriever):
-    // formato (de la MIME), sampleRate en Hz, bitDepth, bitrate en kbps.
-    // Null si no se pudo leer. En streams no se llama: el resolve solo
-    // devuelve la URL, sin metadata de formato.
+    // formato (de la MIME), códec, sampleRate en Hz, bitDepth, bitrate
+    // en kbps, duración y ubicación. Null si no se pudo leer. En streams
+    // no se llama: el resolve solo devuelve la URL, sin metadata de
+    // formato (el formato del stream lo lee getAudioInfo del track de
+    // ExoPlayer). El host NO expone ffprobe (solo ffmpeg como
+    // postprocesador de yt-dlp en descargas): MediaMetadataRetriever es
+    // lo que ya existe, sin binarios nuevos. Las claves nuevas (codec,
+    // durationMs, location) son aditivas: la pastilla de formato solo
+    // lee las 4 de antes.
     private fun readLocalFormatInfo(uri: String): Map<String, Any?>? {
         return runCatching {
             val retriever = MediaMetadataRetriever()
@@ -469,16 +482,7 @@ class PlayerHost(
                 val mime = retriever.extractMetadata(
                     MediaMetadataRetriever.METADATA_KEY_MIMETYPE
                 ).orEmpty()
-                val format = when {
-                    mime.contains("mpeg", ignoreCase = true) -> "MP3"
-                    mime.contains("mp4", ignoreCase = true) ||
-                        mime.contains("aac", ignoreCase = true) -> "M4A"
-                    mime.contains("flac", ignoreCase = true) -> "FLAC"
-                    mime.contains("opus", ignoreCase = true) -> "OPUS"
-                    mime.contains("ogg", ignoreCase = true) -> "OGG"
-                    mime.contains("wav", ignoreCase = true) -> "WAV"
-                    else -> return null
-                }
+                val format = formatFromMime(mime) ?: return null
                 val sampleRate = retriever.extractMetadata(
                     MediaMetadataRetriever.METADATA_KEY_SAMPLERATE
                 )?.toIntOrNull()
@@ -488,15 +492,134 @@ class PlayerHost(
                 val bitrateKbps = retriever.extractMetadata(
                     MediaMetadataRetriever.METADATA_KEY_BITRATE
                 )?.toLongOrNull()?.let { it / 1000L }
+                val durationMs = retriever.extractMetadata(
+                    MediaMetadataRetriever.METADATA_KEY_DURATION
+                )?.toLongOrNull()
                 mapOf<String, Any?>(
                     "format" to format,
+                    "codec" to codecFromMime(mime),
                     "sampleRateHz" to sampleRate,
                     "bitDepth" to bitDepth,
-                    "bitrateKbps" to bitrateKbps
+                    "bitrateKbps" to bitrateKbps,
+                    "durationMs" to durationMs,
+                    // Mornye: content:// → "Shared folder"; ruta → local.
+                    "location" to
+                        if (parsed.scheme == "content") "shared" else "local"
                 )
             } finally {
                 runCatching { retriever.release() }
             }
         }.getOrNull()
+    }
+
+    // Contenedor de una MIME de audio, mismo mapa que usa la pastilla
+    // (MP3/M4A/FLAC/OPUS/OGG/WAV). Null si la MIME no se reconoce.
+    private fun formatFromMime(mime: String): String? = when {
+        mime.contains("mpeg", ignoreCase = true) -> "MP3"
+        mime.contains("mp4", ignoreCase = true) ||
+            mime.contains("aac", ignoreCase = true) -> "M4A"
+        mime.contains("flac", ignoreCase = true) -> "FLAC"
+        mime.contains("opus", ignoreCase = true) -> "OPUS"
+        mime.contains("ogg", ignoreCase = true) -> "OGG"
+        mime.contains("wav", ignoreCase = true) -> "WAV"
+        else -> null
+    }
+
+    // Códec de una MIME de audio (AAC en M4A, Vorbis en OGG...).
+    private fun codecFromMime(mime: String): String? = when {
+        mime.contains("opus", ignoreCase = true) -> "OPUS"
+        mime.contains("flac", ignoreCase = true) -> "FLAC"
+        mime.contains("mp4", ignoreCase = true) ||
+            mime.contains("aac", ignoreCase = true) -> "AAC"
+        mime.contains("mpeg", ignoreCase = true) -> "MP3"
+        mime.contains("ogg", ignoreCase = true) -> "VORBIS"
+        mime.contains("wav", ignoreCase = true) -> "PCM"
+        else -> null
+    }
+
+    // Códec del `codecs` de ExoPlayer ("opus", "mp4a.40.2"...).
+    private fun codecFromCodecs(codecs: String?): String? = when (
+        codecs?.substringBefore(".")?.lowercase()
+    ) {
+        "opus" -> "OPUS"
+        "mp4a" -> "AAC"
+        "mp3" -> "MP3"
+        "vorbis" -> "VORBIS"
+        "flac" -> "FLAC"
+        "alac" -> "ALAC"
+        else -> null
+    }
+
+    // Formato REAL del track de audio que ExoPlayer reproduce (mime,
+    // códec, muestreo, bitrate, canales). Es la única fuente de formato
+    // para streams: el resolve solo devuelve la URL y descarta el
+    // formato elegido (`PlayerOutcome.Url` lleva solo la URL). Null si
+    // no hay track de audio seleccionado o no se pudo leer. Se llama en
+    // el hilo principal, que es donde vive el reproductor.
+    private fun readExoTrackFormat(): Map<String, Any?>? {
+        return runCatching {
+            val groups = playerManager.player.currentTracks.groups
+            val format = groups.asSequence()
+                .filter { it.isSelected }
+                .flatMap { group ->
+                    (0 until group.length).map { group.getTrackFormat(it) }
+                }
+                .firstOrNull {
+                    (it.sampleMimeType ?: "").startsWith("audio/")
+                } ?: return null
+            val mime = format.sampleMimeType.orEmpty()
+            mapOf<String, Any?>(
+                "format" to formatFromMime(mime),
+                "codec" to (codecFromCodecs(format.codecs) ?: codecFromMime(mime)),
+                "sampleRateHz" to format.sampleRate.takeIf { it > 0 },
+                "bitrateKbps" to format.bitrate.takeIf { it > 0 }?.let { it / 1000 },
+                "channels" to format.channelCount.takeIf { it > 0 }
+            )
+        }.getOrNull()
+    }
+
+    /**
+     * Info técnica de la rola que suena, para la hoja Audio info
+     * (fase 3.4). Local: metadata del archivo (MediaMetadataRetriever)
+     * + ubicación; stream: formato real del track de ExoPlayer (el
+     * resolve no trae formato). Sin rola: solo `source: none`. Los
+     * campos que no se saben NO van (null): Dart los muestra como
+     * "No disponible", nunca inventados.
+     *
+     * La metadata del archivo se lee en IO; el track de ExoPlayer en
+     * el hilo principal, que es donde vive el reproductor.
+     */
+    suspend fun getAudioInfo(): Map<String, Any?> {
+        val state = playerManager.state.value
+        val current = state.current ?: return mapOf("source" to "none")
+        val isLocal = current.videoId.isBlank()
+        val result = mutableMapOf<String, Any?>(
+            "source" to if (isLocal) "local" else "stream",
+            "durationMs" to state.durationMs.takeIf { it > 0 },
+        )
+        if (isLocal) {
+            // Archivo: MMR fresco (IO) + el track de ExoPlayer para
+            // tapar los huecos que el retriever no da.
+            val uri = currentLocalUri
+            val local = uri?.let {
+                withContext(Dispatchers.IO) { readLocalFormatInfo(it) }
+            }
+            local?.let { result.putAll(it) }
+            readExoTrackFormat()?.forEach { (key, value) ->
+                if (result[key] == null && value != null) result[key] = value
+            }
+            // La duración manda la del reproductor (la que usa toda la
+            // UI); la del archivo solo si el reproductor no la sabe.
+            result["durationMs"] = state.durationMs.takeIf { it > 0 }
+                ?: (local?.get("durationMs") as? Number)?.toLong()
+            if (result["location"] == null && uri != null) {
+                result["location"] =
+                    if (Uri.parse(uri).scheme == "content") "shared" else "local"
+            }
+        } else {
+            // Stream: el resolve no trae formato; el track sí.
+            readExoTrackFormat()?.let { result.putAll(it) }
+        }
+        return result
     }
 }

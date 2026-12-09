@@ -47,14 +47,22 @@ class MornyeMenuAction {
   final bool disclosure;
 }
 
-/// Un popover de vidrio con grupos de acciones separados.
+/// Un popover de vidrio con atajos compactos y grupos de acciones
+/// separados.
+///
+/// Los atajos (`quickActions`, Mornye `MornyeContextMenu`): fila
+/// superior de botones compactos — icono 24, hueco 4 (denso), etiqueta
+/// 14 w600 centrada, objetivo mínimo 48×48, padding horizontal 4 /
+/// vertical 6 (denso) — con un divisor debajo, antes de los grupos.
 class MornyeContextMenu extends StatelessWidget {
   const MornyeContextMenu({
     super.key,
+    this.quickActions = const <MornyeMenuAction>[],
     required this.groups,
     this.dense = false,
   });
 
+  final List<MornyeMenuAction> quickActions;
   final List<List<MornyeMenuAction>> groups;
   final bool dense;
 
@@ -65,29 +73,112 @@ class MornyeContextMenu extends StatelessWidget {
     final visibleGroups = groups.where((group) => group.isNotEmpty).toList();
     return MornyeGlassPanel.overlay(
       radius: 28,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 10),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            for (var i = 0; i < visibleGroups.length; i++) ...<Widget>[
-              if (i > 0)
-                Padding(
-                  padding: EdgeInsets.symmetric(vertical: dense ? 4 : 8),
-                  child: Divider(
-                    height: 0.5,
-                    thickness: 0.5,
-                    indent: 16,
-                    endIndent: 16,
-                    color: theme.colorScheme.onSurface.withValues(
-                      alpha: dark ? 0.18 : 0.12,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          if (quickActions.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  for (final action in quickActions)
+                    Expanded(child: _QuickAction(action: action, dense: dense)),
+                ],
+              ),
+            ),
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 10),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                for (var i = 0; i < visibleGroups.length; i++) ...<Widget>[
+                  if (i > 0 || quickActions.isNotEmpty)
+                    Padding(
+                      padding: EdgeInsets.symmetric(
+                        vertical: i == 0
+                            ? 0
+                            : dense
+                            ? 4
+                            : 8,
+                      ),
+                      child: Divider(
+                        height: 0.5,
+                        thickness: 0.5,
+                        indent: 16,
+                        endIndent: 16,
+                        color: theme.colorScheme.onSurface.withValues(
+                          alpha: dark ? 0.18 : 0.12,
+                        ),
+                      ),
+                    ),
+                  for (final action in visibleGroups[i])
+                    _MenuRow(action: action, dense: dense),
+                ],
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Atajo compacto de la fila superior del menú (Mornye `_action` con
+/// `compact: true`): icono arriba, etiqueta 14 w600 centrada debajo.
+class _QuickAction extends StatelessWidget {
+  const _QuickAction({required this.action, required this.dense});
+
+  final MornyeMenuAction action;
+  final bool dense;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final color = action.onPressed == null
+        ? theme.colorScheme.onSurfaceVariant
+        : action.selected
+        ? theme.colorScheme.primary
+        : theme.colorScheme.onSurface;
+    return MornyeGlassPress(
+      radius: 12,
+      enabled: action.onPressed != null,
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          onTap: action.onPressed == null
+              ? null
+              : () {
+                  HapticFeedback.selectionClick();
+                  Navigator.of(context).pop();
+                  action.onPressed!.call();
+                },
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+            child: Padding(
+              padding: EdgeInsets.symmetric(
+                horizontal: 4,
+                vertical: dense ? 6 : 10,
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  if (action.icon != null)
+                    Icon(action.icon, size: 24, color: color),
+                  SizedBox(height: dense ? 4 : 7),
+                  Text(
+                    action.label,
+                    textAlign: TextAlign.center,
+                    style: theme.textTheme.bodyLarge?.copyWith(
+                      color: color,
+                      fontSize: 14,
+                      fontWeight: FontWeight.w600,
                     ),
                   ),
-                ),
-              for (final action in visibleGroups[i])
-                _MenuRow(action: action, dense: dense),
-            ],
-          ],
+                ],
+              ),
+            ),
+          ),
         ),
       ),
     );
@@ -186,6 +277,11 @@ class _MenuRow extends StatelessWidget {
   }
 }
 
+/// Curva glassMorph construida una sola vez: `SpringCurve.of` corre
+/// la simulación de asentamiento y el `transitionsBuilder` se
+/// reconstruye en cada tick de la animación de entrada.
+final _glassMorphCurve = SpringCurve.of(MornyeSprings.glassMorph.description);
+
 /// Abre un [MornyeContextMenu] de vidrio cerca de [anchor] (punto global
 /// donde se tocó: centro del botón o posición del long-press).
 ///
@@ -195,14 +291,20 @@ class _MenuRow extends StatelessWidget {
 Future<T?> showMornyeContextMenu<T>(
   BuildContext context, {
   required Offset anchor,
+  List<MornyeMenuAction> quickActions = const <MornyeMenuAction>[],
   required List<List<MornyeMenuAction>> groups,
   bool dense = false,
 }) {
   HapticFeedback.lightImpact();
   const menuWidth = 250.0;
-  // Alto estimado: filas de 44 + divisores + padding vertical 20.
+  // Alto estimado: atajos (~64 + divisor 17) + filas de 44 + divisores
+  // + padding vertical 20.
   final rowCount = groups.fold<int>(0, (sum, g) => sum + g.length);
-  final estimatedHeight = 20.0 + rowCount * 44.0 + (groups.length - 1) * 17.0;
+  final estimatedHeight =
+      20.0 +
+      rowCount * 44.0 +
+      (groups.length - 1) * 17.0 +
+      (quickActions.isEmpty ? 0.0 : 64.0 + 17.0);
   // La posición se calcula con la pantalla del llamador: el menú va
   // debajo del ancla si cabe y si no encima, siempre con 12 de margen.
   final media = MediaQuery.of(context);
@@ -241,7 +343,11 @@ Future<T?> showMornyeContextMenu<T>(
               child: ConstrainedBox(
                 constraints: BoxConstraints(maxHeight: maxHeight),
                 child: SingleChildScrollView(
-                  child: MornyeContextMenu(groups: groups, dense: dense),
+                  child: MornyeContextMenu(
+                    quickActions: quickActions,
+                    groups: groups,
+                    dense: dense,
+                  ),
                 ),
               ),
             ),
@@ -251,7 +357,7 @@ Future<T?> showMornyeContextMenu<T>(
       transitionsBuilder: (context, animation, secondaryAnimation, child) {
         final curved = CurvedAnimation(
           parent: animation,
-          curve: SpringCurve.of(MornyeSprings.glassMorph.description),
+          curve: _glassMorphCurve,
           reverseCurve: Curves.easeIn,
         );
         // El menú crece desde el ancla: desde abajo si quedó encima.

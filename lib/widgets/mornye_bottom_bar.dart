@@ -1,11 +1,20 @@
+import 'dart:math' as math;
+import 'dart:ui' show lerpDouble;
+
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:liquid_glass_widgets/liquid_glass_widgets.dart'
+    show GlassBackdropGroup;
 
+import '../core/providers/providers.dart';
+import '../core/providers/runtime_profile_provider.dart';
 import '../core/theme/mornye_motion.dart';
 import '../core/theme/mornye_theme.dart';
 import '../core/theme/mornye_tokens.dart';
 import '../features/player/mini_player.dart';
 import 'mornye_chrome.dart';
+import 'mornye_glass_press.dart';
 import 'mornye_selection_pill.dart';
 
 /// Controlador del scroll de la barra (Mornye `MornyeChromeController`).
@@ -64,35 +73,48 @@ class MornyeChrome {
   }
 }
 
-/// Barra inferior de Mornye (`mornye_bottom_bar.dart`).
+/// La pestaña se desvanece en el primer 45% del pliegue (Mornye
+/// `_TabOpacity`): el vidrio ya se estrechó hacia el círculo cuando el
+/// primer plano termina de irse.
+class _TabOpacity extends Animatable<double> {
+  const _TabOpacity();
+
+  @override
+  double transform(double t) => (1 - t / 0.45).clamp(0.0, 1.0);
+}
+
+/// Barra inferior de Mornye (`mornye_bottom_bar.dart`, head 70418916).
 ///
-/// Dos estados con el mismo pliegue: normal (pastilla del reproductor
-/// arriba + barra de pestañas abajo) y compacta al bajar (TRES
-/// superficies de vidrio separadas flotando con hueco entre ellas:
-/// círculo de casa de 52, pastilla del reproductor y círculo de lupa
-/// de 52 — NO una sola barra continua que los contenga, como en Mornye
-/// real: los dos círculos móviles de 52 px y la fila del reproductor
-/// son piezas separadas en un Stack).
+/// Estructura real, no una aproximación:
 ///
-/// Alturas exactas de Mornye (verificadas en Mornye real, head a5ee06b):
-/// barra de pestañas = altura EXACTA de la MornyeSelectionPill
-/// ("la pastillita deslizante"): 5 (pad píldora) + 54 (ítem) + 5 = 64
-/// — SIN el pad exterior de 8+8 de MornyeTabBar, que la dejaba en 80
-/// y se veía exagerada (veredicto del usuario en la 3.2, fase 3.3);
-/// fila del reproductor = 48; total normal = 112.
-/// Compacto = 52, con 8 de hueco entre cada círculo y la pastilla
-/// (separadores de 60: 60 − 52).
-///
-/// * El pliegue se anima con `glassMorph` (480 ms / 0.22).
-/// * Las pestañas se desvanecen en el primer 45% del pliegue
-///   (`_TabOpacity = (1 - t / 0.45)`).
-/// * **Un solo `MiniPlayer` cacheado sobrevive la transición**: la
-///   misma instancia (misma key) se reposiciona y cambia a compacta/
-///   con su propio vidrio, así el Hero de la portada y los gestos no
-///   se pierden. En compacto el botón siguiente se oculta.
-/// * Círculos laterales de 52×52, icono 25, cada uno con su propio
-///   vidrio Mornye (radio 26).
-class MornyeBottomBar extends StatefulWidget {
+/// * Un solo `GlassBackdropGroup` envuelve toda la barra: las lentes de
+///   la pastilla, la barra y los círculos comparten un lote de fondo.
+///   La columna (pestañas + reproductor) va en un `BackdropGroup` con
+///   su propia clave, como en Mornye.
+/// * La barra de pestañas es vidrio de 64 (5 pad + 54 ítem + 5) SIN el
+///   pad exterior de 8+8 de MornyeTabBar (decisión del usuario, fase
+///   3.3: 80 se veía exagerada; Mornye real mide 80). Encima va la
+///   pastilla del reproductor de 48 con un hueco de 8: total normal
+///   120. Compacto: 52.
+/// * Al plegar, el vidrio de la barra SE ESTRECHA (ancho y alto) hasta
+///   convertirse en el círculo izquierdo de 52, y los iconos de casa y
+///   lupa VIAJAN desde su pestaña hasta su círculo con la caída de gota
+///   de Mornye (crece como `pow(t, 0.6)`, se estira con la velocidad).
+///   El círculo izquierdo toma el vidrio de la barra al llegar a 1;
+///   el derecho lleva su propia superficie desde que empieza el pliegue.
+/// * **Un solo `MiniPlayer` cacheado sobrevive la transición**: la misma
+///   instancia (misma key) se reposiciona y cambia a compacta; el Hero
+///   de la portada y los gestos no se pierden. La fila del reproductor
+///   solo existe si hay rola (`hasPlayer`); sin rola la barra son solo
+///   las pestañas, como en Mornye.
+/// * Pestaña activa en ROJO iOS (`MornyeRed.redDark/Light`, los
+///   valores de `mornye_theme.dart:88-91`): el video muestra la
+///   etiqueta y el icono activos en rojo, no en el primary blanco/negro
+///   de la paleta Pocoyi.
+/// * El pliegue se anima con `glassMorph` (480 ms / 0.22). El layout se
+///   detiene en los extremos; solo las cápsulas toman el overshoot del
+///   spring.
+class MornyeBottomBar extends ConsumerStatefulWidget {
   const MornyeBottomBar({
     super.key,
     required this.collapsed,
@@ -113,251 +135,486 @@ class MornyeBottomBar extends StatefulWidget {
   final bool glassEnabled;
 
   @override
-  State<MornyeBottomBar> createState() => _MornyeBottomBarState();
+  ConsumerState<MornyeBottomBar> createState() => _MornyeBottomBarState();
 }
 
-class _MornyeBottomBarState extends State<MornyeBottomBar>
+class _MornyeBottomBarState extends ConsumerState<MornyeBottomBar>
     with SingleTickerProviderStateMixin {
-  late final AnimationController _fold;
+  /// Pasa de 0 y 1 por el overshoot sutil del spring de morph.
+  late final AnimationController _controller = AnimationController.unbounded(
+    vsync: this,
+    value: widget.collapsed ? 1 : 0,
+  );
+  late double _target = widget.collapsed ? 1 : 0;
+  late final _tabOpacity = _controller.drive(const _TabOpacity());
+  static const double _compactSize = 52;
+  // Las cápsulas laterales se mueven entre lotes de fondo; sus lentes
+  // se mantienen montadas con estas claves.
+  final _leadingSurfaceKey = GlobalKey();
+  final _searchSurfaceKey = GlobalKey();
+  final _frostedBackdropKey = BackdropKey();
+  Widget? _player;
+  bool? _playerCompact;
+  String? _cachedLabelText;
+  TextStyle? _cachedLabelStyle;
+  TextDirection? _cachedLabelDirection;
+  TextScaler? _cachedLabelScaler;
+  double _cachedLabelHeight = 0;
+
+  double _measureLabelHeight(
+    String text,
+    TextStyle style,
+    TextDirection direction,
+    TextScaler scaler,
+  ) {
+    if (_cachedLabelText == text &&
+        _cachedLabelStyle == style &&
+        _cachedLabelDirection == direction &&
+        _cachedLabelScaler == scaler) {
+      return _cachedLabelHeight;
+    }
+    final labelPainter = TextPainter(
+      text: TextSpan(text: text, style: style),
+      textDirection: direction,
+      textScaler: scaler,
+      maxLines: 1,
+    )..layout();
+    final height = labelPainter.height;
+    labelPainter.dispose();
+    _cachedLabelText = text;
+    _cachedLabelStyle = style;
+    _cachedLabelDirection = direction;
+    _cachedLabelScaler = scaler;
+    _cachedLabelHeight = height;
+    return height;
+  }
+
+  void _updateCollapse() {
+    final target = widget.collapsed ? 1.0 : 0.0;
+    if (MediaQuery.disableAnimationsOf(context)) {
+      _target = target;
+      _controller.value = target;
+      return;
+    }
+    if (target == _target) return;
+    _target = target;
+    _controller.animateWith(
+      MornyeMotion.spring(
+        spring: MornyeSprings.glassMorph,
+        from: _controller.value,
+        to: target,
+        velocity: _controller.velocity,
+      ),
+    );
+  }
 
   @override
-  void initState() {
-    super.initState();
-    _fold = AnimationController.unbounded(vsync: this)
-      ..value = widget.collapsed ? 1.0 : 0.0;
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _updateCollapse();
   }
 
   @override
   void didUpdateWidget(MornyeBottomBar oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.collapsed != oldWidget.collapsed) {
-      _fold.animateWith(
-        MornyeMotion.spring(
-          spring: MornyeSprings.glassMorph,
-          from: _fold.value,
-          to: widget.collapsed ? 1.0 : 0.0,
-        ),
-      );
-    }
+    if (oldWidget.collapsed != widget.collapsed) _updateCollapse();
+  }
+
+  @override
+  void reassemble() {
+    super.reassemble();
+    _player = null;
   }
 
   @override
   void dispose() {
-    _fold.dispose();
+    _controller.dispose();
     super.dispose();
-  }
-
-  // En compacto el botón izquierdo es la pestaña activa actual, y solo
-  // si esa es 0 actúa como casa (Mornye `leadingIndex`).
-  int get _leadingIndex {
-    const searchIndex = 2;
-    return widget.selectedIndex == searchIndex ? 0 : widget.selectedIndex;
-  }
-
-  void _onLeadingTap() {
-    final leading = _leadingIndex;
-    if (leading == 0) {
-      widget.onHome();
-    } else {
-      widget.onSelected(leading);
-    }
   }
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    // Alturas exactas (fase 3.3): la barra de pestañas mide lo mismo
-    // que la pastillita deslizante, 64 = 5 + 54 + 5; total normal 112.
-    const openHeight =
-        MornyeBarSizes.playerRowHeight + MornyeBarSizes.tabBarHeight; // 112
-    const compactHeight = MornyeBarSizes.compactCircle; // 52
-    return AnimatedBuilder(
-      animation: _fold,
-      builder: (context, child) {
-        final t = _fold.value.clamp(0.0, 1.0);
-        final height = openHeight - (openHeight - compactHeight) * t;
-        final tabOpacity = (1 - t / 0.45).clamp(0.0, 1.0);
-        final leading = _leadingIndex;
-        final leadingSelected = leading == widget.selectedIndex;
-        return SizedBox(
-          height: height,
-          child: Stack(
-            clipBehavior: Clip.none,
-            children: <Widget>[
-              // Vidrio + pestañas en estado normal: altura EXACTA de
-              // la pastillita deslizante (64 = 5 + 54 + 5). El vidrio
-              // abraza la píldora sin pad exterior: la 3.2 ponía 80
-              // (8 + 64 + 8, el pad de MornyeTabBar) y quedaba muy alta.
-              // Con 64 y radio 32 el vidrio es una cápsula perfecta,
-              // igual que la píldora que contiene.
-              Positioned(
-                left: 0,
-                right: 0,
-                bottom: 0,
-                height: MornyeBarSizes.tabBarHeight,
-                child: Opacity(
-                  opacity: 1 - t,
-                  child: MornyeGlass.navigation(
-                    radius: MornyeRadii.navBar,
-                    blurEnabled: widget.glassEnabled,
-                    tintOpacity: MornyeTheme.navigationOpacity(context),
-                    child: Opacity(
-                      opacity: tabOpacity,
-                      // Píldora real de Mornye: recibe `labels` (no
-                      // `count`) y `liquidInteraction` (no `glassEnabled`).
-                      // Sin pad exterior: la píldora (64) llena el
-                      // vidrio (64) de borde a borde; su propio padding
-                      // interno es 6/5, igual que en MornyeTabBar.
-                      child: MornyeSelectionPill(
-                          labels: <String>[
-                            for (final dest in widget.destinations)
-                              dest.label,
-                          ],
-                          selectedIndex: widget.selectedIndex,
-                          onChanged: widget.onSelected,
-                          liquidInteraction: widget.glassEnabled,
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 6,
-                            vertical: 5,
-                          ),
-                          itemBuilder: (context, index, selected) {
-                            final dest = widget.destinations[index];
-                            final color = selected
-                                ? theme.colorScheme.primary
-                                : theme.colorScheme.onSurface;
-                            // Ítem con minHeight 54 como MornyeTabBar.
-                            return ConstrainedBox(
-                              constraints: const BoxConstraints(
-                                minHeight: MornyeBarSizes.minItemHeight,
-                              ),
-                              child: Column(
-                                mainAxisAlignment: MainAxisAlignment.center,
-                                mainAxisSize: MainAxisSize.min,
-                                children: <Widget>[
-                                  Icon(
-                                    selected ? dest.activeIcon : dest.icon,
-                                    size: MornyeBarSizes.iconSize,
-                                    color: color,
-                                  ),
-                                  const SizedBox(height: 2),
-                                  Text(
-                                    dest.label,
-                                    style: theme.textTheme.labelSmall
-                                        ?.copyWith(
-                                          fontSize: MornyeBarSizes.labelSize,
-                                          fontWeight: FontWeight.w600,
-                                          color: color,
-                                        ),
-                                  ),
-                                ],
-                              ),
-                            );
-                          },
+    final collapsed = widget.collapsed;
+    final destinations = widget.destinations;
+    final selectedIndex = widget.selectedIndex;
+    final onSelected = widget.onSelected;
+    final onHome = widget.onHome;
+    final onSearch = widget.onSearch;
+    final blurEnabled = widget.glassEnabled;
+    // Solo el pliegue cambia la pastilla; un cambio de pestaña la deja
+    // como está. La fila solo existe si hay rola sonando.
+    final hasPlayer = ref.watch(
+      playerStateProvider.select((state) => state.hasTrack),
+    );
+    final liquidGlass = ref.watch(mornyeLiquidGlassProvider);
+    final contrastBlocked = ref.watch(
+      mornyeGlassContrastBlockedProvider(MediaQuery.highContrastOf(context)),
+    );
+    final glassTabs = MornyeTabBar.usesLiquidGlass(
+      context,
+      blurEnabled: blurEnabled,
+      liquidGlass: liquidGlass,
+      contrastBlocked: contrastBlocked,
+    );
+    // Estos contenidos no dependen del progreso de la animación. Se
+    // conservan sus instancias para que el pliegue solo actualice
+    // geometría y opacidad del primer plano.
+    Widget sideSurface(Key key) => RepaintBoundary(
+      key: key,
+      child: MornyeGlass.navigation(
+        blurEnabled: blurEnabled,
+        tintOpacity: MornyeTheme.navigationOpacity(context),
+        radius: 26,
+        child: const SizedBox.expand(),
+      ),
+    );
+    final leadingSurface = sideSurface(_leadingSurfaceKey);
+    final searchSurface = sideSurface(_searchSurfaceKey);
+    final searchSelected = selectedIndex == destinations.length - 1;
+    final leadingIndex = searchSelected ? 0 : selectedIndex;
+    final leadingSelected = leadingIndex == selectedIndex;
+    final scheme = Theme.of(context).colorScheme;
+    final accent = MornyeRed.redOf(context);
+    final inactiveIconColor = scheme.onSurface;
+    if (_player == null || _playerCompact != collapsed) {
+      _playerCompact = collapsed;
+      _player = RepaintBoundary(
+        child: MiniPlayer(
+          key: const ValueKey<String>('mornye-mini-player'),
+          compact: collapsed,
+          bare: false,
+        ),
+      );
+    }
+    final player = _player!;
+    // La pastilla de pestañas, con y sin los iconos que viajan: en
+    // reposo la barra pinta su propio icono activo; al plegar, los
+    // iconos los llevan los overlays móviles, en las mismas coordenadas.
+    Widget tabs({required bool hideMovingIcons}) {
+      final hidden = hideMovingIcons
+          ? {leadingIndex, destinations.length - 1}
+          : const <int>{};
+      return TickerMode(
+        enabled: !collapsed,
+        child: RepaintBoundary(
+          child: FadeTransition(
+            opacity: _tabOpacity,
+            child: MornyeSelectionPill(
+              contrastBlocked: contrastBlocked,
+              // Pozo oscuro en el que descansa la pastilla deslizante
+              // (MornyeTabBar): negro 0.42 en oscuro.
+              restingFill: scheme.brightness == Brightness.dark
+                  ? Colors.black.withValues(alpha: 0.42)
+                  : null,
+              liquidInteraction:
+                  blurEnabled &&
+                  liquidGlass &&
+                  MornyeTheme.glassClarityOf(context) > 0.2,
+              labels: <String>[
+                for (final dest in destinations) dest.label,
+              ],
+              selectedIndex: selectedIndex,
+              onChanged: onSelected,
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 5),
+              itemBuilder: (context, index, selected) {
+                final dest = destinations[index];
+                final color = selected ? accent : scheme.onSurface;
+                return ConstrainedBox(
+                  constraints: const BoxConstraints(
+                    minHeight: MornyeBarSizes.minItemHeight,
+                  ),
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      Opacity(
+                        opacity: hidden.contains(index) ? 0 : 1,
+                        child: Icon(
+                          selected ? dest.activeIcon : dest.icon,
+                          size: MornyeBarSizes.iconSize,
+                          color: color,
                         ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        dest.label,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(context).textTheme.labelSmall
+                            ?.copyWith(
+                              fontSize: glassTabs
+                                  ? MornyeBarSizes.labelSize
+                                  : null,
+                              fontWeight: FontWeight.w600,
+                              color: color,
+                            ),
+                      ),
+                    ],
+                  ),
+                );
+              },
+            ),
+          ),
+        ),
+      );
+    }
+
+    final fullTabs = tabs(hideMovingIcons: false);
+    final foldingTabs = tabs(hideMovingIcons: true);
+    // Los botones compactos se mantienen durante el pliegue; solo su
+    // lugar, tamaño y vidrio siguen la animación, así cada frame
+    // conserva el botón ya hecho.
+    final compactButtons = <(bool, bool), Widget>{};
+    Widget compactButton({required bool leading, required bool shown}) {
+      final index = leading ? leadingIndex : destinations.length - 1;
+      final dest = destinations[index];
+      return Material(
+        color: Colors.transparent,
+        child: IconButton(
+          key: ValueKey(
+            leading ? 'mornye-compact-leading' : 'mornye-compact-search',
+          ),
+          tooltip: leading ? destinations[leadingIndex].label : 'Buscar',
+          iconSize: MornyeBarSizes.iconSize,
+          constraints: const BoxConstraints.tightFor(
+            width: _compactSize,
+            height: _compactSize,
+          ),
+          color: index == selectedIndex ? accent : inactiveIconColor,
+          icon: Opacity(
+            opacity: shown ? 1 : 0,
+            child: Icon(
+              leading
+                  ? (leadingSelected ? dest.activeIcon : dest.icon)
+                  : CupertinoIcons.search,
+            ),
+          ),
+          onPressed: leading
+              ? (leadingIndex == 0 ? onHome : () => onSelected(leadingIndex))
+              : onSearch,
+        ),
+      );
+    }
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        // La altura real de la etiqueta, con escalado de accesibilidad.
+        final labelStyle = Theme.of(context).textTheme.labelSmall!.copyWith(
+          fontSize: glassTabs ? MornyeBarSizes.labelSize : null,
+          fontWeight: FontWeight.w600,
+        );
+        final labelHeight = _measureLabelHeight(
+          destinations.first.label,
+          labelStyle,
+          Directionality.of(context),
+          MediaQuery.textScalerOf(context),
+        );
+        // Centro del icono de pestaña medido desde abajo de la barra:
+        // mitad de la píldora (64) + mitad de etiqueta y hueco.
+        final fullIconBottom =
+            math.max(64, 37 + labelHeight) / 2 + (labelHeight + 2) / 2;
+        const tabInset = 6.0;
+        double fullIconStart(int index) =>
+            tabInset +
+            (constraints.maxWidth - tabInset * 2) /
+                destinations.length *
+                (index + 0.5);
+        return AnimatedBuilder(
+          animation: _controller,
+          builder: (context, _) {
+            final fold = _controller.value;
+            // El layout se detiene en los extremos; solo las cápsulas
+            // toman el overshoot. El snap evita que el rebote reabra la
+            // barra al llegar a 1.
+            final clamped = fold.clamp(0.0, 1.0);
+            final amount = clamped > 0.995
+                ? 1.0
+                : clamped < 0.005
+                ? 0.0
+                : clamped;
+            // Una cápsula crece rápido fuera de la barra y se estira
+            // según su velocidad, como una gota de vidrio.
+            final grown =
+                math.pow(clamped, 0.6) * (1 + (fold - clamped).abs() * 2);
+            final stretch = (_controller.velocity.abs() * 0.045).clamp(
+              0.0,
+              0.28,
+            );
+            final drop = Matrix4.diagonal3Values(
+              grown * (1 + stretch),
+              grown * (1 - stretch * 0.6),
+              1,
+            );
+            Widget movingIcon({
+              required bool leading,
+              required Widget surface,
+            }) {
+              final index = leading ? leadingIndex : destinations.length - 1;
+              final origin = fullIconStart(index);
+              final offset =
+                  ((leading ? origin : constraints.maxWidth - origin) - 26) *
+                  (1 - amount);
+              const size = _compactSize;
+              final shown = amount != 0;
+              return PositionedDirectional(
+                start: leading ? offset : null,
+                end: leading ? null : offset,
+                bottom:
+                    fullIconBottom * (1 - amount) + 26 * amount - 26,
+                width: size,
+                height: size,
+                child: IgnorePointer(
+                  ignoring: amount < 0.5,
+                  child: ExcludeSemantics(
+                    excluding: amount < 0.5,
+                    child: MornyeGlassPress(
+                      radius: size / 2,
+                      child: Stack(
+                        alignment: Alignment.center,
+                        children: [
+                          Positioned.fill(
+                            child: Offstage(
+                              // El vidrio de la barra se convierte en el
+                              // círculo izquierdo y cede solo cuando ya
+                              // lo es; el derecho lleva su superficie
+                              // desde que empieza el pliegue.
+                              offstage: leading ? amount < 1 : amount == 0,
+                              child: Transform(
+                                alignment: Alignment.center,
+                                transform: drop,
+                                transformHitTests: false,
+                                // Al plegar, una cápsula cruza la barra
+                                // y necesita su propio muestreo de fondo.
+                                child: amount == 1
+                                    ? BackdropGroup(
+                                        backdropKey: _frostedBackdropKey,
+                                        child: surface,
+                                      )
+                                    : GlassBackdropGroup(child: surface),
+                              ),
+                            ),
+                          ),
+                          compactButtons[(leading, shown)] ??= compactButton(
+                            leading: leading,
+                            shown: shown,
+                          ),
+                        ],
                       ),
                     ),
                   ),
                 ),
-              // La pastilla del reproductor (UNA sola instancia: sobrevive
-              // el pliegue). En compacto lleva SU PROPIO vidrio
-              // (bare: false): ya no hay una pastilla compacta única
-              // que la contenga; es una de las tres superficies
-              // separadas. Los laterales 60*t son los separadores de
-              // Mornye (60 − 52 = 8 de hueco con cada círculo).
-              Positioned(
-                top: 2 * t,
-                left: 60 * t,
-                right: 60 * t,
-                height: 48,
-                child: MiniPlayer(
-                  key: const ValueKey<String>('mornye-mini-player'),
-                  compact: t > 0.5,
-                  bare: false,
-                ),
-              ),
-              // Círculo izquierdo (casa o pestaña activa), con SU
-              // PROPIO vidrio Mornye (radio 26), separado de la
-              // pastilla del reproductor.
-              Positioned(
-                left: 0,
-                top: height - compactHeight,
-                width: MornyeBarSizes.compactCircle,
-                height: MornyeBarSizes.compactCircle,
-                child: Opacity(
-                  opacity: t,
-                  child: IgnorePointer(
-                    ignoring: t < 0.5,
-                    child: Stack(
-                      alignment: Alignment.center,
-                      children: <Widget>[
-                        Positioned.fill(
-                          child: MornyeGlass.navigation(
-                            radius: MornyeRadii.compactCircle,
-                            blurEnabled: widget.glassEnabled,
-                            tintOpacity: MornyeTheme.navigationOpacity(
-                              context,
-                            ),
-                            child: const SizedBox.expand(),
-                          ),
-                        ),
-                        IconButton(
-                          iconSize: MornyeBarSizes.iconSize,
-                          onPressed: _onLeadingTap,
-                          icon: Icon(
-                            leadingSelected
-                                ? widget.destinations[leading].activeIcon
-                                : widget.destinations[leading].icon,
-                            color: leadingSelected
-                                ? theme.colorScheme.primary
-                                : theme.colorScheme.onSurface,
-                          ),
-                        ),
-                      ],
+              );
+            }
+
+            // La barra de pestañas con su vidrio: el vidrio se estrecha
+            // (ancho y alto) hasta el círculo izquierdo mientras el
+            // primer plano se desvanece. El vidrio abraza la píldora sin
+            // pad exterior: 64 de alto, radio 32 → 26.
+            Widget tabStack({required bool hideMovingIcons}) => Stack(
+              children: [
+                Align(
+                  alignment: AlignmentDirectional.bottomStart,
+                  child: SizedBox(
+                    width: lerpDouble(
+                      constraints.maxWidth,
+                      _compactSize,
+                      amount,
+                    ),
+                    height: lerpDouble(
+                      MornyeBarSizes.tabBarHeight,
+                      _compactSize,
+                      amount,
+                    ),
+                    child: MornyeGlass.navigation(
+                      blurEnabled: blurEnabled,
+                      tintOpacity: MornyeTheme.navigationOpacity(context),
+                      radius: lerpDouble(32, 26, amount)!,
+                      child: const SizedBox.expand(),
                     ),
                   ),
                 ),
-              ),
-              // Círculo derecho (lupa), con SU PROPIO vidrio Mornye
-              // (radio 26), separado de la pastilla del reproductor.
-              // Icono iOS 27 (CupertinoIcons.search, el de Mornye),
-              // no el de Material.
-              Positioned(
-                right: 0,
-                top: height - compactHeight,
-                width: MornyeBarSizes.compactCircle,
-                height: MornyeBarSizes.compactCircle,
-                child: Opacity(
-                  opacity: t,
-                  child: IgnorePointer(
-                    ignoring: t < 0.5,
-                    child: Stack(
-                      alignment: Alignment.center,
-                      children: <Widget>[
-                        Positioned.fill(
-                          child: MornyeGlass.navigation(
-                            radius: MornyeRadii.compactCircle,
-                            blurEnabled: widget.glassEnabled,
-                            tintOpacity: MornyeTheme.navigationOpacity(
-                              context,
+                hideMovingIcons ? foldingTabs : fullTabs,
+              ],
+            );
+
+            // Mantener estable el grupo de blur de la pastilla y las
+            // pestañas durante el pliegue. Las cápsulas laterales se
+            // unen cuando ya están fuera del reproductor.
+            return GlassBackdropGroup(
+              child: Stack(
+                clipBehavior: Clip.none,
+                children: [
+                  BackdropGroup(
+                    backdropKey: _frostedBackdropKey,
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      // De arriba a abajo, pero pintado al revés: el
+                      // reproductor queda delante de la barra que se
+                      // encoge.
+                      verticalDirection: VerticalDirection.up,
+                      children: [
+                        Offstage(
+                          // Conserva el estado de las pestañas, pero
+                          // suelta sus capas de fondo solo tras el
+                          // último frame visible del pliegue.
+                          offstage: amount == 1,
+                          child: Align(
+                            alignment: Alignment.bottomCenter,
+                            heightFactor: 1 - amount,
+                            child: IgnorePointer(
+                              ignoring: amount > 0.5,
+                              child: ExcludeSemantics(
+                                excluding: amount > 0.5,
+                                child: amount == 0
+                                    ? tabStack(hideMovingIcons: false)
+                                    : tabStack(hideMovingIcons: true),
+                              ),
                             ),
-                            child: const SizedBox.expand(),
                           ),
                         ),
-                        IconButton(
-                          iconSize: MornyeBarSizes.iconSize,
-                          onPressed: widget.onSearch,
-                          icon: Icon(
-                            CupertinoIcons.search,
-                            color: theme.colorScheme.onSurface,
+                        if (hasPlayer || amount > 0)
+                          Align(
+                            alignment: Alignment.bottomCenter,
+                            // Sin rola, meter la fila a altura completa
+                            // haría saltar la barra en el primer frame
+                            // de la animación.
+                            heightFactor: hasPlayer ? 1 : amount,
+                            child: Padding(
+                              // El hueco de 8 entre pastilla y barra se
+                              // cierra al plegar; en compacto la fila va
+                              // pegada abajo (el margen de 8 lo pone el
+                              // shell).
+                              padding: EdgeInsets.only(
+                                bottom: MornyeBarSizes.playerGap * (1 - amount),
+                              ),
+                              child: Row(
+                                children: [
+                                  SizedBox(
+                                    width: 60 * amount,
+                                    height: hasPlayer
+                                        ? 48 + 4 * amount
+                                        : 52,
+                                  ),
+                                  Expanded(child: player),
+                                  SizedBox(
+                                    width: 60 * amount,
+                                    height: hasPlayer
+                                        ? 48 + 4 * amount
+                                        : 52,
+                                  ),
+                                ],
+                              ),
+                            ),
                           ),
-                        ),
                       ],
                     ),
                   ),
-                ),
+                  movingIcon(leading: true, surface: leadingSurface),
+                  movingIcon(leading: false, surface: searchSurface),
+                ],
               ),
-            ],
-          ),
+            );
+          },
         );
       },
     );

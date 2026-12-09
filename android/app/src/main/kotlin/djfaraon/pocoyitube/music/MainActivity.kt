@@ -149,6 +149,9 @@ class MainActivity : FlutterActivity() {
                 }
                 "fetchAutoplay" -> fetchAutoplay(call, result)
                 "fetchLyrics" -> fetchLyrics(call, result)
+                // Hoja Audio info (fase 3.4): metadata real de la rola
+                // que suena (archivo local o track de ExoPlayer).
+                "getAudioInfo" -> getAudioInfo(result)
                 // Actualización dentro de la app (sideload desde GitHub):
                 // Dart descarga el APK al caché y el host abre el
                 // instalador del sistema.
@@ -440,6 +443,21 @@ class MainActivity : FlutterActivity() {
                 result.error(
                     "NO_LYRICS",
                     t.message ?: "No se pudo pedir la letra",
+                    null
+                )
+            }
+        }
+    }
+
+    // Hoja Audio info (fase 3.4): metadata real de la rola que suena.
+    private fun getAudioInfo(result: MethodChannel.Result) {
+        hostScope.launch {
+            try {
+                result.success(playerHost().getAudioInfo())
+            } catch (t: Throwable) {
+                result.error(
+                    "AUDIO_INFO_FAILED",
+                    t.message ?: "No se pudo leer la info del audio",
                     null
                 )
             }

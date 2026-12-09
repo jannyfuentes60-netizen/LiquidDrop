@@ -6,14 +6,15 @@ import 'package:go_router/go_router.dart';
 
 import '../../core/providers/providers.dart';
 import '../../core/theme/mornye_theme.dart';
+import '../../core/theme/mornye_tokens.dart';
 import '../../widgets/mornye_chrome.dart';
 import '../../widgets/mornye_glass_press.dart';
 
 /// La pastilla del mini reproductor (Mornye `mini_player.dart`).
 ///
 /// * Se oculta cuando no hay nada sonando (`SizedBox.shrink()`).
-/// * Portada **44×44**, radio 6, con el Hero `'now-playing-artwork'`
-///   compartido con el reproductor completo.
+/// * Portada **38×38** (`coverMini` de Mornye), radio 6, con el Hero
+///   `'now-playing-artwork'` compartido con el reproductor completo.
 /// * Tap abre el reproductor completo; swipe arriba también (umbral
 ///   48 px o velocidad > 300); swipes laterales cambian de rola.
 /// * En compacto se oculta el botón siguiente y el padding horizontal
@@ -24,6 +25,10 @@ import '../../widgets/mornye_glass_press.dart';
 ///   de la barra.
 /// * `bare`: sin vidrio propio (va dentro de la pastilla compacta de
 ///   la barra, que ya es vidrio).
+/// * 90 fps: NO observa el estado entero del reproductor (el ticker
+///   nativo emite ~cada 250 ms con la posición). Solo los cinco campos
+///   que pinta, con `.select()`: un tick de posición no reconstruye
+///   la pastilla, la portada ni el Hero.
 class MiniPlayer extends ConsumerStatefulWidget {
   const MiniPlayer({super.key, this.compact = false, this.bare = false});
 
@@ -42,8 +47,26 @@ class _MiniPlayerState extends ConsumerState<MiniPlayer> {
 
   @override
   Widget build(BuildContext context) {
-    final player = ref.watch(playerStateProvider);
-    if (!player.hasTrack) return const SizedBox.shrink();
+    // 90 fps: cinco `.select()` en vez de observar el estado entero.
+    // El ticker de posición (~250 ms) crea un PlayerState nuevo por
+    // tick; con el estado entero esto reconstruía la pastilla, la
+    // portada (Image.network + Hero) y los botones 4 veces por segundo.
+    final hasTrack = ref.watch(
+      playerStateProvider.select((state) => state.hasTrack),
+    );
+    if (!hasTrack) return const SizedBox.shrink();
+    final title = ref.watch(
+      playerStateProvider.select((state) => state.title),
+    );
+    final channel = ref.watch(
+      playerStateProvider.select((state) => state.channel),
+    );
+    final thumbnailUrl = ref.watch(
+      playerStateProvider.select((state) => state.thumbnailUrl),
+    );
+    final isPlaying = ref.watch(
+      playerStateProvider.select((state) => state.isPlaying),
+    );
 
     final host = ref.read(hostChannelProvider);
     final theme = Theme.of(context);
@@ -80,28 +103,30 @@ class _MiniPlayerState extends ConsumerState<MiniPlayer> {
         child: Row(
           children: <Widget>[
             SizedBox(width: widget.compact ? 8 : 12),
-            Hero(
-              tag: 'now-playing-artwork',
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(6),
-                child: Container(
-                  width: 44,
-                  height: 44,
-                  color: theme.colorScheme.surfaceContainerHigh,
-                  child: player.thumbnailUrl != null
-                      ? Image.network(player.thumbnailUrl!, fit: BoxFit.cover)
-                      : const Icon(CupertinoIcons.music_note),
+            RepaintBoundary(
+              child: Hero(
+                tag: 'now-playing-artwork',
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(6),
+                  child: Container(
+                    width: MornyeBarSizes.miniCover,
+                    height: MornyeBarSizes.miniCover,
+                    color: theme.colorScheme.surfaceContainerHigh,
+                    child: thumbnailUrl != null
+                        ? Image.network(thumbnailUrl, fit: BoxFit.cover)
+                        : const Icon(CupertinoIcons.music_note),
+                  ),
                 ),
               ),
             ),
-            const SizedBox(width: 12),
+            SizedBox(width: widget.compact ? 8 : 12),
             Expanded(
               child: Column(
                 mainAxisAlignment: MainAxisAlignment.center,
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: <Widget>[
                   Text(
-                    player.title ?? '',
+                    title ?? '',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: theme.textTheme.titleSmall?.copyWith(
@@ -109,7 +134,7 @@ class _MiniPlayerState extends ConsumerState<MiniPlayer> {
                     ),
                   ),
                   Text(
-                    player.channel ?? '',
+                    channel ?? '',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: theme.textTheme.bodySmall?.copyWith(
@@ -121,7 +146,7 @@ class _MiniPlayerState extends ConsumerState<MiniPlayer> {
             ),
             IconButton(
               icon: Icon(
-                player.isPlaying
+                isPlaying
                     ? CupertinoIcons.pause_fill
                     : CupertinoIcons.play_fill,
               ),
@@ -130,10 +155,11 @@ class _MiniPlayerState extends ConsumerState<MiniPlayer> {
                 host.togglePlay();
               },
             ),
-            // Botón siguiente oculto en compacto.
+            // Botón siguiente oculto en compacto. Mornye usa
+            // `forward_fill` (no `forward_end_fill`).
             if (!widget.compact)
               IconButton(
-                icon: const Icon(CupertinoIcons.forward_end_fill),
+                icon: const Icon(CupertinoIcons.forward_fill),
                 onPressed: () {
                   HapticFeedback.lightImpact();
                   host.next();
