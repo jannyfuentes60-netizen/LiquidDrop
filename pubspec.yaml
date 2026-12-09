@@ -6,7 +6,7 @@ publish_to: 'none'
 # Versión 2.0.0+1: la app Flutter es una app DISTINTA en Android
 # (applicationId djfaraon.pocoyitube.music, no com.aistudio.liquiddrop.vrmxkp),
 # así que el versionCode arranca en 1. Es el hito "2.0 pública" del plan.
-version: 2.0.0+1
+version: 2.0.0+2
 
 environment:
   sdk: ^3.13.7
