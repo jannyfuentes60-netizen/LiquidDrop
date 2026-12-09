@@ -149,6 +149,12 @@ class PlayerManager(private val context: Context) {
     var onQueueRunningLow: ((PlayerTrack) -> Unit)? = null
     var onPlaybackEnded: (() -> Unit)? = null
 
+    // Fase 3.2 (logs): instante en que el reproductor se quedó sin
+    // rolas (STATE_ENDED). Al arrancar la siguiente se mide el hueco
+    // real sin música; un tap nuevo lo limpia (el tiempo que el
+    // usuario tarda en picar no es hueco).
+    private var endedAtMs: Long = 0L
+
     init {
         player.addListener(object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -170,6 +176,7 @@ class PlayerManager(private val context: Context) {
                 // para un último intento de rellenar con el autoplay
                 // real y seguir sonando.
                 if (playbackState == Player.STATE_ENDED) {
+                    endedAtMs = System.currentTimeMillis()
                     onPlaybackEnded?.invoke()
                 }
                 updatePosition()
@@ -191,8 +198,24 @@ class PlayerManager(private val context: Context) {
                     // 2 en cola): avisar para rellenar con similares
                     // del autoplay real antes de que se acabe la
                     // música. Antes avisaba solo en la última rola.
-                    if (index >= queue.size - 2) {
+                    // Fase 3.2: con UNA sola rola en cola no avisar —
+                    // esa rola es la que playStream acaba de poner y
+                    // su propio tailJob ya está pidiendo el autoplay
+                    // para ella; avisar aquí duplicaba el fetch (2
+                    // POSTs) y el resolve del tail. Con cola de 1 el
+                    // respaldo es el ENDED (refill con reintento).
+                    if (queue.size >= 2 && index >= queue.size - 2) {
                         onQueueRunningLow?.invoke(queue[index])
+                    }
+                    // Fase 3.2 (logs): si veníamos de STATE_ENDED, la
+                    // música estuvo parada este tiempo: el hueco real.
+                    if (endedAtMs != 0L) {
+                        AppLog.logAction(
+                            context,
+                            "hueco: ${System.currentTimeMillis() - endedAtMs}ms " +
+                                "sin música antes de ${queue[index].title}"
+                        )
+                        endedAtMs = 0L
                     }
                 }
                 updatePosition()
@@ -220,6 +243,7 @@ class PlayerManager(private val context: Context) {
 
     fun playQueue(tracks: List<PlayerTrack>, index: Int) {
         if (tracks.isEmpty() || index !in tracks.indices) return
+        endedAtMs = 0L
         AppLog.logAction(
             context,
             "player playQueue: ${tracks[index].title} (${tracks.size} en cola)"
@@ -258,6 +282,7 @@ class PlayerManager(private val context: Context) {
             isVideo = isVideo,
             videoId = videoId
         )
+        endedAtMs = 0L
         AppLog.logAction(
             context,
             "player playStream: $title (${if (isVideo) "video" else "audio"})"
@@ -276,6 +301,7 @@ class PlayerManager(private val context: Context) {
     // toca el ExoPlayer (uri vacía): solo es el estado visible.
     fun showLoadingTrack(title: String, channel: String, thumbnail: String, isVideo: Boolean, videoId: String = "") {
         val track = PlayerTrack(title, channel, thumbnail, "", isVideo, videoId)
+        endedAtMs = 0L
         originalQueue = listOf(track)
         _state.update {
             it.copy(
@@ -294,6 +320,15 @@ class PlayerManager(private val context: Context) {
     // la que está sonando (para las playlists de YT Music, que se van
     // resolviendo en segundo plano mientras suena la primera).
     fun appendStreamTrack(url: String, title: String, channel: String, thumbnail: String, isVideo: Boolean, videoId: String = "") {
+        // Fase 3.2 (dedupe): el tailJob de playStream y un refill
+        // pueden traer el mismo videoId a la vez (el filtro de
+        // resolveAndAppendTail se toma al entrar, antes de que el
+        // otro apende); sin este guarda la rola caía dos veces en
+        // la cola. Los locales tienen videoId vacío: no se dedupean.
+        if (videoId.isNotBlank() && _state.value.queue.any { it.videoId == videoId }) {
+            AppLog.logAction(context, "player append duplicado, se ignora: $title")
+            return
+        }
         val track = PlayerTrack(title, channel, thumbnail, url, isVideo, videoId)
         val queue = _state.value.queue + track
         val index = queue.size - 1
@@ -408,6 +443,7 @@ class PlayerManager(private val context: Context) {
 
     fun stop() {
         AppLog.logAction(context, "player stop")
+        endedAtMs = 0L
         stopTicker()
         player.stop()
         originalQueue = emptyList()

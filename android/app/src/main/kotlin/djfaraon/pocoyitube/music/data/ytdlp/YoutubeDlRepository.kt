@@ -684,37 +684,57 @@ class YoutubeDlRepository(private val context: Context) {
     // acaba, el ViewModel pide el autoplay de la nueva rola actual.
     suspend fun fetchAutoplay(videoId: String, limit: Int = 15): List<MediaItem> =
         withContext(Dispatchers.IO) {
-            runCatching { fetchAutoplayInner(videoId, limit) }
-                .onFailure {
+            runCatching {
+                // Fase 3.2: timeout global 20 s al fetch. Sin él, 2
+                // POSTs de 15 s + el fallback de recomendaciones
+                // podían tardar hasta ~60 s antes de que empezara
+                // siquiera a resolverse la siguiente rola; el tail
+                // tiene respaldo (contexto de lista), así que un
+                // fetch lento se corta y se devuelve vacío.
+                withTimeout(20_000L) { fetchAutoplayInner(videoId, limit) }
+            }.onFailure {
+                if (it is TimeoutCancellationException) {
+                    AppLog.logAction(
+                        context, "ytmusic autoplay: timeout 20 s ($videoId)"
+                    )
+                } else {
                     AppLog.logAction(context, "ytmusic autoplay FALLO: ${it.message}")
-                }.getOrDefault(emptyList())
+                }
+            }.getOrDefault(emptyList())
         }
 
     private suspend fun fetchAutoplayInner(videoId: String, limit: Int): List<MediaItem> {
         val started = System.currentTimeMillis()
-        val first = postYtmusicNext(videoId, playlistId = null, params = null)
-            ?: return fetchRecommendations(videoId, limit)
-        val panel = upNextPanel(first) ?: return fetchRecommendations(videoId, limit)
-        val direct = parsePlaylistPanelItems(panel, videoId, limit)
-        if (direct.isNotEmpty()) return direct
-        val automix = findAutomixEndpoint(panel)
-            ?: return fetchRecommendations(videoId, limit)
-        val second = postYtmusicNext(videoId, automix.first, automix.second)
-            ?: return fetchRecommendations(videoId, limit)
-        val autoplayPanel = upNextPanel(second)
-            ?: return fetchRecommendations(videoId, limit)
-        val items = parsePlaylistPanelItems(autoplayPanel, videoId, limit)
-        if (items.isNotEmpty()) {
-            // Fase 3.1 (H3c): tiempo del fetch para medir si el autoplay
-            // es lo que retrasa la siguiente rola.
+        // Fase 3.2 (logs): una sola línea por fetch con su tiempo y
+        // por qué camino salió (directo/automix/recomendaciones).
+        // Antes solo el camino automix logueaba el tiempo.
+        fun finish(items: List<MediaItem>, via: String): List<MediaItem> {
             val elapsed = System.currentTimeMillis() - started
             AppLog.logAction(
                 context,
-                "ytmusic autoplay: $videoId -> ${items.size} rolas (${elapsed}ms)"
+                "ytmusic autoplay: $videoId -> ${items.size} rolas " +
+                    "(${elapsed}ms, $via)"
             )
             return items
         }
-        return fetchRecommendations(videoId, limit)
+        val first = postYtmusicNext(videoId, playlistId = null, params = null)
+            ?: return finish(fetchRecommendations(videoId, limit), "recomendaciones")
+        val panel = upNextPanel(first) ?: return finish(
+            fetchRecommendations(videoId, limit), "recomendaciones"
+        )
+        val direct = parsePlaylistPanelItems(panel, videoId, limit)
+        if (direct.isNotEmpty()) return finish(direct, "directo")
+        val automix = findAutomixEndpoint(panel)
+            ?: return finish(fetchRecommendations(videoId, limit), "recomendaciones")
+        val second = postYtmusicNext(videoId, automix.first, automix.second)
+            ?: return finish(fetchRecommendations(videoId, limit), "recomendaciones")
+        val autoplayPanel = upNextPanel(second)
+            ?: return finish(fetchRecommendations(videoId, limit), "recomendaciones")
+        val items = parsePlaylistPanelItems(autoplayPanel, videoId, limit)
+        if (items.isNotEmpty()) {
+            return finish(items, "automix")
+        }
+        return finish(fetchRecommendations(videoId, limit), "recomendaciones")
     }
 
     // POST youtubei/v1/next como WEB_REMIX. Sin playlistId trae la
@@ -2663,13 +2683,24 @@ class YoutubeDlRepository(private val context: Context) {
 
     private suspend fun doResolveStreamUrl(media: MediaItem, isVideo: Boolean): Result<String> =
         withContext(Dispatchers.IO) {
+            // Fase 3.2 (logs): una línea por resolve con su tiempo
+            // total y el peldaño que ganó (cache/rápido/yt-dlp),
+            // para saber en el log del teléfono dónde cae cada rola.
+            val resolveStarted = System.currentTimeMillis()
+            fun resolveElapsed() = System.currentTimeMillis() - resolveStarted
             runCatching {
                 val cacheKey = "${media.id}:${if (isVideo) "v" else "a"}"
                 val now = System.currentTimeMillis()
                 val cached = synchronized(streamCache) {
                     streamCache[cacheKey]?.takeIf { now - it.resolvedAtMs < streamCacheTtlMs }?.url
                 }
-                if (cached != null) return@runCatching cached
+                if (cached != null) {
+                    AppLog.logAction(
+                        context,
+                        "resolve: ${media.id} OK (cache) en ${resolveElapsed()}ms"
+                    )
+                    return@runCatching cached
+                }
 
                 val videoId = media.id.takeIf { it.matches(Regex("[\\w-]{11}")) }
                     ?: extractVideoId(media.webpageUrl)
@@ -2693,7 +2724,13 @@ class YoutubeDlRepository(private val context: Context) {
                     )
                     null
                 }
-                if (fastUrl != null) return@runCatching fastUrl
+                if (fastUrl != null) {
+                    AppLog.logAction(
+                        context,
+                        "resolve: ${media.id} OK (rápido) en ${resolveElapsed()}ms"
+                    )
+                    return@runCatching fastUrl
+                }
 
                 // 4) y 5) Plan B: yt-dlp -g con dos perfiles de cliente
                 // (android, luego web). Cada URL pasa por el probe con
@@ -2738,6 +2775,11 @@ class YoutubeDlRepository(private val context: Context) {
                             synchronized(streamCache) {
                                 streamCache[cacheKey] = CachedStream(url, now)
                             }
+                            AppLog.logAction(
+                                context,
+                                "resolve: ${media.id} OK (yt-dlp $playerClient) " +
+                                    "en ${resolveElapsed()}ms"
+                            )
                             return@runCatching url
                         }
                         lastError = error("yt-dlp URL no pasó el probe")
@@ -2749,6 +2791,10 @@ class YoutubeDlRepository(private val context: Context) {
                 }
                 throw lastError ?: error("No se pudo resolver el stream")
             }.onFailure {
+                AppLog.logAction(
+                    context,
+                    "resolve: ${media.id} FALLO en ${resolveElapsed()}ms: ${it.message}"
+                )
                 // Memoria de "no reproducible" SOLO para el fallo
                 // permanente (un cliente InnerTube dijo NotPlayable: age gate, borrada,
                 // región): un fallo de red o de probe es transitorio y NO

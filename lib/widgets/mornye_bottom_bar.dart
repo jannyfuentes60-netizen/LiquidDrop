@@ -1,3 +1,4 @@
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 
 import '../core/theme/mornye_motion.dart';
@@ -66,18 +67,28 @@ class MornyeChrome {
 /// Barra inferior de Mornye (`mornye_bottom_bar.dart`).
 ///
 /// Dos estados con el mismo pliegue: normal (pastilla del reproductor
-/// arriba + barra de pestañas abajo) y compacta al bajar (una sola
-/// pastilla de vidrio de 52 dp con círculo de casa, pastilla del
-/// reproductor y círculo de lupa).
+/// arriba + barra de pestañas abajo) y compacta al bajar (TRES
+/// superficies de vidrio separadas flotando con hueco entre ellas:
+/// círculo de casa de 52, pastilla del reproductor y círculo de lupa
+/// de 52 — NO una sola barra continua que los contenga, como en Mornye
+/// real: los dos círculos móviles de 52 px y la fila del reproductor
+/// son piezas separadas en un Stack).
+///
+/// Alturas exactas de Mornye (verificadas en mornye-chrome 5.5.1):
+/// barra de pestañas = 8 (pad exterior) + 5 (pad píldora) + 54 (ítem)
+/// + 5 + 8 = 80; fila del reproductor = 48; total normal = 128.
+/// Compacto = 52, con 8 de hueco entre cada círculo y la pastilla
+/// (separadores de 60: 60 − 52).
 ///
 /// * El pliegue se anima con `glassMorph` (480 ms / 0.22).
 /// * Las pestañas se desvanecen en el primer 45% del pliegue
 ///   (`_TabOpacity = (1 - t / 0.45)`).
 /// * **Un solo `MiniPlayer` cacheado sobrevive la transición**: la
 ///   misma instancia (misma key) se reposiciona y cambia a compacta/
-///   sin vidrio propio, así el Hero de la portada y los gestos no se
-///   pierden. En compacto el botón siguiente se oculta.
-/// * Círculos laterales de 52×52, icono 25.
+///   con su propio vidrio, así el Hero de la portada y los gestos no
+///   se pierden. En compacto el botón siguiente se oculta.
+/// * Círculos laterales de 52×52, icono 25, cada uno con su propio
+///   vidrio Mornye (radio 26).
 class MornyeBottomBar extends StatefulWidget {
   const MornyeBottomBar({
     super.key,
@@ -152,8 +163,10 @@ class _MornyeBottomBarState extends State<MornyeBottomBar>
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    const openHeight = 48.0 + 8.0 + MornyeBarSizes.minItemHeight; // 110
-    const compactHeight = 52.0;
+    // Alturas exactas de Mornye (mornye-chrome 5.5.1):
+    // barra de pestañas 80 = 8 + 5 + 54 + 5 + 8; fila del reproductor 48.
+    const openHeight = MornyeBarSizes.playerRowHeight + 80.0; // 128
+    const compactHeight = MornyeBarSizes.compactCircle; // 52
     return AnimatedBuilder(
       animation: _fold,
       builder: (context, child) {
@@ -167,28 +180,18 @@ class _MornyeBottomBarState extends State<MornyeBottomBar>
           child: Stack(
             clipBehavior: Clip.none,
             children: <Widget>[
-              // Vidrio compacto (una sola pastilla de 52).
-              Positioned(
-                left: 0,
-                right: 0,
-                top: height - compactHeight,
-                height: compactHeight,
-                child: Opacity(
-                  opacity: t,
-                  child: MornyeGlass.navigation(
-                    radius: MornyeRadii.compactCircle,
-                    blurEnabled: widget.glassEnabled,
-                    tintOpacity: MornyeTheme.navigationOpacity(context),
-                    child: const SizedBox.expand(),
-                  ),
-                ),
-              ),
-              // Vidrio + pestañas en estado normal.
+              // En compacto NO hay un vidrio único que contenga todo:
+              // cada pieza (círculo de casa, pastilla del reproductor,
+              // círculo de lupa) trae su propio MornyeGlass (abajo).
+              // Vidrio + pestañas en estado normal: altura exacta de
+              // MornyeTabBar (80 = 8 pad exterior + 5 pad píldora +
+              // 54 ítem + 5 + 8). Antes era solo 54 y la barra quedaba
+              // muy chaparra.
               Positioned(
                 left: 0,
                 right: 0,
                 bottom: 0,
-                height: MornyeBarSizes.minItemHeight,
+                height: 80,
                 child: Opacity(
                   opacity: 1 - t,
                   child: MornyeGlass.navigation(
@@ -199,60 +202,81 @@ class _MornyeBottomBarState extends State<MornyeBottomBar>
                       opacity: tabOpacity,
                       // Píldora real de Mornye: recibe `labels` (no
                       // `count`) y `liquidInteraction` (no `glassEnabled`).
-                      child: MornyeSelectionPill(
-                        labels: <String>[
-                          for (final dest in widget.destinations) dest.label,
-                        ],
-                        selectedIndex: widget.selectedIndex,
-                        onChanged: widget.onSelected,
-                        liquidInteraction: widget.glassEnabled,
-                        itemBuilder: (context, index, selected) {
-                          final dest = widget.destinations[index];
-                          final color = selected
-                              ? theme.colorScheme.primary
-                              : theme.colorScheme.onSurface;
-                          return Column(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            mainAxisSize: MainAxisSize.min,
-                            children: <Widget>[
-                              Icon(
-                                selected ? dest.activeIcon : dest.icon,
-                                size: MornyeBarSizes.iconSize,
-                                color: color,
+                      // Padding idéntico al de MornyeTabBar: 8 exterior
+                      // y 6/5 en la píldora.
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 8),
+                        child: MornyeSelectionPill(
+                          labels: <String>[
+                            for (final dest in widget.destinations)
+                              dest.label,
+                          ],
+                          selectedIndex: widget.selectedIndex,
+                          onChanged: widget.onSelected,
+                          liquidInteraction: widget.glassEnabled,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 6,
+                            vertical: 5,
+                          ),
+                          itemBuilder: (context, index, selected) {
+                            final dest = widget.destinations[index];
+                            final color = selected
+                                ? theme.colorScheme.primary
+                                : theme.colorScheme.onSurface;
+                            // Ítem con minHeight 54 como MornyeTabBar.
+                            return ConstrainedBox(
+                              constraints: const BoxConstraints(
+                                minHeight: MornyeBarSizes.minItemHeight,
                               ),
-                              const SizedBox(height: 2),
-                              Text(
-                                dest.label,
-                                style: theme.textTheme.labelSmall?.copyWith(
-                                  fontSize: MornyeBarSizes.labelSize,
-                                  fontWeight: FontWeight.w600,
-                                  color: color,
-                                ),
+                              child: Column(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                mainAxisSize: MainAxisSize.min,
+                                children: <Widget>[
+                                  Icon(
+                                    selected ? dest.activeIcon : dest.icon,
+                                    size: MornyeBarSizes.iconSize,
+                                    color: color,
+                                  ),
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    dest.label,
+                                    style: theme.textTheme.labelSmall
+                                        ?.copyWith(
+                                          fontSize: MornyeBarSizes.labelSize,
+                                          fontWeight: FontWeight.w600,
+                                          color: color,
+                                        ),
+                                  ),
+                                ],
                               ),
-                            ],
-                          );
-                        },
+                            );
+                          },
+                        ),
                       ),
                     ),
                   ),
                 ),
               ),
               // La pastilla del reproductor (UNA sola instancia: sobrevive
-              // el pliegue; en compacto va sin vidrio propio, dentro de
-              // la pastilla compacta). El cambio compacto/bare se hace a
-              // mitad del pliegue, cuando los dos vidrios están al 50%.
+              // el pliegue). En compacto lleva SU PROPIO vidrio
+              // (bare: false): ya no hay una pastilla compacta única
+              // que la contenga; es una de las tres superficies
+              // separadas. Los laterales 60*t son los separadores de
+              // Mornye (60 − 52 = 8 de hueco con cada círculo).
               Positioned(
                 top: 2 * t,
-                left: 56 * t,
-                right: 56 * t,
+                left: 60 * t,
+                right: 60 * t,
                 height: 48,
                 child: MiniPlayer(
                   key: const ValueKey<String>('mornye-mini-player'),
                   compact: t > 0.5,
-                  bare: t > 0.5,
+                  bare: false,
                 ),
               ),
-              // Círculo izquierdo (casa o pestaña activa).
+              // Círculo izquierdo (casa o pestaña activa), con SU
+              // PROPIO vidrio Mornye (radio 26), separado de la
+              // pastilla del reproductor.
               Positioned(
                 left: 0,
                 top: height - compactHeight,
@@ -262,22 +286,40 @@ class _MornyeBottomBarState extends State<MornyeBottomBar>
                   opacity: t,
                   child: IgnorePointer(
                     ignoring: t < 0.5,
-                    child: IconButton(
-                      iconSize: MornyeBarSizes.iconSize,
-                      onPressed: _onLeadingTap,
-                      icon: Icon(
-                        leadingSelected
-                            ? widget.destinations[leading].activeIcon
-                            : widget.destinations[leading].icon,
-                        color: leadingSelected
-                            ? theme.colorScheme.primary
-                            : theme.colorScheme.onSurface,
-                      ),
+                    child: Stack(
+                      alignment: Alignment.center,
+                      children: <Widget>[
+                        Positioned.fill(
+                          child: MornyeGlass.navigation(
+                            radius: MornyeRadii.compactCircle,
+                            blurEnabled: widget.glassEnabled,
+                            tintOpacity: MornyeTheme.navigationOpacity(
+                              context,
+                            ),
+                            child: const SizedBox.expand(),
+                          ),
+                        ),
+                        IconButton(
+                          iconSize: MornyeBarSizes.iconSize,
+                          onPressed: _onLeadingTap,
+                          icon: Icon(
+                            leadingSelected
+                                ? widget.destinations[leading].activeIcon
+                                : widget.destinations[leading].icon,
+                            color: leadingSelected
+                                ? theme.colorScheme.primary
+                                : theme.colorScheme.onSurface,
+                          ),
+                        ),
+                      ],
                     ),
                   ),
                 ),
               ),
-              // Círculo derecho (lupa).
+              // Círculo derecho (lupa), con SU PROPIO vidrio Mornye
+              // (radio 26), separado de la pastilla del reproductor.
+              // Icono iOS 27 (CupertinoIcons.search, el de Mornye),
+              // no el de Material.
               Positioned(
                 right: 0,
                 top: height - compactHeight,
@@ -287,13 +329,28 @@ class _MornyeBottomBarState extends State<MornyeBottomBar>
                   opacity: t,
                   child: IgnorePointer(
                     ignoring: t < 0.5,
-                    child: IconButton(
-                      iconSize: MornyeBarSizes.iconSize,
-                      onPressed: widget.onSearch,
-                      icon: Icon(
-                        Icons.search,
-                        color: theme.colorScheme.onSurface,
-                      ),
+                    child: Stack(
+                      alignment: Alignment.center,
+                      children: <Widget>[
+                        Positioned.fill(
+                          child: MornyeGlass.navigation(
+                            radius: MornyeRadii.compactCircle,
+                            blurEnabled: widget.glassEnabled,
+                            tintOpacity: MornyeTheme.navigationOpacity(
+                              context,
+                            ),
+                            child: const SizedBox.expand(),
+                          ),
+                        ),
+                        IconButton(
+                          iconSize: MornyeBarSizes.iconSize,
+                          onPressed: widget.onSearch,
+                          icon: Icon(
+                            CupertinoIcons.search,
+                            color: theme.colorScheme.onSurface,
+                          ),
+                        ),
+                      ],
                     ),
                   ),
                 ),

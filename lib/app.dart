@@ -1,3 +1,4 @@
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -120,27 +121,32 @@ class _Shell extends ConsumerStatefulWidget {
 
   final StatefulNavigationShell navigationShell;
 
+  // Iconos estilo iOS 27: los mismos glifos Cupertino (SF Symbols) que
+  // usa Mornye en su barra (main_shell.dart:890-936) y los mismos que
+  // BitChord dibuja a mano en su set propio (BitChordIcons). Nada de
+  // iconos Material en la navegación.
   static const List<({String label, IconData icon, IconData activeIcon})>
       _tabs = <({String label, IconData icon, IconData activeIcon})>[
     (
       label: 'Inicio',
-      icon: Icons.home_outlined,
-      activeIcon: Icons.home,
+      icon: CupertinoIcons.house,
+      activeIcon: CupertinoIcons.house_fill,
     ),
     (
       label: 'Descargas',
-      icon: Icons.library_music_outlined,
-      activeIcon: Icons.library_music,
+      // Mornye usa arrow_down_circle para las filas de descarga.
+      icon: CupertinoIcons.arrow_down_circle,
+      activeIcon: CupertinoIcons.arrow_down_circle_fill,
     ),
     (
       label: 'Buscar',
-      icon: Icons.search,
-      activeIcon: Icons.search,
+      icon: CupertinoIcons.search,
+      activeIcon: CupertinoIcons.search,
     ),
     (
       label: 'Ajustes',
-      icon: Icons.settings_outlined,
-      activeIcon: Icons.settings,
+      icon: CupertinoIcons.gear_alt,
+      activeIcon: CupertinoIcons.gear_alt_fill,
     ),
   ];
 

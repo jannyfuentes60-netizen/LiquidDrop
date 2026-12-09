@@ -2,6 +2,7 @@
 import 'dart:ui' show ImageFilter, lerpDouble;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/physics.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:pocoyitube_music/core/providers/runtime_profile_provider.dart';
 import 'package:pocoyitube_music/core/theme/mornye_theme.dart';
@@ -825,6 +826,181 @@ class MornyeTabBar extends ConsumerWidget {
                 ),
               ],
             ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Switch estilo iOS 27 (BitChord `IosSwitch.kt`, GPL-3.0 — valores de
+/// diseño copiados, código reescrito en Flutter; no es el
+/// `CupertinoSwitch` de Flutter, que mide 51×31 y no calca el de
+/// BitChord).
+///
+/// * Pista (track): cápsula de 64 × 28; pulgar (thumb): píldora blanca
+///   de 40 × 24 con 2 de margen y sombra de 2.
+/// * Encendido: verde iOS fijo, haga lo que haga el acento del tema —
+///   claro `#34C759`, oscuro `#30D158`. Apagado: gris `#8E8E93` con
+///   alfa 0.22 (claro) / 0.36 (oscuro).
+/// * El pulgar recorre 20 dp (64 − 40 − 2·2) con el spring de posición
+///   de BitChord (damping 0.78, stiffness 700, masa 1) y al presionarlo
+///   se estira 1.18 en X desde el borde que abandona.
+/// * Área táctil mínima de 48 de alto alrededor de la cápsula, como el
+///   Switch de Material 3. Deshabilitado: alfa 0.45.
+class Ios27Switch extends StatefulWidget {
+  const Ios27Switch({
+    super.key,
+    required this.value,
+    required this.onChanged,
+    this.enabled = true,
+  });
+
+  final bool value;
+  final ValueChanged<bool>? onChanged;
+  final bool enabled;
+
+  @override
+  State<Ios27Switch> createState() => _Ios27SwitchState();
+}
+
+class _Ios27SwitchState extends State<Ios27Switch>
+    with SingleTickerProviderStateMixin {
+  static const double _trackWidth = 64;
+  static const double _trackHeight = 28;
+  static const double _thumbWidth = 40;
+  static const double _thumbHeight = 24;
+  static const double _thumbPadding = 2;
+  // Recorrido del pulgar: 64 − 40 − 2·2 = 20.
+  static const double _travel =
+      _trackWidth - _thumbWidth - _thumbPadding * 2;
+
+  late final AnimationController _position;
+  bool _pressed = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _position = AnimationController.unbounded(vsync: this)
+      ..value = widget.value ? 1.0 : 0.0;
+  }
+
+  @override
+  void didUpdateWidget(Ios27Switch oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.value != oldWidget.value) {
+      _position.animateWith(
+        SpringSimulation(
+          SpringDescription.withDampingRatio(
+            mass: 1,
+            stiffness: 700,
+            ratio: 0.78,
+          ),
+          _position.value,
+          widget.value ? 1.0 : 0.0,
+          0,
+        ),
+      );
+    }
+  }
+
+  @override
+  void dispose() {
+    _position.dispose();
+    super.dispose();
+  }
+
+  void _toggle() {
+    if (widget.enabled && widget.onChanged != null) {
+      widget.onChanged!(!widget.value);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final ltr = Directionality.of(context) == TextDirection.ltr;
+    final onColor = dark
+        ? const Color(0xFF30D158)
+        : const Color(0xFF34C759);
+    final offColor = const Color(
+      0xFF8E8E93,
+    ).withValues(alpha: dark ? 0.36 : 0.22);
+    // El estiramiento crece desde el borde que el pulgar abandona:
+    // encendido → derecha; apagado → izquierda (espejo en RTL).
+    final checkedAtEnd = widget.value == ltr;
+    final origin = checkedAtEnd
+        ? Alignment.centerRight
+        : Alignment.centerLeft;
+    final track = AnimatedBuilder(
+      animation: _position,
+      builder: (context, child) {
+        final t = _position.value.clamp(0.0, 1.0);
+        return Container(
+          width: _trackWidth,
+          height: _trackHeight,
+          decoration: BoxDecoration(
+            color: Color.lerp(offColor, onColor, t),
+            borderRadius: BorderRadius.circular(_trackHeight / 2),
+          ),
+          child: Stack(
+            clipBehavior: Clip.none,
+            children: <Widget>[
+              Positioned(
+                // Sin clamp: el overshoot del spring (~2%) mueve el
+                // pulgar un poco más allá sin salirse de la pista.
+                left: _thumbPadding + _travel * _position.value,
+                top: _thumbPadding,
+                width: _thumbWidth,
+                height: _thumbHeight,
+                child: TweenAnimationBuilder<double>(
+                  tween: Tween<double>(end: _pressed ? 1.18 : 1.0),
+                  duration: const Duration(milliseconds: 150),
+                  curve: Curves.easeOut,
+                  builder: (context, stretch, child) => Transform(
+                    transform: Matrix4.diagonal3Values(stretch, 1, 1),
+                    alignment: origin,
+                    child: child,
+                  ),
+                  child: const DecoratedBox(
+                    decoration: BoxDecoration(
+                      color: Colors.white,
+                      borderRadius: BorderRadius.all(
+                        Radius.circular(_thumbHeight / 2),
+                      ),
+                      boxShadow: <BoxShadow>[
+                        BoxShadow(
+                          color: Color(0x40000000),
+                          blurRadius: 2,
+                          offset: Offset(0, 1),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+    return Semantics(
+      toggled: widget.value,
+      enabled: widget.enabled,
+      onTap: widget.enabled ? _toggle : null,
+      child: Opacity(
+        opacity: widget.enabled ? 1.0 : 0.45,
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: _toggle,
+          onTapDown: (_) => setState(() => _pressed = true),
+          onTapUp: (_) => setState(() => _pressed = false),
+          onTapCancel: () => setState(() => _pressed = false),
+          // Área táctil mínima de 48 de alto (BitChord / M3).
+          child: SizedBox(
+            width: _trackWidth,
+            height: 48,
+            child: Center(child: track),
           ),
         ),
       ),

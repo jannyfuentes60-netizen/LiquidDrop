@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/providers/providers.dart';
+import '../../widgets/mornye_chrome.dart';
 
 /// Ajustes: vidrio, descargas por defecto, acerca de / licencias.
 ///
@@ -19,6 +20,23 @@ class SettingsScreen extends ConsumerWidget {
       appBar: AppBar(title: const Text('Ajustes')),
       body: ListView(
         children: <Widget>[
+          ListTile(
+            title: const Text('Vidrio líquido'),
+            subtitle: const Text(
+              'Encendido con FULL o FROST; apagado es OFF.',
+            ),
+            // Switch iOS 27 de BitChord (Ios27Switch): encendido =
+            // vidrio activo (FULL o FROST); apagarlo pone OFF.
+            trailing: Ios27Switch(
+              value: glassMode != GlassMode.off,
+              onChanged: (on) {
+                ref
+                    .read(glassModeProvider.notifier)
+                    .set(on ? GlassMode.full : GlassMode.off);
+              },
+            ),
+          ),
+          const Divider(),
           ListTile(
             title: const Text('Modo de vidrio'),
             subtitle: const Text(

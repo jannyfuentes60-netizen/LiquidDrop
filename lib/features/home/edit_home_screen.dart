@@ -2,8 +2,25 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/providers/providers.dart';
+import '../../widgets/mornye_chrome.dart';
 
 /// Edit Home: orden y visibilidad de las 5 secciones del inicio.
+///
+/// Diseño de Mornye (`HomeLayoutPage`, mornyeapp/Mornye,
+/// `lib/screens/settings/home_layout_page.dart`, clon fresco 2026-12-09):
+/// - Cabecera grande de página (`AppSliverHeader.page`): título
+///   `titleLarge` (22).
+/// - Pista arriba: padding `fromLTRB(32, 8, 32, 16)`, `bodyMedium`
+///   `onSurfaceVariant`.
+/// - Lista con padding horizontal 16; cada fila es una tarjeta
+///   `surfaceContainer` radio 16, gap 8 entre filas, padding
+///   `fromSTEB(16, 10, 4, 10)`, título `bodyLarge` w500 (en
+///   `onSurfaceVariant` si la sección está oculta), subtítulo `bodySmall`
+///   `onSurfaceVariant` (hasta 3 líneas), Switch y asa de arrastre
+///   cuadrada de 48.
+/// - Abajo: `SizedBox(height: 16)`, grupo con la fila Restablecer
+///   (icono `restart_alt`, título en color error, sin chevron) y
+///   `SizedBox(height: 32)`.
 ///
 /// Carga el layout con `host.getHomeLayout()`; cada reorden o Switch se
 /// guarda INMEDIATO con `host.setHomeLayout(ids)` (ids en orden, con "-"
@@ -32,6 +49,14 @@ class _EditHomeScreenState extends ConsumerState<EditHomeScreen> {
     'quickPlay': 'Quick play',
     'recentlyAdded': 'Añadidos recientemente',
     'recommended': 'Recommended for you',
+  };
+
+  static const Map<String, String> _subtitles = <String, String>{
+    'topPicks': 'Las mezclas y los lanzamientos del día.',
+    'recentlyPlayed': 'Lo que escuchaste hace poco.',
+    'quickPlay': 'Tus rolas para escuchar rápido.',
+    'recentlyAdded': 'Lo último que llegó a tu biblioteca.',
+    'recommended': 'Sugerencias según lo que escuchas.',
   };
 
   List<({String id, bool visible})>? _layout;
@@ -69,54 +94,152 @@ class _EditHomeScreenState extends ConsumerState<EditHomeScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
     return PopScope(
       onPopInvokedWithResult: (didPop, _) {
         if (didPop) ref.invalidate(homeSectionsProvider);
       },
       child: Scaffold(
-        appBar: AppBar(
-          title: const Text('Edit Home'),
-          actions: <Widget>[
-            TextButton(
-              onPressed: _loading ? null : _reset,
-              child: const Text('Restablecer'),
+        body: CustomScrollView(
+          slivers: <Widget>[
+            SliverAppBar.large(
+              // Mornye: el título grande de la página es `titleLarge` (22).
+              title: Text(
+                'Edit Home',
+                style: theme.textTheme.titleLarge,
+              ),
             ),
+            if (_loading || _layout == null)
+              const SliverFillRemaining(
+                hasScrollBody: false,
+                child: Center(child: CircularProgressIndicator()),
+              )
+            else ...<Widget>[
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(32, 8, 32, 16),
+                  child: Text(
+                    'Elige qué secciones aparecen en Inicio y en qué '
+                    'orden. Los cambios se guardan al momento.',
+                    style: theme.textTheme.bodyMedium?.copyWith(
+                      color: colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                ),
+              ),
+              SliverPadding(
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                sliver: SliverReorderableList(
+                  itemCount: _layout!.length,
+                  onReorderItem: (oldIndex, newIndex) async {
+                    setState(() {
+                      final item = _layout!.removeAt(oldIndex);
+                      _layout!.insert(newIndex, item);
+                    });
+                    await _save();
+                  },
+                  itemBuilder: (context, index) {
+                    final entry = _layout![index];
+                    // Una sección oculta se lee como apartada.
+                    final onRow = entry.visible
+                        ? colorScheme.onSurface
+                        : colorScheme.onSurfaceVariant;
+                    return Padding(
+                      key: ValueKey<String>(entry.id),
+                      padding: EdgeInsets.only(
+                        bottom: index == _layout!.length - 1 ? 0 : 8,
+                      ),
+                      child: Material(
+                        color: colorScheme.surfaceContainer,
+                        borderRadius: BorderRadius.circular(16),
+                        clipBehavior: Clip.antiAlias,
+                        child: Padding(
+                          padding:
+                              const EdgeInsetsDirectional.fromSTEB(16, 10, 4, 10),
+                          child: Row(
+                            children: <Widget>[
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: <Widget>[
+                                    Text(
+                                      _titles[entry.id] ?? entry.id,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: theme.textTheme.bodyLarge?.copyWith(
+                                        color: onRow,
+                                        fontWeight: FontWeight.w500,
+                                      ),
+                                    ),
+                                    if (_subtitles[entry.id] != null)
+                                      Text(
+                                        _subtitles[entry.id]!,
+                                        maxLines: 3,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: theme.textTheme.bodySmall?.copyWith(
+                                          color: colorScheme.onSurfaceVariant,
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              Ios27Switch(
+                                value: entry.visible,
+                                onChanged: (value) async {
+                                  setState(() {
+                                    _layout![index] =
+                                        (id: entry.id, visible: value);
+                                  });
+                                  await _save();
+                                },
+                              ),
+                              ReorderableDragStartListener(
+                                index: index,
+                                child: SizedBox.square(
+                                  dimension: 48,
+                                  child: Icon(
+                                    Icons.drag_handle,
+                                    color: colorScheme.onSurfaceVariant,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              ),
+              const SliverToBoxAdapter(child: SizedBox(height: 16)),
+              SliverPadding(
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                sliver: SliverToBoxAdapter(
+                  child: Material(
+                    color: colorScheme.surfaceContainer,
+                    borderRadius: BorderRadius.circular(16),
+                    clipBehavior: Clip.antiAlias,
+                    child: ListTile(
+                      leading: Icon(
+                        Icons.restart_alt,
+                        color: colorScheme.error,
+                      ),
+                      title: Text(
+                        'Restablecer',
+                        style: TextStyle(color: colorScheme.error),
+                      ),
+                      // Una acción, no un camino a otra página: sin chevron.
+                      onTap: _loading ? null : _reset,
+                    ),
+                  ),
+                ),
+              ),
+              const SliverToBoxAdapter(child: SizedBox(height: 32)),
+            ],
           ],
         ),
-        body: _loading || _layout == null
-            ? const Center(child: CircularProgressIndicator())
-            : ReorderableListView.builder(
-                buildDefaultDragHandles: false,
-                itemCount: _layout!.length,
-                onReorderItem: (oldIndex, newIndex) async {
-                  setState(() {
-                    final item = _layout!.removeAt(oldIndex);
-                    _layout!.insert(newIndex, item);
-                  });
-                  await _save();
-                },
-                itemBuilder: (context, index) {
-                  final entry = _layout![index];
-                  return ListTile(
-                    key: ValueKey<String>(entry.id),
-                    leading: ReorderableDragStartListener(
-                      index: index,
-                      child: const Icon(Icons.drag_handle),
-                    ),
-                    title: Text(_titles[entry.id] ?? entry.id),
-                    trailing: Switch(
-                      value: entry.visible,
-                      onChanged: (value) async {
-                        setState(() {
-                          _layout![index] =
-                              (id: entry.id, visible: value);
-                        });
-                        await _save();
-                      },
-                    ),
-                  );
-                },
-              ),
       ),
     );
   }

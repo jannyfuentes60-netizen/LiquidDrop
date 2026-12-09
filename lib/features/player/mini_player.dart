@@ -1,3 +1,4 @@
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -93,7 +94,7 @@ class _MiniPlayerState extends ConsumerState<MiniPlayer> {
                           player.thumbnailUrl!,
                           fit: BoxFit.cover,
                         )
-                      : const Icon(Icons.music_note),
+                      : const Icon(CupertinoIcons.music_note),
                 ),
               ),
             ),
@@ -124,14 +125,16 @@ class _MiniPlayerState extends ConsumerState<MiniPlayer> {
             ),
             IconButton(
               icon: Icon(
-                player.isPlaying ? Icons.pause : Icons.play_arrow,
+                player.isPlaying
+                    ? CupertinoIcons.pause_fill
+                    : CupertinoIcons.play_fill,
               ),
               onPressed: () => host.togglePlay(),
             ),
             // Botón siguiente oculto en compacto.
             if (!widget.compact)
               IconButton(
-                icon: const Icon(Icons.skip_next),
+                icon: const Icon(CupertinoIcons.forward_end_fill),
                 onPressed: () => host.next(),
               ),
             const SizedBox(width: 4),

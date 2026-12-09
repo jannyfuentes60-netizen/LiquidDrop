@@ -9,11 +9,11 @@ import djfaraon.pocoyitube.music.player.PlayerManager
 import djfaraon.pocoyitube.music.player.RepeatMode
 import djfaraon.pocoyitube.music.util.AppLog
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
@@ -102,6 +102,9 @@ class PlayerHost(
             item.title, item.channel, item.thumbnailUrl, isVideo, item.id
         )
         recordPlayed(item)
+        // Fase 3.2 (logs): ms desde el tap hasta que suena, para medir
+        // en el log del teléfono si "tarda en cargar" es el resolve.
+        val tapStarted = System.currentTimeMillis()
         streamJob = scope.launch {
             val result = repo.resolveStreamUrl(item, isVideo)
             result.fold(
@@ -109,6 +112,11 @@ class PlayerHost(
                     playerManager.playStream(
                         url, item.title, item.channel, item.thumbnailUrl,
                         isVideo, item.id
+                    )
+                    AppLog.logAction(
+                        context,
+                        "carga: ${item.title} sonó en " +
+                            "${System.currentTimeMillis() - tapStarted}ms"
                     )
                     onDone(true, null)
                     // Fase 3.1 (H1a): la siguiente rola conocida se
@@ -190,10 +198,14 @@ class PlayerHost(
     }
 
     // Resuelve en segundo plano las siguientes rolas de la cola y las
-    // agrega sin cortar la que suena. La INMEDIATA siguiente se resuelve
-    // primero (una sola, esperando a que llegue); el resto va en paralelo
-    // (máx. 3 a la vez). Se detiene si se paró la reproducción o se picó
-    // otra rola (el job se cancela).
+    // agrega sin cortar la que suena. Fase 3.2 (H1b, completo): TODOS
+    // los resolves arrancan a la vez — la primera sin semáforo, el
+    // resto en paralelo (máx. 3) — y se apendan EN ORDEN según cada
+    // uno termina. Antes la primera se resolvía en serie y el resto
+    // ni arrancaba hasta que llegaba: si la primera caía a yt-dlp
+    // (~50 s), toda la cola esperaba. La primera se apenda en cuanto
+    // SU resolve termina, sin esperar al resto. Se detiene si se paró
+    // la reproducción o se picó otra rola (el job se cancela).
     private suspend fun resolveAndAppendTail(
         items: List<MediaItem>,
         isVideo: Boolean,
@@ -206,38 +218,33 @@ class PlayerHost(
         val queuedIds = playerManager.state.value.queue.map { it.videoId }.toSet()
         val pending = items.filter { it.id !in queuedIds }
         if (pending.isEmpty()) return
-        val next = pending.first()
-        if (playerManager.state.value.current != null) {
-            val url = repo.resolveStreamUrl(next, isVideo).getOrNull()
-            if (url != null && playerManager.state.value.current != null) {
-                playerManager.appendStreamTrack(
-                    url, next.title, next.channel, next.thumbnailUrl,
-                    isVideo, next.id
-                )
-            }
-        }
-        val rest = pending.drop(1)
-        if (rest.isEmpty()) return
         val semaphore = Semaphore(3)
         coroutineScope {
-            rest.map { track ->
-                async {
+            val deferreds = mutableListOf<Deferred<String?>>()
+            deferreds += async {
+                if (playerManager.state.value.current == null) null
+                else repo.resolveStreamUrl(pending.first(), isVideo).getOrNull()
+            }
+            pending.drop(1).forEach { track ->
+                deferreds += async {
                     semaphore.withPermit {
-                        if (playerManager.state.value.current == null) {
-                            return@withPermit
-                        }
-                        val url = repo.resolveStreamUrl(track, isVideo).getOrNull()
-                            ?: return@withPermit
-                        if (playerManager.state.value.current == null) {
-                            return@withPermit
-                        }
-                        playerManager.appendStreamTrack(
-                            url, track.title, track.channel, track.thumbnailUrl,
-                            isVideo, track.id
-                        )
+                        if (playerManager.state.value.current == null) null
+                        else repo.resolveStreamUrl(track, isVideo).getOrNull()
                     }
                 }
-            }.awaitAll()
+            }
+            for ((index, deferred) in deferreds.withIndex()) {
+                val url = deferred.await() ?: continue
+                if (playerManager.state.value.current == null) {
+                    deferreds.forEach { it.cancel() }
+                    return@coroutineScope
+                }
+                val track = pending[index]
+                playerManager.appendStreamTrack(
+                    url, track.title, track.channel, track.thumbnailUrl,
+                    isVideo, track.id
+                )
+            }
         }
     }
 
