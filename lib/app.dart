@@ -17,7 +17,7 @@ import 'widgets/mornye_bottom_bar.dart';
 /// App raíz: tema PocoyiTUBE (paleta exacta del Kotlin) + navegación.
 ///
 /// Pestañas (las de la v1.12.0 Kotlin, sin Repositorio: no hay tienda de
-/// extensiones en PocoyiTUBE): Inicio, Descargas (= Biblioteca), Buscar,
+/// extensiones en PocoyiTUBE): Inicio, Biblioteca, Buscar,
 /// Ajustes. La barra inferior es la de Mornye en dos estados (normal +
 /// compacta al bajar) con la pastilla del reproductor y la píldora de
 /// selección arrastrable.
@@ -133,7 +133,7 @@ class _Shell extends ConsumerStatefulWidget {
       activeIcon: CupertinoIcons.house_fill,
     ),
     (
-      label: 'Descargas',
+      label: 'Biblioteca',
       // Mornye usa arrow_down_circle para las filas de descarga.
       icon: CupertinoIcons.arrow_down_circle,
       activeIcon: CupertinoIcons.arrow_down_circle_fill,

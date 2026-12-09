@@ -43,7 +43,7 @@ class DownloadsScreen extends ConsumerWidget {
         SliverAppBar.large(
           // Mornye: el título grande de la pestaña es `titleLarge` (22).
           title: Text(
-            'Descargas',
+            'Biblioteca',
             style: Theme.of(context).textTheme.titleLarge,
           ),
         ),
