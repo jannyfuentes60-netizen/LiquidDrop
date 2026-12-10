@@ -518,7 +518,7 @@ class AudioOutputManager(private val context: Context) {
                 val isCast = isCastRoute(route)
                 val kind = when {
                     isCast -> AudioRouteInfo.Kind.CAST
-                    route.deviceType == MediaRouter.RouteInfo.DEVICE_TYPE_BLUETOOTH ->
+                    route.deviceType == MediaRouter.RouteInfo.DEVICE_TYPE_BLUETOOTH_A2DP ->
                         AudioRouteInfo.Kind.BLUETOOTH
                     else -> AudioRouteInfo.Kind.PHONE
                 }
