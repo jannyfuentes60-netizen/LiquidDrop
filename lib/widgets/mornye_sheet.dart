@@ -25,16 +25,29 @@ import 'mornye_chrome.dart';
 /// frente).
 ///
 /// Fase 3.8 — `fullScreen: true` (Ajustes, como Mornye): hoja a
-/// pantalla completa, sin márgenes laterales ni radio, pegada a los
-/// bordes; el contenido sigue siendo el que trae el llamador. La
-/// barra inferior y la pastilla las esconde el shell mientras la
-/// hoja está abierta (`settingsOpenProvider`), no esta función.
+/// pantalla completa, sin márgenes laterales, pegada a los bordes;
+/// el contenido sigue siendo el que trae el llamador. La barra
+/// inferior y la pastilla las esconde el shell mientras la hoja
+/// está abierta (`settingsOpenProvider`), no esta función.
+///
+/// Fase 3.9 — la hoja NO llega al mero borde superior (orden del
+/// usuario 2026-12-09: "solo déjalo al tamaño de la pantalla, pero
+/// la altura no tan hasta arriba"): arriba queda un margen de la
+/// barra de estado + 20 dp de respiro, como las páginas de Mornye.
+/// El alto es la pantalla menos ese margen; la esquina superior
+/// lleva radio 28 para que no se vea recortada.
 Future<T?> showMornyeSheet<T>(
   BuildContext context, {
   required Widget child,
   bool glassEnabled = true,
   bool fullScreen = false,
 }) {
+  // Margen superior de la hoja a pantalla completa: se calcula con
+  // el contexto del llamador (MediaQuery real, con la barra de
+  // estado); dentro del builder de la hoja ese padding ya viene
+  // recortado por la ruta del modal.
+  final topMargin =
+      fullScreen ? MediaQuery.paddingOf(context).top + 20 : 0.0;
   return showModalBottomSheet<T>(
     context: context,
     enableDrag: true,
@@ -59,14 +72,19 @@ Future<T?> showMornyeSheet<T>(
     builder: (context) {
       if (fullScreen) {
         return SizedBox(
-          height: MediaQuery.sizeOf(context).height,
-          child: MornyeGlass.navigation(
-            radius: 0,
-            refracts: false,
-            blurEnabled: glassEnabled,
-            child: Material(
-              color: Colors.transparent,
-              child: SafeArea(top: false, child: child),
+          height: MediaQuery.sizeOf(context).height - topMargin,
+          child: ClipRRect(
+            borderRadius: const BorderRadius.vertical(
+              top: Radius.circular(28),
+            ),
+            child: MornyeGlass.navigation(
+              radius: 0,
+              refracts: false,
+              blurEnabled: glassEnabled,
+              child: Material(
+                color: Colors.transparent,
+                child: SafeArea(top: false, child: child),
+              ),
             ),
           ),
         );

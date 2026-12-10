@@ -93,53 +93,72 @@ class SettingsSheet extends ConsumerWidget {
       height: fullScreen
           ? double.infinity
           : MediaQuery.sizeOf(context).height * 0.78,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          const MornyeSheetHandle(),
-          const SizedBox(height: 12),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 20),
-            child: Row(
-              children: <Widget>[
-                Expanded(
-                  child: Text(
-                    'Ajustes',
-                    style: Theme.of(context).textTheme.titleLarge,
-                  ),
-                ),
-                Material(
-                  color: Theme.of(context).colorScheme.surfaceContainerHighest,
-                  shape: const CircleBorder(),
-                  clipBehavior: Clip.antiAlias,
-                  child: InkWell(
-                    onTap: () {
-                      HapticFeedback.selectionClick();
-                      Navigator.maybePop(context);
-                    },
-                    child: const Tooltip(
-                      message: 'Cerrar',
-                      child: SizedBox.square(
-                        dimension: 32,
-                        child: Icon(CupertinoIcons.xmark, size: 20),
+      // Fase 3.9: las secciones se dibujan DENTRO del mismo menú
+      // (orden del usuario 2026-12-09): un Navigator anidado cuya
+      // ruta inicial es la lista de opciones; `_openSettingsPage`
+      // empuja la sección en este Navigator (el más cercano), así
+      // que la sección se dibuja dentro de la hoja, con su botón de
+      // volver a la lista, sin salir de Ajustes ni abrir otra
+      // pantalla. La X cierra la hoja entera (rootNavigator: la ruta
+      // inicial del Navigator anidado no se puede sacar con maybePop).
+      child: Navigator(
+        onGenerateRoute: (_) => MaterialPageRoute<void>(
+          builder: (routeContext) => Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              const MornyeSheetHandle(),
+              const SizedBox(height: 12),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 20),
+                child: Row(
+                  children: <Widget>[
+                    Expanded(
+                      child: Text(
+                        'Ajustes',
+                        style: Theme.of(routeContext).textTheme.titleLarge,
                       ),
                     ),
-                  ),
+                    Material(
+                      color: Theme.of(
+                        routeContext,
+                      ).colorScheme.surfaceContainerHighest,
+                      shape: const CircleBorder(),
+                      clipBehavior: Clip.antiAlias,
+                      child: InkWell(
+                        onTap: () {
+                          HapticFeedback.selectionClick();
+                          Navigator.of(
+                            routeContext,
+                            rootNavigator: true,
+                          ).maybePop();
+                        },
+                        child: const Tooltip(
+                          message: 'Cerrar',
+                          child: SizedBox.square(
+                            dimension: 32,
+                            child: Icon(CupertinoIcons.xmark, size: 20),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
-              ],
-            ),
+              ),
+              const SizedBox(height: 8),
+              const Expanded(child: SettingsContent()),
+            ],
           ),
-          const SizedBox(height: 8),
-          const Expanded(child: SettingsContent()),
-        ],
+        ),
       ),
     );
   }
 }
 
-/// Abre una subpágina de ajustes con navegación local: la página entra
-/// deslizando desde la derecha y al volver se ve la hoja de ajustes
-/// debajo. Sin rutas en `app.dart`.
+/// Abre una subpágina de ajustes con navegación local (fase 3.9):
+/// la página entra deslizando desde la derecha DENTRO de la hoja de
+/// Ajustes (el Navigator anidado de `SettingsSheet` es el más
+/// cercano), y al volver se ve la lista de opciones debajo. Sin
+/// rutas en `app.dart` y sin salir de Ajustes.
 void _openSettingsPage(BuildContext context, Widget page) {
   HapticFeedback.selectionClick();
   unawaited(
@@ -787,9 +806,10 @@ class _PlaybackSettingsPage extends ConsumerWidget {
 
 /// Letra: los 5 proveedores reales del host (`fetchLyrics` en
 /// `YoutubeDlRepository.kt`: en paralelo, gana el primero con tiempos
-/// por palabra). El desfase de sincronía se ajusta en el reproductor
-/// (⋯ → Sincronía de la letra, fase 3.8); el tamaño del texto y el
-/// desenfoque siguen pendientes.
+/// por palabra). La letra se muestra como la da el proveedor, sin
+/// acomodos de tiempo (orden del usuario, fase 3.9): el barrido por
+/// palabra solo existe cuando el proveedor trae tiempos por palabra;
+/// el tamaño del texto y el desenfoque siguen pendientes.
 class _LyricsSettingsPage extends StatelessWidget {
   const _LyricsSettingsPage();
 
@@ -812,8 +832,8 @@ class _LyricsSettingsPage extends StatelessWidget {
         _InfoTile(title: 'InnerTubeX', subtitle: 'Transcripción del video'),
         _PageNote(
           text:
-              'El desfase de sincronía se ajusta en el reproductor, en '
-              '⋯ → Sincronía de la letra. El tamaño del texto y el '
+              'La letra se muestra como la da el proveedor, sin '
+              'acomodos de tiempo. El tamaño del texto y el '
               'desenfoque siguen pendientes.',
         ),
       ],

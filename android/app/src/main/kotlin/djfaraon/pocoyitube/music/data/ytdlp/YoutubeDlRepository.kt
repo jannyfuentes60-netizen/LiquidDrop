@@ -1572,42 +1572,13 @@ class YoutubeDlRepository(private val context: Context) {
                     else null
                 }
             }
-            // Fase 3.8: líneas sin tiempos por palabra (YouTube Music,
-            // transcripción): se sintetizan repartiendo la duración de
-            // la línea entre sus palabras POR LONGITUD, no en partes
-            // iguales (una palabra larga se canta más tiempo que una
-            // corta). Sin esto la línea entera se iluminaba de golpe y
-            // no había barrido por palabra en esas rolas (Dr. Doctor,
-            // 67 líneas wordSync=false). La última palabra toma el
-            // resto para no perder ms por el redondeo entero.
-            val words = if (line.words.isEmpty() && end != null && end > line.startMs) {
-                synthesizeLineWords(line.text, line.startMs, end)
-            } else {
-                line.words
-            }
-            line.copy(endMs = end, words = words)
-        }
-    }
-
-    // Reparte [startMs, endMs) entre las palabras del texto por
-    // LONGITUD de palabra (caracteres): "matraca" (7) dura más del
-    // doble que "la" (2). La última palabra toma el resto para no
-    // perder ms por el redondeo entero.
-    private fun synthesizeLineWords(text: String, startMs: Long, endMs: Long): List<LyricWord> {
-        val parts = text.split(Regex("\\s+")).filter { it.isNotEmpty() }
-        if (parts.isEmpty()) return emptyList()
-        val total = parts.sumOf { it.length }.toLong()
-        if (total <= 0L) return emptyList()
-        val duration = endMs - startMs
-        var cursor = startMs
-        return parts.mapIndexed { index, word ->
-            val span = if (index == parts.lastIndex) {
-                endMs - cursor
-            } else {
-                duration * word.length / total
-            }
-            val wordEnd = (cursor + span).coerceAtLeast(cursor + 1)
-            LyricWord(word, cursor, wordEnd).also { cursor = wordEnd }
+            // Fase 3.9 (orden del usuario 2026-12-09: "ponla como la
+            // da el proveedor"): las líneas sin tiempos por palabra
+            // se quedan SIN palabras — solo los tiempos de línea del
+            // proveedor. Sin síntesis: el barrido por palabra solo
+            // existe cuando el proveedor trae wordSync=true (como
+            // La Matraca de lrc.red) con sus tiempos exactos.
+            line.copy(endMs = end)
         }
     }
 

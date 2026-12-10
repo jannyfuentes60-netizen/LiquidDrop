@@ -239,50 +239,6 @@ class AppearanceSettings {
   );
 }
 
-/// Offset de sincronía de la letra (ms), persistido.
-///
-/// + adelanta la letra (se ilumina antes), − la atrasa. La letra va
-/// ATRASADA respecto a la voz (veredicto del usuario 2026-12-09):
-/// el resaltado llega después de lo que canta. La causa principal es
-/// el offset constante del proveedor (YTM/lrc.red temporizan contra
-/// el máster de estudio y el audio de YouTube puede llevar otro
-/// inicio); el muestreo de posición (~250 ms + latencia del canal)
-/// suma como mucho ~100 ms, no segundos. Por defecto 0; el usuario
-/// lo ajusta en las opciones de la letra (⋯) en pasos de 0.1 s, de
-/// −2 s a +2 s. Se aplica en el reloj de la letra, no en los tiempos
-/// del proveedor (ver synced_lyrics_view.dart).
-class LyricsOffsetNotifier extends Notifier<int> {
-  bool _disposed = false;
-
-  @override
-  int build() {
-    ref.onDispose(() => _disposed = true);
-    unawaited(_load());
-    return 0;
-  }
-
-  Future<void> _load() async {
-    final prefs = await SharedPreferences.getInstance();
-    if (_disposed) return;
-    state = (prefs.getInt('lyrics_offset_ms') ?? 0).clamp(-2000, 2000);
-  }
-
-  Future<void> _save() async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setInt('lyrics_offset_ms', state);
-  }
-
-  void set(int ms) {
-    state = ms.clamp(-2000, 2000);
-    unawaited(_save());
-  }
-
-  void reset() => set(0);
-}
-
-final lyricsOffsetMsProvider =
-    NotifierProvider<LyricsOffsetNotifier, int>(LyricsOffsetNotifier.new);
-
 /// Ajustes abiertos (pantalla completa estilo Mornye): mientras la
 /// hoja de Ajustes está abierta, el shell esconde la barra inferior
 /// y la pastilla del mini-reproductor.
