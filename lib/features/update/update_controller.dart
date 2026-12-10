@@ -29,6 +29,12 @@ import '../../core/providers/providers.dart';
 /// aún no publicó el APK. Sin internet o si el chequeo falla, la app se
 /// usa normal, sin bloquear nada.
 ///
+/// Fase 4.0: el fallo de "Buscar actualizaciones" ya no se esconde
+/// detrás del genérico "Revisa tu conexión": el motivo real (sin red /
+/// tiempo agotado / respuesta inválida) va a la UI y al registro
+/// (`action_plain.log`). El connectTimeout es de 30 s y el JSON se
+/// decodifica a mano (raw.githubusercontent lo sirve como text/plain).
+///
 /// La descarga va con Dio (progreso) al caché de la app y la instalación
 /// la abre el host nativo (`installApk` en MainActivity: FileProvider +
 /// ACTION_VIEW). El paquete `in_app_update` NO sirve aquí: solo funciona
@@ -143,7 +149,7 @@ class UpdateState {
 class UpdateController extends Notifier<UpdateState> {
   static const String updateJsonUrl =
       'https://raw.githubusercontent.com/jannyfuentes60-netizen/'
-      'LiquidDrop/flutter-2.0/update.json';
+      'PocoyiTUBE-Music/flutter-2.0/update.json';
 
   static const String _kLastCheckMs = 'update_last_check_ms';
   static const String _kLastInfo = 'update_last_info_json';
@@ -154,7 +160,9 @@ class UpdateController extends Notifier<UpdateState> {
 
   late final Dio _dio = Dio(
     BaseOptions(
-      connectTimeout: const Duration(seconds: 10),
+      // Fase 4.0: 30 s de conexión (la red del teléfono ha medido
+      // hasta 5-7 s de primer byte en los streams; 10 s era corto).
+      connectTimeout: const Duration(seconds: 30),
       receiveTimeout: const Duration(seconds: 30),
     ),
   );
@@ -208,8 +216,26 @@ class UpdateController extends Notifier<UpdateState> {
     }
     state = state.copyWith(status: UpdateStatus.checking);
     try {
-      final response = await _dio.get<Map<String, dynamic>>(updateJsonUrl);
-      final info = UpdateInfo.fromJson(response.data ?? <String, dynamic>{});
+      // Fase 4.0: raw.githubusercontent sirve el JSON con
+      // Content-Type text/plain, así que Dio lo devuelve como String:
+      // se decodifica a mano en vez de asumir Map.
+      final response = await _dio.get<String>(
+        updateJsonUrl,
+        options: Options(responseType: ResponseType.plain),
+      );
+      final body = response.data;
+      if (response.statusCode != 200 || body == null) {
+        throw DioException(
+          requestOptions: response.requestOptions,
+          response: response,
+          type: DioExceptionType.badResponse,
+        );
+      }
+      final decoded = jsonDecode(body);
+      if (decoded is! Map<String, dynamic>) {
+        throw const FormatException('update.json no es un objeto JSON');
+      }
+      final info = UpdateInfo.fromJson(decoded);
       if (info.versionCode <= 0 || info.apkUrl.isEmpty) {
         throw const FormatException('update.json inválido');
       }
@@ -224,15 +250,45 @@ class UpdateController extends Notifier<UpdateState> {
         dismissedVersion: prefs.getInt(_kDismissedVersion) ?? 0,
         manual: manual,
       );
-    } catch (_) {
-      // Sin internet o update.json caído: la app se usa normal.
+    } catch (e) {
+      // Fase 4.0: el motivo real, no el genérico "Revisa tu
+      // conexión": la UI lo muestra y el registro lo guarda.
+      final reason = _checkFailureReason(e);
+      unawaited(
+        ref.read(hostChannelProvider).logLine(
+          'actualizador: fallo al revisar ($reason)',
+        ),
+      );
       state = state.copyWith(
         status: manual ? UpdateStatus.checkFailed : UpdateStatus.idle,
-        error: manual
-            ? 'No se pudo revisar. Revisa tu conexión e inténtalo de nuevo.'
-            : null,
+        error: manual ? reason : null,
       );
     }
+  }
+
+  /// Motivo real de un fallo de revisión, para la UI y el registro.
+  static String _checkFailureReason(Object e) {
+    if (e is DioException) {
+      return switch (e.type) {
+        DioExceptionType.connectionTimeout ||
+        DioExceptionType.sendTimeout ||
+        DioExceptionType.receiveTimeout =>
+          'Tiempo agotado al revisar la actualización (más de 30 s). '
+              'Inténtalo de nuevo.',
+        DioExceptionType.connectionError =>
+          'No se pudo conectar con GitHub para revisar la actualización. '
+              'Revisa tu conexión.',
+        DioExceptionType.badResponse =>
+          'GitHub respondió con un error (HTTP ${e.response?.statusCode ?? '?'}).',
+        DioExceptionType.cancel => 'La revisión se canceló.',
+        _ => 'No se pudo revisar la actualización: '
+            '${e.message ?? 'error de red'}.',
+      };
+    }
+    if (e is FormatException) {
+      return 'La respuesta de GitHub no es un update.json válido.';
+    }
+    return 'No se pudo revisar la actualización.';
   }
 
   Future<void> _evaluate(
@@ -255,6 +311,21 @@ class UpdateController extends Notifier<UpdateState> {
     // Hay versión nueva: ANTES de avisar, el APK tiene que existir
     // (CI puede tardar minutos en publicarlo tras el push).
     final apkReady = await _apkAvailable(info.apkUrl);
+    if (apkReady == null) {
+      // Error de red en el HEAD, no "aún no está lista": no se inventa
+      // el motivo (fase 4.0).
+      state = state.copyWith(
+        status: manual ? UpdateStatus.checkFailed : UpdateStatus.idle,
+        info: info,
+        installedVersionName: installedVersionName,
+        installedVersionCode: installed,
+        error: manual
+            ? 'No se pudo verificar si la actualización ya está lista. '
+                'Revisa tu conexión e inténtalo más tarde.'
+            : null,
+      );
+      return;
+    }
     if (!apkReady) {
       state = state.copyWith(
         status: manual ? UpdateStatus.checkFailed : UpdateStatus.idle,
@@ -323,13 +394,19 @@ class UpdateController extends Notifier<UpdateState> {
     );
   }
 
-  /// El APK del release ya está publicado (HEAD 200).
-  Future<bool> _apkAvailable(String url) async {
+  /// El APK del release ya está publicado (HEAD 200). Devuelve null
+  /// si el HEAD falló por red (distinto de "aún no publicado").
+  Future<bool?> _apkAvailable(String url) async {
     try {
       final response = await _dio.head(url);
       return response.statusCode == 200;
-    } catch (_) {
-      return false;
+    } on DioException catch (e) {
+      unawaited(
+        ref.read(hostChannelProvider).logLine(
+          'actualizador: HEAD del APK falló (${e.type}: ${e.message})',
+        ),
+      );
+      return null;
     }
   }
 

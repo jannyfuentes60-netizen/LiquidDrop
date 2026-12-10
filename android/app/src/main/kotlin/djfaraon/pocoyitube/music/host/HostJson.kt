@@ -83,6 +83,10 @@ fun downloadEntityToMap(entity: DownloadEntity): Map<String, Any?> = mapOf(
     "thumbnailUrl" to entity.thumbnailUrl,
     "status" to entity.status,
     "progress" to entity.progress.toInt(),
+    // Fase 4.0: la content URI es la vía fiable para abrir el archivo
+    // (el reproductor la prefiere a la ruta); la ruta queda para los
+    // archivos importados de la Kotlin.
+    "fileUri" to entity.fileUri,
     "filePath" to entity.filePath,
     "errorMessage" to entity.errorMessage
 )
@@ -160,7 +164,17 @@ fun lyricsResultToMap(result: LyricsResult): Map<String, Any?> = mapOf(
                 mapOf<String, Any?>(
                     "text" to word.text,
                     "startMs" to word.startMs,
-                    "endMs" to word.endMs
+                    "endMs" to word.endMs,
+                    // Fase 4.0 (barrido por sílaba): timing por sílaba
+                    // del TTML de Apple, tal cual lo da el proveedor.
+                    // Vacío = barrido por palabra.
+                    "syllables" to word.syllables.map { syllable ->
+                        mapOf<String, Any?>(
+                            "text" to syllable.text,
+                            "startMs" to syllable.startMs,
+                            "endMs" to syllable.endMs
+                        )
+                    }
                 )
             }
         )

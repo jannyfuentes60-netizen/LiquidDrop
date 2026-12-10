@@ -1,0 +1,316 @@
+package djfaraon.pocoyitube.music.data
+
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import djfaraon.pocoyitube.music.data.local.DownloadDao
+import djfaraon.pocoyitube.music.data.local.DownloadEntity
+import djfaraon.pocoyitube.music.data.ytdlp.YoutubeDlRepository
+import djfaraon.pocoyitube.music.model.AudioFormatOption
+import djfaraon.pocoyitube.music.model.DownloadConfig
+import djfaraon.pocoyitube.music.model.DownloadMode
+import djfaraon.pocoyitube.music.model.DownloadStatus
+import djfaraon.pocoyitube.music.model.QualityOption
+import djfaraon.pocoyitube.music.model.VideoFormatOption
+import djfaraon.pocoyitube.music.model.defaultAudioQualities
+import djfaraon.pocoyitube.music.model.defaultVideoQualities
+import djfaraon.pocoyitube.music.service.DownloadForegroundService
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import java.io.File
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+
+/**
+ * Gestor de descargas (fase 4.0): port del `DownloadManager` de la
+ * versión Kotlin (`~/workspace/liquiddrop/`, SIN tocarlo).
+ *
+ * Encola la descarga en Room (QUEUED → DOWNLOADING → COMPLETED /
+ * FAILED / CANCELLED), arranca el servicio en primer plano para que
+ * sobreviva al segundo plano y delega la bajada real en
+ * `YoutubeDlRepository.executeDownload` (yt-dlp dentro del teléfono).
+ * El progreso se escribe en Room (limitado a ~320 ms) y Dart lo lee
+ * por el EventChannel de descargas. La descarga aparece en la
+ * biblioteca y se reproduce local con `PlayerHost.playLocal`.
+ */
+class DownloadManager(
+    private val context: Context,
+    private val downloadDao: DownloadDao,
+    private val youtubeDlRepository: YoutubeDlRepository
+) {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val activeJobs = ConcurrentHashMap<String, Job>()
+
+    val allDownloads: Flow<List<DownloadEntity>> = downloadDao.observeAllDownloads()
+    val activeDownloads: Flow<List<DownloadEntity>> = downloadDao.observeActiveDownloads()
+
+    fun enqueueDownload(config: DownloadConfig): String {
+        val downloadId = "dl_${UUID.randomUUID().toString().take(8)}"
+        val ext = if (config.mode == DownloadMode.VIDEO) {
+            config.videoFormat.ext
+        } else {
+            config.audioFormat.ext
+        }
+
+        val entity = DownloadEntity(
+            id = downloadId,
+            videoId = config.media.id,
+            title = config.media.title,
+            channel = config.media.channel,
+            thumbnailUrl = config.media.thumbnailUrl,
+            sourceUrl = config.media.webpageUrl,
+            mode = config.mode.name,
+            formatExt = ext.uppercase(),
+            qualityLabel = if (config.mode == DownloadMode.AUDIO &&
+                config.audioFormat == AudioFormatOption.FLAC
+            ) {
+                "FLAC ${config.flacBitDepth}-bit"
+            } else {
+                config.selectedQuality.shortBadge
+            },
+            status = DownloadStatus.QUEUED.value,
+            progress = 0f,
+            statusLine = "En cola..."
+        )
+
+        startForegroundServiceSafe()
+
+        val job = scope.launch {
+            downloadDao.upsert(entity)
+            downloadDao.updateProgress(
+                id = downloadId,
+                status = DownloadStatus.DOWNLOADING.value,
+                progress = 0f,
+                eta = -1L,
+                line = "Preparando flujo yt-dlp..."
+            )
+
+            var lastDbUpdate = 0L
+            val result = youtubeDlRepository.executeDownload(
+                downloadId = downloadId,
+                config = config
+            ) { progress, etaSeconds, line ->
+                val now = System.currentTimeMillis()
+                if (now - lastDbUpdate > 320L || progress >= 99f) {
+                    lastDbUpdate = now
+                    scope.launch {
+                        downloadDao.updateProgress(
+                            id = downloadId,
+                            status = DownloadStatus.DOWNLOADING.value,
+                            progress = progress,
+                            eta = etaSeconds,
+                            line = line.take(120)
+                        )
+                    }
+                }
+            }
+
+            result.fold(
+                onSuccess = { saved ->
+                    downloadDao.markCompleted(
+                        id = downloadId,
+                        status = DownloadStatus.COMPLETED.value,
+                        fileUri = saved.uri?.toString(),
+                        filePath = saved.absolutePath,
+                        sizeBytes = saved.fileSizeBytes,
+                        line = "Guardado: ${saved.fileName}"
+                    )
+                },
+                onFailure = { error ->
+                    if (error is CancellationException || error is InterruptedException) {
+                        downloadDao.markFailed(
+                            id = downloadId,
+                            status = DownloadStatus.CANCELLED.value,
+                            error = null,
+                            line = "Descarga cancelada"
+                        )
+                    } else {
+                        downloadDao.markFailed(
+                            id = downloadId,
+                            status = DownloadStatus.FAILED.value,
+                            error = error.message ?: "Error desconocido de yt-dlp",
+                            line = "Falló la descarga"
+                        )
+                    }
+                }
+            )
+            activeJobs.remove(downloadId)
+        }
+
+        activeJobs[downloadId] = job
+        return downloadId
+    }
+
+    fun cancelDownload(downloadId: String) {
+        youtubeDlRepository.cancelDownload(downloadId)
+        activeJobs.remove(downloadId)?.cancel()
+        scope.launch {
+            downloadDao.markFailed(
+                id = downloadId,
+                status = DownloadStatus.CANCELLED.value,
+                error = null,
+                line = "Cancelado por el usuario"
+            )
+        }
+    }
+
+    /**
+     * Borra el registro y el archivo (si sigue ahí). El archivo vive
+     * en la carpeta pública (MediaStore): se borra por su content URI
+     * y, si eso no alcanza, por ruta. Best-effort: si el archivo ya
+     * no existe, el registro se borra igual.
+     */
+    fun deleteRecord(downloadId: String) {
+        scope.launch {
+            val entity = downloadDao.getById(downloadId)
+            if (entity != null) {
+                runCatching {
+                    entity.fileUri?.let { uri ->
+                        context.contentResolver.delete(Uri.parse(uri), null, null)
+                    }
+                }
+                runCatching {
+                    entity.filePath?.let { path ->
+                        val file = File(path)
+                        if (file.exists()) file.delete()
+                    }
+                }
+            }
+            downloadDao.deleteById(downloadId)
+        }
+    }
+
+    /**
+     * Reintenta una descarga fallida o cancelada con su misma
+     * configuración (modo, formato y calidad guardados en el
+     * registro). Devuelve el id nuevo o null si no se puede
+     * reintentar (sin registro, completada o sin origen de YouTube:
+     * las importadas de la Kotlin no traen videoId).
+     */
+    suspend fun retryDownload(downloadId: String): String? {
+        val entity = downloadDao.getById(downloadId) ?: return null
+        if (entity.status != DownloadStatus.FAILED.value &&
+            entity.status != DownloadStatus.CANCELLED.value
+        ) return null
+        if (entity.videoId.isBlank()) return null
+        val config = configFromEntity(entity) ?: return null
+        return enqueueDownload(config)
+    }
+
+    /** Reconstruye el DownloadConfig de un registro (para reintentar). */
+    private fun configFromEntity(entity: DownloadEntity): DownloadConfig? {
+        val media = djfaraon.pocoyitube.music.model.MediaItem(
+            id = entity.videoId,
+            title = entity.title,
+            channel = entity.channel,
+            durationSeconds = 0L,
+            thumbnailUrl = entity.thumbnailUrl,
+            webpageUrl = entity.sourceUrl
+        )
+        return if (entity.mode == DownloadMode.VIDEO.name) {
+            val format = runCatching {
+                VideoFormatOption.valueOf(entity.formatExt)
+            }.getOrDefault(VideoFormatOption.MP4)
+            val quality = videoQualityFromLabel(entity.qualityLabel)
+            DownloadConfig(
+                media = media,
+                mode = DownloadMode.VIDEO,
+                videoFormat = format,
+                audioFormat = AudioFormatOption.MP3,
+                selectedQuality = quality,
+                embedMetadata = true,
+                includeSubtitles = false
+            )
+        } else {
+            val format = runCatching {
+                AudioFormatOption.valueOf(entity.formatExt)
+            }.getOrDefault(AudioFormatOption.MP3)
+            val quality = audioQualityFromLabel(entity.qualityLabel)
+            val flacBits = Regex("""FLAC (\d+)-bit""")
+                .find(entity.qualityLabel)?.groupValues?.getOrNull(1)
+                ?.toIntOrNull() ?: 16
+            DownloadConfig(
+                media = media,
+                mode = DownloadMode.AUDIO,
+                videoFormat = VideoFormatOption.MP4,
+                audioFormat = format,
+                selectedQuality = quality,
+                embedMetadata = true,
+                includeSubtitles = false,
+                flacBitDepth = flacBits
+            )
+        }
+    }
+
+    private fun audioQualityFromLabel(label: String): QualityOption {
+        val bitrate = when {
+            label.contains("320") -> "320K"
+            label.contains("256") -> "256K"
+            label.contains("192") -> "192K"
+            label.contains("128") -> "128K"
+            else -> "320K"
+        }
+        return defaultAudioQualities()
+            .firstOrNull { it.audioBitrate == bitrate }
+            ?: defaultAudioQualities().first()
+    }
+
+    private fun videoQualityFromLabel(label: String): QualityOption {
+        val height = when {
+            label.contains("2160") || label == "4K" -> 2160
+            label.contains("1440") || label == "2K" -> 1440
+            label.contains("1080") -> 1080
+            label.contains("720") -> 720
+            label.contains("480") -> 480
+            label.contains("360") -> 360
+            else -> null
+        }
+        return defaultVideoQualities()
+            .firstOrNull { it.heightLimit == height }
+            ?: defaultVideoQualities().first()
+    }
+
+    /**
+     * Red de seguridad al abrir la app: las descargas que quedaron
+     * QUEUED/DOWNLOADING cuando el proceso murió (cierre, RAM) ya no
+     * tienen trabajo vivo; se marcan FAILED para que no se queden
+     * "descargando" para siempre. La app que se abre no tiene
+     * descargas en vuelo todavía (el servicio muere con el proceso y
+     * no se reinicia solo: START_NOT_STICKY).
+     */
+    suspend fun markStaleActiveAsFailed() {
+        val stale = downloadDao.observeActiveDownloads().first()
+        for (entity in stale) {
+            downloadDao.markFailed(
+                id = entity.id,
+                status = DownloadStatus.FAILED.value,
+                error = "Se interrumpió al cerrar la app",
+                line = "Descarga interrumpida"
+            )
+        }
+    }
+
+    fun clearFinished() {
+        scope.launch {
+            downloadDao.clearFinished()
+        }
+    }
+
+    private fun startForegroundServiceSafe() {
+        val intent = Intent(context, DownloadForegroundService::class.java)
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                context.startForegroundService(intent)
+            } else {
+                context.startService(intent)
+            }
+        }
+    }
+}

@@ -398,6 +398,10 @@ Future<void> showSongContextMenu(
   MediaItem item, {
   required Offset anchor,
   List<MediaItem>? queue,
+  // Fase 4.0: qué hacer con "Descargar". Si se pasa, abre la hoja de
+  // descarga (plataforma/formato/calidad); si no, descarga directa
+  // con los valores por defecto (MP3 320 kbps).
+  void Function(MediaItem item)? onDownload,
 }) async {
   if (item.browseId != null || item.isLocal) return;
   await showMornyeContextMenu<void>(
@@ -422,6 +426,11 @@ Future<void> showSongContextMenu(
           icon: CupertinoIcons.arrow_down_circle,
           label: 'Descargar',
           onPressed: () async {
+            final callback = onDownload;
+            if (callback != null) {
+              callback(item);
+              return;
+            }
             await ref.read(hostChannelProvider).startDownload(item);
             if (!context.mounted) return;
             ScaffoldMessenger.of(

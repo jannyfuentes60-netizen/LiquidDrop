@@ -53,27 +53,20 @@ import '../../widgets/mornye_menu.dart';
 /// ids o algún estado, y cada fila solo cuando cambia SU descarga.
 /// Cada portada va en `RepaintBoundary` con `ValueKey` por id.
 ///
-/// Qué está completo y qué queda para la fase 4 (biblioteca local):
-/// - COMPLETO: las filas de sección de la vista general, la
-///   cuadrícula de Agregados recientemente (descargas completadas) y
-///   la lista de descargas (con su badge de descargas activas y su
-///   menú contextual: Reproducir / Cancelar).
-/// - PENDIENTE FASE 4 (anotado, no inventado): las páginas de
-///   Canciones, Álbumes, Artistas, Listas, Géneros, Carpetas y "Open
-///   audio": sus filas están visibles (para que la vista general se
-///   vea como la de Mornye) pero avisan que llegan con la biblioteca
-///   local en vez de abrir una página vacía o inventar contenido. Al
-///   migrar, la biblioteca interna (Room) NO se traspasa de la app
-///   Kotlin: la primera vez se escanean los archivos ya descargados
-///   en `Music/PocoyiTUBE Music` (carpeta pública compartida).
-/// - PENDIENTE FASE 4: borrar y reintentar una descarga. El host hoy
-///   solo expone `cancelDownload`; no hay método de borrado ni de
-///   reintento, así que el menú no los ofrece (no se simulan).
-/// - PENDIENTE (host): `startDownload` y `cancelDownload` todavía no
-///   existen en el Kotlin (MainActivity no los tiene en su `when`):
-///   la hoja de descarga avisa cuando la llamada no arranca nada, y
-///   el botón de parar hace la llamada que hoy es no-op hasta que el
-///   host la implemente.
+/// Qué está completo y qué queda pendiente (biblioteca local):
+/// - COMPLETO (fase 4.0): las filas de sección de la vista general,
+///   la cuadrícula de Agregados recientemente (descargas completadas)
+///   y la lista de descargas (con su badge de descargas activas y su
+///   menú contextual: Reproducir / Cancelar / Borrar / Reintentar).
+///   Las descargas con yt-dlp funcionan (audio a Music/PocoyiTUBE
+///   Music, video a Movies/PocoyiTUBE Music) y al abrir la app por
+///   primera vez se importan los archivos ya descargados con la
+///   versión Kotlin (escaneo de MediaStore, una sola vez).
+/// - PENDIENTE (anotado, no inventado): las páginas de Canciones,
+///   Álbumes, Artistas, Listas, Géneros, Carpetas y "Open audio":
+///   sus filas están visibles (para que la vista general se vea como
+///   la de Mornye) pero avisan que llegan con la biblioteca local en
+///   vez de abrir una página vacía o inventar contenido.
 class DownloadsScreen extends ConsumerWidget {
   const DownloadsScreen({super.key});
 
@@ -203,8 +196,7 @@ class _EmptyDownloads extends StatelessWidget {
             Text(
               'Las canciones que descargues aparecerán aquí. '
               'Los archivos que ya bajaste con la versión Kotlin '
-              'siguen en Music/PocoyiTUBE Music y se importarán '
-              'al abrir la app por primera vez (fase 4).',
+              'se importan al abrir la app por primera vez.',
               textAlign: TextAlign.center,
               style: theme.textTheme.bodyLarge?.copyWith(
                 fontSize: 17,
@@ -628,8 +620,8 @@ class _DownloadsListSectionState extends ConsumerState<_DownloadsListSection> {
 /// (progreso, estado o título). El resto de la lista no se entera.
 ///
 /// Long-press o el botón "•••" abre su menú contextual de vidrio
-/// (Reproducir / Cancelar descarga / Ver error). Borrar y reintentar
-/// no existen en el host todavía (fase 4), así que no se ofrecen.
+/// (Reproducir / Cancelar descarga / Ver error / Borrar /
+/// Reintentar, estos dos últimos desde la fase 4.0).
 class _DownloadRow extends ConsumerStatefulWidget {
   const _DownloadRow({super.key, required this.item});
 
@@ -716,6 +708,28 @@ class _DownloadRowState extends ConsumerState<_DownloadRow> {
         .showSnackBar(const SnackBar(content: Text('Descarga cancelada')));
   }
 
+  Future<void> _delete() async {
+    await ref.read(hostChannelProvider).deleteDownload(_item.id);
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+        .showSnackBar(const SnackBar(content: Text('Descarga borrada')));
+  }
+
+  Future<void> _retry() async {
+    final newId =
+        await ref.read(hostChannelProvider).retryDownload(_item.id);
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          newId != null
+              ? 'Descarga reintentada'
+              : 'No se pudo reintentar la descarga.',
+        ),
+      ),
+    );
+  }
+
   Future<void> _showMenu(Offset anchor) async {
     final failed = _item.status == 'FAILED' || _item.status == 'ERROR';
     await showMornyeContextMenu<void>(
@@ -752,6 +766,25 @@ class _DownloadRowState extends ConsumerState<_DownloadRow> {
                   ),
                 );
               },
+            ),
+          ],
+        if (failed || _item.status == 'CANCELLED')
+          <MornyeMenuAction>[
+            MornyeMenuAction(
+              icon: CupertinoIcons.arrow_clockwise,
+              label: 'Reintentar',
+              onPressed: _retry,
+            ),
+          ],
+        if (_item.status == 'COMPLETED' ||
+            failed ||
+            _item.status == 'CANCELLED')
+          <MornyeMenuAction>[
+            MornyeMenuAction(
+              icon: CupertinoIcons.trash,
+              label: 'Borrar',
+              destructive: true,
+              onPressed: _delete,
             ),
           ],
       ],

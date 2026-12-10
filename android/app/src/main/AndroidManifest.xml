@@ -18,6 +18,10 @@
     <uses-permission
         android:name="android.permission.WRITE_EXTERNAL_STORAGE"
         android:maxSdkVersion="28" />
+    <!-- Importar las descargas de la versión Kotlin (fase 4): leer los
+         archivos de audio de Music/PocoyiTUBE Music en MediaStore
+         (API 33+). Se pide en tiempo de ejecución al abrir la app. -->
+    <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
 
     <application
         android:label="PocoyiTUBE Music"
@@ -91,10 +95,19 @@
                 <action android:name="androidx.media3.session.MediaSessionService" />
             </intent-filter>
         </service>
-        <!-- TODO (fase 4): DownloadForegroundService (dataSync) del motor
-             Kotlin.
-             TODO (fase 5): meta-data Cast OPTIONS_PROVIDER_CLASS_NAME con
-             el PocoyiCastOptionsProvider del motor. -->
+        <!-- Descargas en segundo plano (fase 4): servicio en primer
+             plano con la notificación de progreso (id 4201). -->
+        <service
+            android:name=".service.DownloadForegroundService"
+            android:foregroundServiceType="dataSync"
+            android:exported="false" />
+        <!-- Google Cast (fase 4): el proveedor de opciones del Cast
+             SDK; sin este meta-data CastContext no arranca y no hay
+             rutas Cast en MediaRouter. Receptor por defecto, sin
+             sesión multimedia propia. -->
+        <meta-data
+            android:name="com.google.android.gms.cast.framework.OPTIONS_PROVIDER_CLASS_NAME"
+            android:value="djfaraon.pocoyitube.music.audio.PocoyiCastOptionsProvider" />
     </application>
     <!-- Required to query activities that can process text, see:
          https://developer.android.com/training/package-visibility and

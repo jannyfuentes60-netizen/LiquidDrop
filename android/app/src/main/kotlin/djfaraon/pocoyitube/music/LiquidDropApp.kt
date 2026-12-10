@@ -3,6 +3,8 @@ package djfaraon.pocoyitube.music
 import android.app.Application
 import android.content.Context
 import android.util.Log
+import djfaraon.pocoyitube.music.audio.AudioOutputManager
+import djfaraon.pocoyitube.music.data.DownloadManager
 import djfaraon.pocoyitube.music.data.local.AppDatabase
 import djfaraon.pocoyitube.music.data.local.UserPreferencesRepository
 import djfaraon.pocoyitube.music.data.ytdlp.YoutubeDlRepository
@@ -25,7 +27,10 @@ import kotlinx.coroutines.withTimeoutOrNull
 /**
  * Contenedor del motor (fase 3): base de datos, preferencias,
  * repositorio yt-dlp y reproductor (PlayerManager, perezoso).
- * downloadManager y audioOutputManager llegan en las fases 4/5.
+ * Fase 4: downloadManager (descargas yt-dlp) y audioOutputManager
+ * (salida Bluetooth/teléfono + Cast), también perezosos: el Cast no
+ * se toca hasta abrir la hoja de salida (CastContext en el arranque
+ * tumbaba la app Kotlin).
  */
 class AppContainer(val application: Application) {
     val database: AppDatabase = AppDatabase.getInstance(application)
@@ -36,6 +41,16 @@ class AppContainer(val application: Application) {
     // hasta que se usa, y la app debe abrir sin cargar el motor de
     // audio. PlaybackService lo toca al arrancar el servicio.
     val playerManager: PlayerManager by lazy { PlayerManager(application) }
+
+    // Descargas (fase 4): Room + yt-dlp + servicio en primer plano.
+    val downloadManager: DownloadManager by lazy {
+        DownloadManager(application, database.downloadDao(), youtubeDlRepository)
+    }
+
+    // Salida de audio (fase 4): teléfono/Bluetooth + Cast.
+    val audioOutputManager: AudioOutputManager by lazy {
+        AudioOutputManager(application)
+    }
 }
 
 class LiquidDropApp : FlutterApplication() {

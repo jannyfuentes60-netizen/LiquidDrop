@@ -185,7 +185,6 @@ class _SyncedLyricsViewState extends ConsumerState<SyncedLyricsView>
 
   /// El ÚNICO timer de límite de línea (Mornye `_lineBoundaryTimer`).
   Timer? _lineBoundaryTimer;
-  Timer? _resumeScrollTimer;
   Timer? _optionsTimer;
 
   List<GlobalKey> _rowKeys = <GlobalKey>[];
@@ -241,7 +240,6 @@ class _SyncedLyricsViewState extends ConsumerState<SyncedLyricsView>
   void dispose() {
     _sweepTicker.dispose();
     _lineBoundaryTimer?.cancel();
-    _resumeScrollTimer?.cancel();
     _optionsTimer?.cancel();
     _scrollController.dispose();
     _clock.dispose();
@@ -455,24 +453,83 @@ class _SyncedLyricsViewState extends ConsumerState<SyncedLyricsView>
 
   void _scrollToIndex(int target, {bool immediate = false}) {
     if (target < 0 || target >= _rowKeys.length) return;
-    final key = _rowKeys[target];
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      final context = key.currentContext;
-      if (context == null || !mounted) return;
-      // Salto directo sin animar si el destino está lejos (>3 ítems,
-      // letra que llega tarde).
-      final far =
-          _lastScrolledIndex >= 0 && (target - _lastScrolledIndex).abs() > 3;
-      _lastScrolledIndex = target;
+    if (!_scrollController.hasClients) return;
+    // Fase 4.0 (auto-scroll al abrir, letra que llega tarde): el
+    // ListView.builder solo construye las filas visibles, así que la
+    // fila activa de una rola avanzada NO tiene contexto
+    // (`key.currentContext == null`) y el `ensureVisible` de antes no
+    // hacía nada: la letra se quedaba arriba. Primero se salta por
+    // OFFSET estimado (altura de fila: fuente × alto de línea +
+    // padding vertical) para que la fila se construya, y luego
+    // `ensureVisible` la centra de verdad (alineación 0.5, centrada,
+    // como pidió el usuario). Reintentos acotados: la altura real
+    // varía si la línea se parte en dos renglones.
+    final rowHeight =
+        MornyePlayer.lyricFontSize * _lyricLineHeight +
+        MornyePlayer.lyricPaddingV * 2;
+    final estimatedOffset = target * rowHeight;
+    final controller = _scrollController;
+    // Salto directo sin animar si el destino está lejos (>3 ítems,
+    // letra que llega tarde).
+    final far =
+        _lastScrolledIndex >= 0 && (target - _lastScrolledIndex).abs() > 3;
+    _lastScrolledIndex = target;
+    if (far || immediate) {
+      controller.jumpTo(
+        estimatedOffset.clamp(0.0, controller.position.maxScrollExtent),
+      );
+    }
+    var attempts = 0;
+    void tryEnsureVisible() {
+      if (!mounted || attempts >= 12) return;
+      attempts++;
+      final context = _rowKeys[target].currentContext;
+      if (context == null) {
+        // La fila aún no se construyó: primer reintento al offset
+        // estimado; los siguientes, una pantalla más abajo (el
+        // estimado se queda corto cuando hay líneas partidas).
+        final next = attempts == 1
+            ? estimatedOffset.clamp(0.0, controller.position.maxScrollExtent)
+            : (controller.offset + controller.position.viewportDimension)
+                .clamp(0.0, controller.position.maxScrollExtent);
+        controller.jumpTo(next);
+        WidgetsBinding.instance.addPostFrameCallback(
+          (_) => tryEnsureVisible(),
+        );
+        return;
+      }
       Scrollable.ensureVisible(
         context,
         duration: far || immediate
             ? Duration.zero
             : MornyeMotion.panelMotion.duration,
         curve: MornyeMotion.panelMotion.curve,
-        alignment: 0.4,
+        alignment: 0.5,
       );
-    });
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) => tryEnsureVisible());
+  }
+
+  /// ¿La fila de foco está a la vista? (fase 4.0: para reanudar el
+  /// auto-scroll cuando el usuario vuelve a ella deslizando.)
+  bool _isFocusRowVisible() {
+    if (_focusIndex < 0 || _focusIndex >= _displayIndexOfLine.length) {
+      return false;
+    }
+    final displayIndex = _displayIndexOfLine[_focusIndex];
+    if (displayIndex < 0 || displayIndex >= _rowKeys.length) return false;
+    final rowContext = _rowKeys[displayIndex].currentContext;
+    if (rowContext == null) return false;
+    final rowBox = rowContext.findRenderObject();
+    if (rowBox is! RenderBox || !rowBox.hasSize) return false;
+    final scrollable = Scrollable.of(rowContext);
+    final scrollBox = scrollable.context.findRenderObject();
+    if (scrollBox is! RenderBox || !scrollBox.hasSize) return false;
+    final rowTop = rowBox.localToGlobal(Offset.zero).dy;
+    final rowBottom = rowTop + rowBox.size.height;
+    final viewTop = scrollBox.localToGlobal(Offset.zero).dy;
+    final viewBottom = viewTop + scrollBox.size.height;
+    return rowBottom > viewTop && rowTop < viewBottom;
   }
 
   /// Sigma de desenfoque por distancia (Mornye `LyricBlur`): 0 en la
@@ -629,15 +686,16 @@ class _SyncedLyricsViewState extends ConsumerState<SyncedLyricsView>
               onNotification: (notification) {
                 if (notification is ScrollStartNotification) {
                   _userScrolling = true;
-                  _resumeScrollTimer?.cancel();
                 } else if (notification is ScrollEndNotification) {
-                  _resumeScrollTimer?.cancel();
-                  // Vuelta al auto-scroll a los 4 s (Mornye).
-                  _resumeScrollTimer = Timer(const Duration(seconds: 4), () {
-                    if (!mounted) return;
+                  // Fase 4.0: SIN jalón a los 4 s. El auto-scroll
+                  // vuelve SOLO cuando el usuario deja la línea activa
+                  // a la vista (volvió a ella deslizando): si la fila
+                  // de foco se ve en el viewport, se reanuda; si no,
+                  // se respeta su scroll.
+                  if (_isFocusRowVisible()) {
                     _userScrolling = false;
                     _maybeAutoScroll();
-                  });
+                  }
                 }
                 return false;
               },
@@ -660,9 +718,14 @@ class _SyncedLyricsViewState extends ConsumerState<SyncedLyricsView>
                   if (display.isGap) {
                     return GestureDetector(
                       behavior: HitTestBehavior.opaque,
-                      onTap: () => ref.read(hostChannelProvider).seekTo(
-                        display.nextStartMs ?? display.gapStartMs,
-                      ),
+                      onTap: () {
+                        // Fase 4.0: saltar al siguiente verso también
+                        // reanuda el auto-scroll.
+                        _userScrolling = false;
+                        ref.read(hostChannelProvider).seekTo(
+                          display.nextStartMs ?? display.gapStartMs,
+                        );
+                      },
                       child: Padding(
                         key: _rowKeys.length > index ? _rowKeys[index] : null,
                         padding: const EdgeInsets.symmetric(
@@ -728,8 +791,12 @@ class _SyncedLyricsViewState extends ConsumerState<SyncedLyricsView>
                       : MornyePlayer.lyricInactiveAlpha;
                   return GestureDetector(
                     behavior: HitTestBehavior.opaque,
-                    onTap: () =>
-                        ref.read(hostChannelProvider).seekTo(line.startMs),
+                    onTap: () {
+                      // Fase 4.0: al saltar a una línea, el auto-scroll
+                      // vuelve (el usuario eligió dónde estar).
+                      _userScrolling = false;
+                      ref.read(hostChannelProvider).seekTo(line.startMs);
+                    },
                     onLongPress: () async {
                       HapticFeedback.mediumImpact();
                       await Clipboard.setData(ClipboardData(text: line.text));
@@ -1073,16 +1140,23 @@ double _wordGlowStrength(int elapsedMs, int durationMs) {
 /// a sus cajas (clip por palabra, no máscara de gradiente). UNA sola
 /// maquetación de la línea entera con el estilo brillante — los mismos
 /// glifos del texto base — así el barrido no se puede desalinear: la
-/// palabra en curso se recorta a la fracción cantada, caja por caja si
-/// la palabra se parte entre renglones. Cada palabra cantada se levanta
-/// según su envolvente de lift (base fontSize × 0.05) y las largas
-/// llevan glow (sigma fontSize × 0.2, alfa 0.55, solo vidrio FULL)
-/// según su envolvente. Los rangos de palabra son por OFFSET de
-/// carácter (ver `_wordRanges`): nunca se busca el texto de la palabra
-/// dentro de la línea, así "traca" repetida no se casa con la
-/// ocurrencia equivocada. Fin de palabra si falta (Mornye
-/// `_segmentEnd`): inicio de la siguiente palabra, fin de la línea, o
-/// inicio + 650 ms.
+/// unidad en curso se recorta a la fracción cantada, caja por caja si
+/// se parte entre renglones. Cada unidad cantada se levanta según su
+/// envolvente de lift (base fontSize × 0.05) y las largas llevan glow
+/// (sigma fontSize × 0.2, alfa 0.55, solo vidrio FULL) según su
+/// envolvente. Los rangos son por OFFSET de carácter (ver
+/// `_unitRanges`): nunca se busca el texto dentro de la línea, así
+/// "traca" repetida no se casa con la ocurrencia equivocada. Fin de
+/// unidad si falta (Mornye `_segmentEnd`): inicio de la siguiente
+/// unidad, fin de la línea, o inicio + 650 ms.
+///
+/// Fase 4.0 (barrido por sílaba): la UNIDAD del barrido es la sílaba
+/// cuando el proveedor da su timing (TTML de Apple: "Fuerza regida"
+/// 1:12–1:29 con 6 sílabas Fu-er-za re-gi-da); si solo da por palabra,
+/// la unidad es la palabra; si solo por línea, la línea completa se
+/// resalta (sin palabras no hay unidades). NUNCA se inventan tiempos
+/// por sílaba: una palabra solo se parte si sus sílabas pegadas forman
+/// la palabra exacta.
 ///
 /// Por qué una sola capa (bug de la 3.6, coro de "La Matraca"): antes
 /// cada palabra se pintaba con su propio `TextPainter` suelto en el
@@ -1117,20 +1191,39 @@ class _WordSweepPainter extends CustomPainter {
   /// la izquierda y las cajas no coincidían con el texto).
   final TextAlign textAlign;
 
-  /// Fin efectivo de la palabra i (ms).
-  int _wordEndMs(int i) {
-    final word = line.words[i];
-    if (word.endMs > word.startMs) return word.endMs;
-    if (i + 1 < line.words.length) {
-      final next = line.words[i + 1].startMs;
-      if (next > word.startMs) return next;
+  /// Unidades del barrido (fase 4.0): sílabas con SU timing del
+  /// proveedor cuando las hay (TTML de Apple), si no la palabra.
+  /// Una palabra solo se parte en sílabas si sus sílabas pegadas
+  /// forman la palabra exacta (sin inventar ni reordenar): si no,
+  /// la palabra entera es la unidad.
+  List<LyricWord> _sweepUnits() {
+    final units = <LyricWord>[];
+    for (final word in line.words) {
+      final syllables = word.syllables;
+      if (syllables.length >= 2 &&
+          syllables.map((s) => s.text).join('') == word.text) {
+        units.addAll(syllables);
+      } else {
+        units.add(word);
+      }
     }
-    final lineEnd = line.endMs;
-    if (lineEnd != null && lineEnd > word.startMs) return lineEnd;
-    return word.startMs + 650;
+    return units;
   }
 
-  /// Rangos [start, end) de cada palabra dentro de `line.text`, por
+  /// Fin efectivo de la unidad i (ms).
+  int _unitEndMs(int i, List<LyricWord> units) {
+    final unit = units[i];
+    if (unit.endMs > unit.startMs) return unit.endMs;
+    if (i + 1 < units.length) {
+      final next = units[i + 1].startMs;
+      if (next > unit.startMs) return next;
+    }
+    final lineEnd = line.endMs;
+    if (lineEnd != null && lineEnd > unit.startMs) return lineEnd;
+    return unit.startMs + 650;
+  }
+
+  /// Rangos [start, end) de cada unidad dentro de `line.text`, por
   /// OFFSET, nunca por búsqueda de texto.
   ///
   /// Las fuentes con tiempos por palabra (TTML de Apple y LRC mejorado)
@@ -1138,31 +1231,45 @@ class _WordSweepPainter extends CustomPainter {
   /// el offset de la palabra i es la suma de las longitudes anteriores
   /// más un espacio por unión: exacto por construcción, también con
   /// palabras repetidas ("traca" 4 veces) o compuestas con guión
-  /// ("matraca-traca-traca,"). Si el texto no es el join (otra fuente),
-  /// se cae al walk por indexOf de antes; una palabra que no se
-  /// encuentra queda con rango vacío y no se barre (nunca se inventa).
-  List<({int start, int end})> _wordRanges() {
-    final words = line.words;
+  /// ("matraca-traca-traca,"). Dentro de una palabra, las sílabas van
+  /// pegadas (`syllables.join('') == word.text`), así que su offset es
+  /// el de la palabra más las longitudes anteriores. Si el texto no es
+  /// el join (otra fuente), se cae al walk por indexOf de antes; una
+  /// unidad que no se encuentra queda con rango vacío y no se barre
+  /// (nunca se inventa).
+  List<({int start, int end})> _unitRanges(List<LyricWord> units) {
     final ranges = <({int start, int end})>[];
-    final joined = words.map((w) => w.text).join(' ');
+    final joined = line.words.map((w) => w.text).join(' ');
     if (joined == line.text) {
       var offset = 0;
-      for (final word in words) {
-        ranges.add((start: offset, end: offset + word.text.length));
-        offset += word.text.length + 1;
+      for (final word in line.words) {
+        final syllables = word.syllables;
+        if (syllables.length >= 2 &&
+            syllables.map((s) => s.text).join('') == word.text) {
+          for (final syllable in syllables) {
+            ranges.add(
+              (start: offset, end: offset + syllable.text.length),
+            );
+            offset += syllable.text.length;
+          }
+        } else {
+          ranges.add((start: offset, end: offset + word.text.length));
+          offset += word.text.length;
+        }
+        offset += 1; // el espacio entre palabras
       }
       return ranges;
     }
     final text = line.text;
     var cursor = 0;
-    for (final word in words) {
-      final start = word.text.isEmpty ? -1 : text.indexOf(word.text, cursor);
+    for (final unit in units) {
+      final start = unit.text.isEmpty ? -1 : text.indexOf(unit.text, cursor);
       if (start < 0) {
         ranges.add((start: -1, end: -1));
         continue;
       }
-      ranges.add((start: start, end: start + word.text.length));
-      cursor = start + word.text.length;
+      ranges.add((start: start, end: start + unit.text.length));
+      cursor = start + unit.text.length;
     }
     return ranges;
   }
@@ -1218,26 +1325,27 @@ class _WordSweepPainter extends CustomPainter {
       textAlign: textAlign,
       maxLines: 10,
     )..layout(maxWidth: width);
-    // Cajas de cada palabra, SIN unirlas: una palabra que se parte
+    // Cajas de cada unidad, SIN unirlas: una unidad que se parte
     // entre renglones tiene una caja por renglón, y el recorte avanza
     // caja por caja. Unirlas en un solo rectángulo (reduce con
     // expandToInclude) era el bug de la 3.6: el rectángulo unión
     // empezaba en x=0 con el ancho de toda la fila.
-    final ranges = _wordRanges();
-    final wordBoxes = <List<Rect>>[];
-    final wordEnds = <int>[];
-    for (int i = 0; i < line.words.length; i++) {
+    final units = _sweepUnits();
+    final ranges = _unitRanges(units);
+    final unitBoxes = <List<Rect>>[];
+    final unitEnds = <int>[];
+    for (int i = 0; i < units.length; i++) {
       final range = ranges[i];
       if (range.start < 0) {
-        wordBoxes.add(const <Rect>[]);
-        wordEnds.add(_wordEndMs(i));
+        unitBoxes.add(const <Rect>[]);
+        unitEnds.add(_unitEndMs(i, units));
         continue;
       }
       final boxes = brightPainter.getBoxesForSelection(
         TextSelection(baseOffset: range.start, extentOffset: range.end),
       );
-      wordBoxes.add(boxes.map((b) => b.toRect()).toList());
-      wordEnds.add(_wordEndMs(i));
+      unitBoxes.add(boxes.map((b) => b.toRect()).toList());
+      unitEnds.add(_unitEndMs(i, units));
     }
     return _SweepLayout(
       line: line,
@@ -1247,8 +1355,9 @@ class _WordSweepPainter extends CustomPainter {
       textAlign: textAlign,
       brightPainter: brightPainter,
       glowPainter: glowPainter,
-      wordBoxes: wordBoxes,
-      wordEnds: wordEnds,
+      units: units,
+      unitBoxes: unitBoxes,
+      unitEnds: unitEnds,
     );
   }
 
@@ -1301,21 +1410,22 @@ class _WordSweepPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     final sweep = _layoutFor(size.width);
-    final wordBoxes = sweep.wordBoxes;
-    final wordEnds = sweep.wordEnds;
-    // 1) Glow: halo detrás de las palabras largas que se están
+    final units = sweep.units;
+    final unitBoxes = sweep.unitBoxes;
+    final unitEnds = sweep.unitEnds;
+    // 1) Glow: halo detrás de las unidades largas que se están
     // cantando (o hasta 500 ms después), solo vidrio FULL. La fuerza
-    // por palabra solo decide SI brilla (el alfa es fijo 0.55): el
-    // barrido a 120 Hz no re-maqueta un pintor por palabra y tick.
+    // por unidad solo decide SI brilla (el alfa es fijo 0.55): el
+    // barrido a 120 Hz no re-maqueta un pintor por unidad y tick.
     if (glassFull) {
       final glowRects = <Rect>[];
-      for (int i = 0; i < line.words.length; i++) {
-        final boxes = wordBoxes[i];
+      for (int i = 0; i < units.length; i++) {
+        final boxes = unitBoxes[i];
         if (boxes.isEmpty) continue;
-        final word = line.words[i];
-        final endMs = wordEnds[i];
-        final durationMs = endMs - word.startMs;
-        final elapsedMs = positionMs - word.startMs;
+        final unit = units[i];
+        final endMs = unitEnds[i];
+        final durationMs = endMs - unit.startMs;
+        final elapsedMs = positionMs - unit.startMs;
         if (elapsedMs < 0) continue;
         if (_wordGlowStrength(elapsedMs, durationMs) <= 0.01) continue;
         final frac = durationMs <= 0
@@ -1325,18 +1435,18 @@ class _WordSweepPainter extends CustomPainter {
       }
       _paintClipped(canvas, sweep.glowPainter, glowRects, Offset.zero);
     }
-    // 2) Barrido brillante: palabras cantadas con el lift asentado;
-    // la palabra en curso, recortada a su fracción y con su lift.
+    // 2) Barrido brillante: unidades cantadas con el lift asentado;
+    // la unidad en curso, recortada a su fracción y con su lift.
     final settledRects = <Rect>[];
     List<Rect> currentRects = const <Rect>[];
     double currentLift = 0;
-    for (int i = 0; i < line.words.length; i++) {
-      final boxes = wordBoxes[i];
+    for (int i = 0; i < units.length; i++) {
+      final boxes = unitBoxes[i];
       if (boxes.isEmpty) continue;
-      final word = line.words[i];
-      final endMs = wordEnds[i];
-      final durationMs = endMs - word.startMs;
-      final elapsedMs = positionMs - word.startMs;
+      final unit = units[i];
+      final endMs = unitEnds[i];
+      final durationMs = endMs - unit.startMs;
+      final elapsedMs = positionMs - unit.startMs;
       if (elapsedMs < 0) continue;
       if (elapsedMs >= durationMs) {
         settledRects.addAll(_sungRects(boxes, 1.0));
@@ -1373,11 +1483,11 @@ class _WordSweepPainter extends CustomPainter {
   }
 }
 
-/// Layout cacheado del barrido por palabra: la maquetación brillante
-/// de la línea entera (y su gemela de glow), las cajas de cada palabra
-/// y sus fines efectivos. La clave es (línea por identidad, ancho,
-/// estilos): si cambia la línea, el ancho o el estilo, se reconstruye
-/// una sola vez.
+/// Layout cacheado del barrido: la maquetación brillante de la línea
+/// entera (y su gemela de glow), las unidades del barrido (sílabas con
+/// su timing cuando las hay, si no palabras), sus cajas y sus fines
+/// efectivos. La clave es (línea por identidad, ancho, estilos): si
+/// cambia la línea, el ancho o el estilo, se reconstruye una sola vez.
 class _SweepLayout {
   _SweepLayout({
     required this.line,
@@ -1387,8 +1497,9 @@ class _SweepLayout {
     required this.textAlign,
     required this.brightPainter,
     required this.glowPainter,
-    required this.wordBoxes,
-    required this.wordEnds,
+    required this.units,
+    required this.unitBoxes,
+    required this.unitEnds,
   });
 
   final LyricLine line;
@@ -1398,8 +1509,9 @@ class _SweepLayout {
   final TextAlign textAlign;
   final TextPainter brightPainter;
   final TextPainter glowPainter;
-  final List<List<Rect>> wordBoxes;
-  final List<int> wordEnds;
+  final List<LyricWord> units;
+  final List<List<Rect>> unitBoxes;
+  final List<int> unitEnds;
 }
 
 /// Hueco de música sin letra (intro, interludio, outro): una nota de

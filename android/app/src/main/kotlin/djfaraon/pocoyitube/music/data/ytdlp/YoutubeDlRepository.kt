@@ -1458,7 +1458,18 @@ class YoutubeDlRepository(private val context: Context) {
     // si no el primer line-synced, si no el primer plano. Las 5
     // fuentes se piden EN PARALELO (cada una con su timeout de 6 s)
     // para no sumar latencias.
-    data class LyricWord(val text: String, val startMs: Long, val endMs: Long)
+    // Fase 4.0 (barrido por sílaba): `syllables` trae los <span> del
+    // TTML de Apple con SU timing (p. ej. "Fuerza regida" 1:12–1:29
+    // con 6 sílabas Fu-er-za re-gi-da). Solo cuando el proveedor da
+    // el timing por sílaba (≥2 piezas con tiempo propio): si la
+    // palabra es una sola pieza, va vacío y el barrido es por palabra;
+    // si no hay palabras, por línea. NUNCA se inventan tiempos.
+    data class LyricWord(
+        val text: String,
+        val startMs: Long,
+        val endMs: Long,
+        val syllables: List<LyricWord> = emptyList()
+    )
     // Fase 3.11: `singer` es el agente del TTML de Apple (`ttm:agent`
     // del <p>, p. ej. "v1"/"v2" — un identificador, NO un nombre: el
     // proveedor no trae el nombre del cantante por línea) y
@@ -2006,20 +2017,40 @@ class YoutubeDlRepository(private val context: Context) {
     private fun mergeTtmlWords(pieces: List<TtmlPiece>): List<LyricWord> {
         val words = mutableListOf<LyricWord>()
         val current = StringBuilder()
+        // Fase 4.0 (barrido por sílaba): las piezas con tiempo de la
+        // palabra en curso. Al cerrar la palabra, si son ≥2 y la
+        // palabra no mezcló texto sin tiempo, van como `syllables`
+        // con su timing del proveedor; si no, la palabra queda sin
+        // sílabas y el barrido es por palabra (nunca se inventa).
+        val currentPieces = mutableListOf<LyricWord>()
+        var currentHasUntimed = false
         var start = 0L
         var end = 0L
         var timed = false
         fun flush() {
             val text = current.toString().trim()
             current.setLength(0)
-            if (text.isNotEmpty() && timed) words += LyricWord(text, start, end)
+            if (text.isNotEmpty() && timed) {
+                val syllables =
+                    if (currentPieces.size >= 2 && !currentHasUntimed) {
+                        currentPieces.toList()
+                    } else {
+                        emptyList()
+                    }
+                words += LyricWord(text, start, end, syllables)
+            }
+            currentPieces.clear()
+            currentHasUntimed = false
             timed = false
         }
         for (piece in pieces) {
             when (piece) {
                 is TtmlPiece.Text -> when {
                     piece.text.isBlank() -> flush()
-                    timed -> current.append(piece.text)
+                    timed -> {
+                        current.append(piece.text)
+                        currentHasUntimed = true
+                    }
                     else -> Unit
                 }
                 is TtmlPiece.Timed -> {
@@ -2027,6 +2058,7 @@ class YoutubeDlRepository(private val context: Context) {
                     if (piece.text.first().isWhitespace()) flush()
                     if (current.isEmpty()) start = piece.start
                     current.append(piece.text.trim())
+                    currentPieces += LyricWord(piece.text.trim(), piece.start, piece.end)
                     end = piece.end
                     timed = true
                     if (piece.text.last().isWhitespace()) flush()
@@ -2616,7 +2648,7 @@ class YoutubeDlRepository(private val context: Context) {
 
         // Constantes de los proveedores de letras (v1.10.2).
         const val LYRICS_USER_AGENT =
-            "PocoyiTUBE (https://github.com/jannyfuentes60-netizen/LiquidDrop)"
+            "PocoyiTUBE (https://github.com/jannyfuentes60-netizen/PocoyiTUBE-Music)"
         // Proveedores de letras en orden de intento (v1.10.3, punto 5):
         // se enseña esta lista cuando ningún proveedor trae letra.
         val LYRICS_PROVIDERS = listOf(

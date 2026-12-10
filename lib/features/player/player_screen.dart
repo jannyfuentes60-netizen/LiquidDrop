@@ -13,6 +13,7 @@ import '../../widgets/mornye_menu.dart';
 import '../../widgets/mornye_sheet.dart';
 import 'artwork_mesh.dart';
 import 'audio_info_sheet.dart';
+import 'audio_output_sheet.dart';
 import 'synced_lyrics_view.dart';
 import 'thin_slider.dart';
 import 'up_next_sheet.dart';
@@ -1093,23 +1094,14 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                     tooltip: 'Salida de audio',
                     color: Colors.white,
                     // Mornye `AudioOutputButton`: icono de grupo de
-                    // bocinas. El host todavía NO implementa
-                    // `showSystemOutputSwitcher` (cae en
-                    // `notImplemented`): el botón lo dice con un
-                    // mensaje honesto en vez de morir en silencio.
-                    // La salida real llega en fase 5.
+                    // bocinas. Fase 4.0: abre la hoja dentro de la app
+                    // (teléfono/Bluetooth con nombres reales + Cast a
+                    // TV); el diálogo del sistema queda como "Más
+                    // opciones…" dentro de la hoja.
                     icon: const Icon(Icons.speaker_group_outlined),
-                    onPressed: () async {
+                    onPressed: () {
                       HapticFeedback.lightImpact();
-                      final ok = await host.showSystemOutputSwitcher();
-                      if (!mounted) return;
-                      if (!ok) {
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(
-                            content: Text('La salida de audio llega en fase 5'),
-                          ),
-                        );
-                      }
+                      showAudioOutputSheet(context, ref);
                     },
                   ),
                   IconButton(

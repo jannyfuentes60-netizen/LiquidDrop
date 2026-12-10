@@ -1,17 +1,25 @@
 package djfaraon.pocoyitube.music
 
+import android.Manifest
 import android.app.Dialog
 import android.content.ClipData
+import android.content.ContentUris
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.MediaStore
 import android.provider.Settings
 import android.util.Log
+import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.mediarouter.app.MediaRouteChooserDialog
 import androidx.mediarouter.app.MediaRouteChooserDialogFragment
+import djfaraon.pocoyitube.music.audio.RemoteSink
+import djfaraon.pocoyitube.music.data.local.DownloadDao
+import djfaraon.pocoyitube.music.data.local.DownloadEntity
 import djfaraon.pocoyitube.music.data.local.SearchHistoryEntity
 import djfaraon.pocoyitube.music.host.composeHomeSections
 import djfaraon.pocoyitube.music.host.composedSectionToMap
@@ -24,6 +32,13 @@ import djfaraon.pocoyitube.music.host.parseRecentlyPlayed
 import djfaraon.pocoyitube.music.host.playerStateToMap
 import djfaraon.pocoyitube.music.host.PlayerHost
 import djfaraon.pocoyitube.music.host.ytmSearchResultToMap
+import djfaraon.pocoyitube.music.model.AudioFormatOption
+import djfaraon.pocoyitube.music.model.DownloadConfig
+import djfaraon.pocoyitube.music.model.DownloadMode
+import djfaraon.pocoyitube.music.model.DownloadStatus
+import djfaraon.pocoyitube.music.model.VideoFormatOption
+import djfaraon.pocoyitube.music.model.defaultAudioQualities
+import djfaraon.pocoyitube.music.model.defaultVideoQualities
 import djfaraon.pocoyitube.music.util.AppLog
 import io.flutter.embedding.android.FlutterFragmentActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -38,6 +53,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
@@ -68,6 +84,9 @@ class MainActivity : FlutterFragmentActivity() {
 
         /** Tag del diálogo del selector de salida (anti doble-toque). */
         const val OUTPUT_SWITCHER_TAG = "media_route_chooser"
+
+        /** Permiso READ_MEDIA_AUDIO para importar las descargas Kotlin. */
+        const val KOTLIN_IMPORT_PERMISSION_REQUEST = 1001
 
         // Fase 3.10: tope de lo que devuelve getLogText ("Copiar
         // registro"): últimos ~200 KB del registro. El archivo
@@ -145,6 +164,11 @@ class MainActivity : FlutterFragmentActivity() {
     // Lógica de reproducción (fase 3): un solo PlayerHost por actividad.
     private var playerHost: PlayerHost? = null
 
+    // Canal host (para empujar el enlace compartido a Dart en vivo) y
+    // enlace compartido pendiente (arranque en frío desde YouTube).
+    private var hostChannel: MethodChannel? = null
+    private var pendingShareUrl: String? = null
+
     private fun playerHost(): PlayerHost {
         playerHost?.let { return it }
         return PlayerHost(applicationContext, container()).also { playerHost = it }
@@ -171,15 +195,35 @@ class MainActivity : FlutterFragmentActivity() {
         super.configureFlutterEngine(flutterEngine)
 
         // Canal de métodos: Dart pide, el host responde.
-        MethodChannel(
+        val channel = MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
             HOST_CHANNEL,
-        ).setMethodCallHandler { call, result ->
+        )
+        hostChannel = channel
+        channel.setMethodCallHandler { call, result ->
             when (call.method) {
                 "ensureEngineReady" -> ensureEngineReady(result)
                 "getHomeSections" -> getHomeSections(result)
                 "searchYtmusic" -> searchYtmusic(call, result)
                 "resolveStreamUrl" -> resolveStreamUrl(call, result)
+                // Descargas (fase 4): yt-dlp dentro del teléfono.
+                "startDownload" -> startDownload(call, result)
+                "cancelDownload" -> cancelDownload(call, result)
+                "deleteDownload" -> deleteDownload(call, result)
+                "retryDownload" -> retryDownload(call, result)
+                // Compartir desde YouTube (fase 4): datos del video
+                // del enlace + enlace pendiente del arranque en frío.
+                "fetchVideoDetails" -> fetchVideoDetails(call, result)
+                "getPendingShareUrl" -> getPendingShareUrl(result)
+                // Importar las descargas de la versión Kotlin (fase 4).
+                "importKotlinDownloads" -> importKotlinDownloads(result)
+                // Registro desde Dart (actualizador, fase 4): el motivo
+                // real del fallo en action_plain.log.
+                "logLine" -> logLine(call, result)
+                // Salida de audio (fase 4): rutas reales + Cast.
+                "getAudioRoutes" -> getAudioRoutes(result)
+                "selectAudioRoute" -> selectAudioRoute(call, result)
+                "castDisconnect" -> castDisconnect(result)
                 // Fase 3.12: pre-resolver + pre-bufferear las primeras
                 // rolas visibles de Inicio/Buscar (el tap suena al
                 // instante, no solo la siguiente rola de la cola).
@@ -259,7 +303,43 @@ class MainActivity : FlutterFragmentActivity() {
         // fase 5.
         registerPlayerStateEventChannel(flutterEngine)
         registerDownloadsEventChannel(flutterEngine)
-        registerEmptyEventChannel(flutterEngine, AUDIO_ROUTE_CHANNEL)
+        registerAudioRouteEventChannel(flutterEngine)
+
+        // Compartir desde YouTube (fase 4): si la app se abrió por el
+        // intent ACTION_SEND/ACTION_VIEW, el enlace queda pendiente
+        // para que Dart lo consuma al arrancar.
+        handleShareIntent(intent)
+        // Cast (fase 4): espejar el sink remoto al PlayerManager
+        // (mientras se castea, play/pausa/seek van al TV).
+        observeRemoteSink()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleShareIntent(intent)
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == KOTLIN_IMPORT_PERMISSION_REQUEST) {
+            if (grantResults.isNotEmpty() &&
+                grantResults[0] == PackageManager.PERMISSION_GRANTED
+            ) {
+                hostScope.launch {
+                    runCatching { importKotlinDownloadsInternal() }
+                }
+            } else {
+                AppLog.logAction(
+                    this,
+                    "import: permiso de audio denegado, se reintentará al abrir la app"
+                )
+            }
+        }
     }
 
     override fun onDestroy() {
@@ -273,6 +353,13 @@ class MainActivity : FlutterFragmentActivity() {
         hostScope.launch {
             try {
                 LiquidDropApp.awaitEngineReady()
+                // Descargas que quedaron a medias al morir el proceso:
+                // a FAILED, para que no se queden "descargando" siempre.
+                hostScope.launch {
+                    runCatching {
+                        container().downloadManager.markStaleActiveAsFailed()
+                    }
+                }
                 // InnerTubeX también se precalienta al abrir: la primera
                 // extracción descarga la config del player y compila el
                 // descifrador; si eso pasara al primer tap, la rola
@@ -883,6 +970,481 @@ class MainActivity : FlutterFragmentActivity() {
                 null
             )
         }
+    }
+
+    // ---- Descargas (fase 4) ----
+
+    // Encola una descarga con yt-dlp. Dart manda el media plano +
+    // mode/audioFormat/audioBitrate/videoFormat/videoHeight/
+    // flacBitDepth (la hoja de descarga). Devuelve el id "dl_…".
+    private fun startDownload(call: MethodCall, result: MethodChannel.Result) {
+        hostScope.launch {
+            try {
+                val args = callArgs(call)
+                val media = mediaFromJson(args)
+                if (media.id.isBlank()) {
+                    result.error("DOWNLOAD_FAILED", "Sin rola para descargar", null)
+                    return@launch
+                }
+                val mode = when ((args["mode"] as? String)?.uppercase()) {
+                    "VIDEO" -> DownloadMode.VIDEO
+                    else -> DownloadMode.AUDIO
+                }
+                val audioFormat = runCatching {
+                    AudioFormatOption.valueOf(
+                        (args["audioFormat"] as? String)?.uppercase() ?: "MP3"
+                    )
+                }.getOrDefault(AudioFormatOption.MP3)
+                val videoFormat = runCatching {
+                    VideoFormatOption.valueOf(
+                        (args["videoFormat"] as? String)?.uppercase() ?: "MP4"
+                    )
+                }.getOrDefault(VideoFormatOption.MP4)
+                val bitrate = (args["audioBitrate"] as? String) ?: "320"
+                val audioQuality = defaultAudioQualities()
+                    .firstOrNull { it.audioBitrate == "${bitrate}K" }
+                    ?: defaultAudioQualities().first()
+                val videoHeight = (args["videoHeight"] as? Number)?.toInt()
+                val videoQuality = defaultVideoQualities()
+                    .firstOrNull { it.heightLimit == videoHeight }
+                    ?: defaultVideoQualities().first()
+                val flacBits = (args["flacBitDepth"] as? Number)?.toInt() ?: 16
+                val config = DownloadConfig(
+                    media = media,
+                    mode = mode,
+                    videoFormat = videoFormat,
+                    audioFormat = audioFormat,
+                    selectedQuality = if (mode == DownloadMode.VIDEO) {
+                        videoQuality
+                    } else {
+                        audioQuality
+                    },
+                    embedMetadata = true,
+                    includeSubtitles = false,
+                    flacBitDepth = flacBits.coerceIn(16, 32)
+                )
+                val id = container().downloadManager.enqueueDownload(config)
+                AppLog.logAction(
+                    this@MainActivity,
+                    "descarga: encolada $id (${media.title})"
+                )
+                result.success(id)
+            } catch (t: Throwable) {
+                runCatching {
+                    result.error(
+                        "DOWNLOAD_FAILED",
+                        t.message ?: "No se pudo iniciar la descarga",
+                        null
+                    )
+                }
+            }
+        }
+    }
+
+    private fun cancelDownload(call: MethodCall, result: MethodChannel.Result) {
+        try {
+            val id = (callArgs(call)["downloadId"] as? String).orEmpty()
+            if (id.isBlank()) {
+                result.error("DOWNLOAD_FAILED", "Sin id de descarga", null)
+                return
+            }
+            container().downloadManager.cancelDownload(id)
+            result.success(true)
+        } catch (t: Throwable) {
+            result.error(
+                "DOWNLOAD_FAILED",
+                t.message ?: "No se pudo cancelar la descarga",
+                null
+            )
+        }
+    }
+
+    private fun deleteDownload(call: MethodCall, result: MethodChannel.Result) {
+        try {
+            val id = (callArgs(call)["downloadId"] as? String).orEmpty()
+            if (id.isBlank()) {
+                result.error("DOWNLOAD_FAILED", "Sin id de descarga", null)
+                return
+            }
+            container().downloadManager.deleteRecord(id)
+            result.success(true)
+        } catch (t: Throwable) {
+            result.error(
+                "DOWNLOAD_FAILED",
+                t.message ?: "No se pudo borrar la descarga",
+                null
+            )
+        }
+    }
+
+    private fun retryDownload(call: MethodCall, result: MethodChannel.Result) {
+        hostScope.launch {
+            try {
+                val id = (callArgs(call)["downloadId"] as? String).orEmpty()
+                if (id.isBlank()) {
+                    result.error("DOWNLOAD_FAILED", "Sin id de descarga", null)
+                    return@launch
+                }
+                val newId = container().downloadManager.retryDownload(id)
+                if (newId != null) {
+                    result.success(newId)
+                } else {
+                    result.error(
+                        "DOWNLOAD_FAILED",
+                        "Esa descarga no se puede reintentar",
+                        null
+                    )
+                }
+            } catch (t: Throwable) {
+                runCatching {
+                    result.error(
+                        "DOWNLOAD_FAILED",
+                        t.message ?: "No se pudo reintentar la descarga",
+                        null
+                    )
+                }
+            }
+        }
+    }
+
+    // ---- Compartir desde YouTube (fase 4) ----
+
+    // Datos del video de un enlace (yt-dlp --dump-single-json): la
+    // hoja de descarga flotante lo usa al compartir desde YouTube.
+    private fun fetchVideoDetails(call: MethodCall, result: MethodChannel.Result) {
+        hostScope.launch {
+            try {
+                val url = (callArgs(call)["url"] as? String).orEmpty()
+                if (url.isBlank()) {
+                    result.error("NO_VIDEO", "Sin enlace", null)
+                    return@launch
+                }
+                val details = container().youtubeDlRepository.fetchVideoDetails(url)
+                details.fold(
+                    onSuccess = { result.success(mediaToMap(it)) },
+                    onFailure = {
+                        result.error(
+                            "NO_VIDEO",
+                            it.message ?: "No se pudo leer el video",
+                            null
+                        )
+                    }
+                )
+            } catch (t: Throwable) {
+                runCatching {
+                    result.error(
+                        "NO_VIDEO",
+                        t.message ?: "No se pudo leer el video",
+                        null
+                    )
+                }
+            }
+        }
+    }
+
+    // Enlace compartido del arranque en frío (se consume una sola vez).
+    private fun getPendingShareUrl(result: MethodChannel.Result) {
+        val url = pendingShareUrl
+        pendingShareUrl = null
+        result.success(url)
+    }
+
+    // Extrae el enlace de YouTube del intent (ACTION_SEND con texto o
+    // ACTION_VIEW con la URL). En caliente se empuja a Dart en vivo
+    // por el canal; en frío queda pendiente para getPendingShareUrl.
+    private fun handleShareIntent(intent: Intent) {
+        val raw = when (intent.action) {
+            Intent.ACTION_SEND -> intent.getStringExtra(Intent.EXTRA_TEXT)
+            Intent.ACTION_VIEW -> intent.dataString
+            else -> null
+        } ?: return
+        val url = runCatching {
+            container().youtubeDlRepository.extractYoutubeUrl(raw)
+        }.getOrNull() ?: return
+        pendingShareUrl = url
+        AppLog.logAction(this, "share: enlace recibido $url")
+        runCatching { hostChannel?.invokeMethod("onShareUrl", url) }
+    }
+
+    // ---- Importar las descargas de la versión Kotlin (fase 4) ----
+
+    private fun importKotlinDownloads(result: MethodChannel.Result) {
+        hostScope.launch {
+            try {
+                result.success(importKotlinDownloadsInternal())
+            } catch (t: Throwable) {
+                runCatching {
+                    result.error(
+                        "IMPORT_FAILED",
+                        t.message ?: "No se pudo importar",
+                        null
+                    )
+                }
+            }
+        }
+    }
+
+    // Una sola vez (bandera en DataStore): escanea MediaStore en
+    // busca de los audios de Music/PocoyiTUBE Music y de la carpeta
+    // vieja Music/LiquidDrop, y los registra como COMPLETED para que
+    // aparezcan en Biblioteca y suenen local. Si falta el permiso,
+    // lo pide y el import corre al concederlo (onRequestPermissionsResult).
+    private suspend fun importKotlinDownloadsInternal(): Map<String, Any?> {
+        val prefs = container().preferencesRepository
+        if (prefs.isKotlinImportDone()) {
+            return mapOf("imported" to 0, "already" to true)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.READ_MEDIA_AUDIO
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                requestPermissions(
+                    arrayOf(Manifest.permission.READ_MEDIA_AUDIO),
+                    KOTLIN_IMPORT_PERMISSION_REQUEST
+                )
+                return mapOf("imported" to 0, "permissionNeeded" to true)
+            }
+        }
+        LiquidDropApp.awaitEngineReady()
+        val dao = container().database.downloadDao()
+        val existingUris = dao.getAllFileUris().toSet()
+        val imported = scanKotlinAudioFiles(existingUris, dao)
+        prefs.setKotlinImportDone()
+        AppLog.logAction(
+            this,
+            "import: $imported archivos importados de la versión Kotlin"
+        )
+        return mapOf("imported" to imported, "already" to false)
+    }
+
+    private suspend fun scanKotlinAudioFiles(
+        existingUris: Set<String>,
+        dao: DownloadDao
+    ): Int {
+        val uri = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+        val projection = arrayOf(
+            MediaStore.Audio.Media._ID,
+            MediaStore.Audio.Media.DISPLAY_NAME,
+            MediaStore.Audio.Media.TITLE,
+            MediaStore.Audio.Media.ARTIST,
+            MediaStore.Audio.Media.SIZE,
+            MediaStore.Audio.Media.DATA
+        )
+        val selection = "${MediaStore.Audio.Media.RELATIVE_PATH} LIKE ? " +
+            "OR ${MediaStore.Audio.Media.RELATIVE_PATH} LIKE ?"
+        val args = arrayOf("Music/PocoyiTUBE Music/%", "Music/LiquidDrop/%")
+        var count = 0
+        runCatching {
+            contentResolver.query(uri, projection, selection, args, null)?.use { cursor ->
+                val idCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media._ID)
+                val nameCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DISPLAY_NAME)
+                val titleCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.TITLE)
+                val artistCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ARTIST)
+                val sizeCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.SIZE)
+                val dataCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DATA)
+                while (cursor.moveToNext()) {
+                    val mediaId = cursor.getLong(idCol)
+                    val contentUri = ContentUris.withAppendedId(uri, mediaId).toString()
+                    if (contentUri in existingUris) continue
+                    val displayName = cursor.getString(nameCol).orEmpty()
+                    val title = cursor.getString(titleCol)?.takeIf { it.isNotBlank() }
+                        ?: displayName.substringBeforeLast('.')
+                    val artist = cursor.getString(artistCol).orEmpty()
+                    val size = cursor.getLong(sizeCol)
+                    val path = cursor.getString(dataCol).orEmpty()
+                    val ext = displayName.substringAfterLast('.', "")
+                        .uppercase().ifBlank { "MP3" }
+                    dao.upsert(
+                        DownloadEntity(
+                            id = "restored_$mediaId",
+                            videoId = "",
+                            title = title,
+                            channel = artist,
+                            thumbnailUrl = "",
+                            sourceUrl = "",
+                            mode = DownloadMode.AUDIO.name,
+                            formatExt = ext,
+                            qualityLabel = "Importado",
+                            status = DownloadStatus.COMPLETED.value,
+                            progress = 100f,
+                            statusLine = "Importado de la versión Kotlin",
+                            fileUri = contentUri,
+                            filePath = path,
+                            fileSizeBytes = size
+                        )
+                    )
+                    count++
+                }
+            }
+        }
+        return count
+    }
+
+    // ---- Registro desde Dart (fase 4) ----
+
+    // Dart no escribe action_plain.log: esta línea deja el motivo real
+    // (p. ej. el error de Dio del actualizador) en el registro del
+    // teléfono, que es el que el usuario comparte.
+    private fun logLine(call: MethodCall, result: MethodChannel.Result) {
+        val message = (callArgs(call)["message"] as? String).orEmpty()
+        if (message.isNotBlank()) AppLog.logAction(this, message)
+        result.success(true)
+    }
+
+    // ---- Salida de audio (fase 4) ----
+
+    // Rutas reales de MediaRouter (teléfono/Bluetooth/Cast) + la
+    // actual. La hoja de salida las lista; el EventChannel las
+    // actualiza en vivo. `startDiscovery` es perezoso: nada de Cast
+    // se toca hasta abrir la hoja.
+    private fun getAudioRoutes(result: MethodChannel.Result) {
+        hostScope.launch {
+            try {
+                container().audioOutputManager.startDiscovery()
+                result.success(audioRoutesMap())
+            } catch (t: Throwable) {
+                runCatching {
+                    result.error(
+                        "ROUTES_FAILED",
+                        t.message ?: "No se pudieron listar las salidas",
+                        null
+                    )
+                }
+            }
+        }
+    }
+
+    private fun audioRoutesMap(): Map<String, Any?> {
+        val manager = container().audioOutputManager
+        val current = manager.route.value
+        return mapOf(
+            "current" to mapOf(
+                "label" to current.label,
+                "kind" to current.kind.name,
+                "isCasting" to current.isCasting
+            ),
+            "routes" to manager.routes.value.map { route ->
+                mapOf(
+                    "id" to route.id,
+                    "name" to route.name,
+                    "kind" to route.kind.name,
+                    "isSelected" to route.isSelected,
+                    "isCast" to route.isCast
+                )
+            }
+        )
+    }
+
+    private fun selectAudioRoute(call: MethodCall, result: MethodChannel.Result) {
+        try {
+            val routeId = (callArgs(call)["routeId"] as? String).orEmpty()
+            val ok = container().audioOutputManager.selectRoute(routeId)
+            if (ok) {
+                result.success(true)
+            } else {
+                result.error(
+                    "ROUTE_FAILED",
+                    "Esa salida ya no está disponible",
+                    null
+                )
+            }
+        } catch (t: Throwable) {
+            result.error(
+                "ROUTE_FAILED",
+                t.message ?: "No se pudo cambiar la salida",
+                null
+            )
+        }
+    }
+
+    private fun castDisconnect(result: MethodChannel.Result) {
+        try {
+            container().audioOutputManager.disconnect()
+            result.success(true)
+        } catch (t: Throwable) {
+            result.error(
+                "CAST_FAILED",
+                t.message ?: "No se pudo desconectar",
+                null
+            )
+        }
+    }
+
+    // Espeja el sink remoto al PlayerManager: mientras se castea,
+    // play/pausa/seek van al TV; al desconectar, el PlayerManager
+    // reanuda en local desde la posición del receptor. Una sola vía
+    // (este flujo): el callback onRemoteDisconnected queda sin usar
+    // para no reanudar dos veces.
+    private fun observeRemoteSink() {
+        hostScope.launch {
+            var previous: RemoteSink? = null
+            try {
+                val manager = container().audioOutputManager
+                manager.onCastEnded = {
+                    container().playerManager.next()
+                }
+                manager.remoteSinkFlow.collect { sink ->
+                    val pm = container().playerManager
+                    if (sink != null && previous == null) {
+                        pm.remoteSink = sink
+                        pm.remoteUrlResolver = { uri ->
+                            manager.remoteUrlFor(uri)
+                        }
+                        pm.loadRemoteCurrent()
+                        AppLog.logAction(
+                            this@MainActivity,
+                            "cast: sesión activa, rola actual al TV"
+                        )
+                    } else if (sink == null && previous != null) {
+                        val (positionMs, wasPlaying) = manager.lastRemoteState()
+                        pm.resumeLocalAfterCast(positionMs, wasPlaying)
+                        AppLog.logAction(
+                            this@MainActivity,
+                            "cast: sesión cerrada, vuelta al teléfono en ${positionMs}ms"
+                        )
+                    }
+                    previous = sink
+                }
+            } catch (t: Throwable) {
+                AppLog.logAction(
+                    this@MainActivity,
+                    "cast: observador FALLO ${t.message}"
+                )
+            }
+        }
+    }
+
+    // Salida de audio: emite el mapa de rutas al suscribirse y en
+    // cada cambio (el EventChannel vacío de la fase 3 dejaba la hoja
+    // sin datos). La ruta de audio ya no es un canal vacío.
+    private fun registerAudioRouteEventChannel(flutterEngine: FlutterEngine) {
+        EventChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            AUDIO_ROUTE_CHANNEL,
+        ).setStreamHandler(object : EventChannel.StreamHandler {
+            private var job: Job? = null
+
+            override fun onListen(arguments: Any?, events: EventChannel.EventSink) {
+                job = hostScope.launch {
+                    try {
+                        val manager = container().audioOutputManager
+                        manager.startDiscovery()
+                        manager.routes.collect {
+                            runCatching { events.success(audioRoutesMap()) }
+                        }
+                    } catch (t: Throwable) {
+                        runCatching { events.success(emptyMap<String, Any?>()) }
+                    }
+                }
+            }
+
+            override fun onCancel(arguments: Any?) {
+                job?.cancel()
+                job = null
+            }
+        })
     }
 
     // ---- Utilidades ----

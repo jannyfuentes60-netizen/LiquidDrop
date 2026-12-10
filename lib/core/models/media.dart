@@ -311,17 +311,28 @@ class LyricWord {
     required this.text,
     required this.startMs,
     required this.endMs,
+    this.syllables = const <LyricWord>[],
   });
 
-  factory LyricWord.fromJson(Map<String, dynamic> json) => LyricWord(
-        text: json['text'] as String? ?? '',
-        startMs: (json['startMs'] as num?)?.toInt() ?? 0,
-        endMs: (json['endMs'] as num?)?.toInt() ?? 0,
-      );
+  factory LyricWord.fromJson(Map<String, dynamic> json) {
+    final rawSyllables = json['syllables'] as List<dynamic>? ?? <dynamic>[];
+    return LyricWord(
+      text: json['text'] as String? ?? '',
+      startMs: (json['startMs'] as num?)?.toInt() ?? 0,
+      endMs: (json['endMs'] as num?)?.toInt() ?? 0,
+      syllables: rawSyllables
+          .map((e) => LyricWord.fromJson(e as Map<String, dynamic>))
+          .toList(),
+    );
+  }
 
   final String text;
   final int startMs;
   final int endMs;
+
+  /// Sílabas con SU timing del proveedor (TTML de Apple). Vacío = el
+  /// proveedor no da timing por sílaba: el barrido es por palabra.
+  final List<LyricWord> syllables;
 }
 
 /// Una línea de la letra con sus tiempos y palabras (espejo de `LyricLine`).
@@ -392,6 +403,7 @@ class DownloadEntity {
     this.thumbnailUrl,
     required this.status,
     this.progress = 0,
+    this.fileUri,
     this.filePath,
     this.errorMessage,
   });
@@ -404,6 +416,7 @@ class DownloadEntity {
         thumbnailUrl: json['thumbnailUrl'] as String?,
         status: json['status'] as String? ?? 'QUEUED',
         progress: (json['progress'] as num?)?.toInt() ?? 0,
+        fileUri: json['fileUri'] as String?,
         filePath: json['filePath'] as String?,
         errorMessage: json['errorMessage'] as String?,
       );
@@ -414,6 +427,64 @@ class DownloadEntity {
   final String? thumbnailUrl;
   final String status;
   final int progress;
+
+  /// Content URI del archivo (la vía fiable para abrirlo; el
+  /// reproductor la prefiere a la ruta).
+  final String? fileUri;
   final String? filePath;
   final String? errorMessage;
+}
+
+/// Una ruta de salida de audio (MediaRouter real: teléfono,
+/// Bluetooth, Cast). El nombre es el del sistema: nunca se inventa.
+/// (Espejo de `AudioRoute` de Kotlin.)
+class AudioRoute {
+  const AudioRoute({
+    required this.id,
+    required this.name,
+    required this.kind,
+    this.isSelected = false,
+    this.isCast = false,
+  });
+
+  factory AudioRoute.fromJson(Map<String, dynamic> json) => AudioRoute(
+        id: json['id'] as String? ?? '',
+        name: json['name'] as String? ?? '',
+        kind: json['kind'] as String? ?? 'PHONE',
+        isSelected: json['isSelected'] as bool? ?? false,
+        isCast: json['isCast'] as bool? ?? false,
+      );
+
+  final String id;
+  final String name;
+  final String kind;
+  final bool isSelected;
+  final bool isCast;
+
+  bool get isPhone => kind == 'PHONE';
+  bool get isBluetooth => kind == 'BLUETOOTH';
+}
+
+/// Rutas de salida + la actual (espejo de `audioRoutesMap` en Kotlin).
+class AudioRoutes {
+  const AudioRoutes({required this.current, required this.routes});
+
+  factory AudioRoutes.fromJson(Map<String, dynamic> json) {
+    final rawRoutes = json['routes'] as List<dynamic>? ?? <dynamic>[];
+    return AudioRoutes(
+      current: AudioRoute.fromJson(
+        (json['current'] as Map<String, dynamic>?) ?? <String, dynamic>{},
+      ),
+      routes: rawRoutes
+          .map((e) => AudioRoute.fromJson(e as Map<String, dynamic>))
+          .toList(),
+    );
+  }
+
+  final AudioRoute current;
+  final List<AudioRoute> routes;
+
+  List<AudioRoute> get deviceRoutes =>
+      routes.where((r) => !r.isCast).toList();
+  List<AudioRoute> get castRoutes => routes.where((r) => r.isCast).toList();
 }

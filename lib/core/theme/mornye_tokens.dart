@@ -177,6 +177,16 @@ abstract final class MornyeBarSizes {
   static const double normalHeight =
       playerRowHeight + playerGap + tabBarHeight;
 
+  /// Inset inferior compartido del contenido de las pestañas (fase
+  /// 4.0): la píldora del mini-reproductor + la barra de pestañas
+  /// flotan sobre el contenido (extendBody), así que cada pantalla
+  /// desplazable debe dejar 120 (barra) + 8 (margen) + 24 (aire) =
+  /// 152 abajo, más el inset del sistema en el sitio de uso. Sin
+  /// esto, el último contenido quedaba tapado por la píldora
+  /// (Biblioteca: el texto "No hay descargas todavía" no se veía).
+  static const double tabContentBottomInset =
+      normalHeight + bottomMargin + 24;
+
   /// Altura EXACTA de la MornyeSelectionPill ("la pastillita
   /// deslizante"): 5 (pad píldora) + 54 (ítem minHeight) + 5 = 64.
   /// Medido en Mornye real (head a5ee06b): mornye_chrome.dart:755-758

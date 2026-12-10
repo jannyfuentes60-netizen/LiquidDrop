@@ -24,7 +24,22 @@ import '../models/media.dart';
 /// ExoPlayer en nativo; Dart solo pide y muestra.
 class HostChannel {
   HostChannel({MethodChannel? methodChannel})
-      : _methods = methodChannel ?? const MethodChannel(hostChannelName);
+      : _methods = methodChannel ?? const MethodChannel(hostChannelName) {
+    _methods.setMethodCallHandler((call) async {
+      if (call.method == 'onShareUrl') {
+        final url = call.arguments as String?;
+        if (url != null && url.isNotEmpty) _shareUrlController.add(url);
+      }
+      return null;
+    });
+  }
+
+  /// Enlace de YouTube compartido a la app (ACTION_SEND): el host lo
+  /// empuja por el canal cuando la app ya está abierta; el arranque
+  /// en frío se consume con [consumePendingShareUrl].
+  final StreamController<String> _shareUrlController =
+      StreamController<String>.broadcast();
+  Stream<String> get shareUrlStream => _shareUrlController.stream;
 
   static const String hostChannelName = 'djfaraon.pocoyitube.music/host';
   static const String playerStateChannelName =
@@ -233,7 +248,10 @@ class HostChannel {
   Future<String?> startDownload(MediaItem media,
       {String mode = 'AUDIO',
       String audioFormat = 'MP3',
-      String audioBitrate = '320'}) async {
+      String audioBitrate = '320',
+      String videoFormat = 'MP4',
+      int? videoHeight,
+      int flacBitDepth = 16}) async {
     final result = await _call<String>(
       'startDownload',
       <String, dynamic>{
@@ -241,6 +259,10 @@ class HostChannel {
         'mode': mode,
         'audioFormat': audioFormat,
         'audioBitrate': audioBitrate,
+        'videoFormat': videoFormat,
+        // Null = mejor calidad (el host usa el primer default).
+        'videoHeight': videoHeight,
+        'flacBitDepth': flacBitDepth,
       },
     );
     return result;
@@ -250,6 +272,80 @@ class HostChannel {
         'cancelDownload',
         <String, dynamic>{'downloadId': downloadId},
       );
+
+  Future<void> deleteDownload(String downloadId) => _call<void>(
+        'deleteDownload',
+        <String, dynamic>{'downloadId': downloadId},
+      );
+
+  Future<String?> retryDownload(String downloadId) => _call<String>(
+        'retryDownload',
+        <String, dynamic>{'downloadId': downloadId},
+      );
+
+  /// Datos del video de un enlace de YouTube (yt-dlp
+  /// `--dump-single-json`): la hoja de descarga flotante lo usa al
+  /// compartir desde YouTube.
+  Future<MediaItem?> fetchVideoDetails(String url) async {
+    final result = await _call<Map<Object?, Object?>>(
+      'fetchVideoDetails',
+      <String, dynamic>{'url': url},
+    );
+    if (result == null) return null;
+    return MediaItem.fromJson(_deepCast(result) as Map<String, dynamic>);
+  }
+
+  /// Enlace compartido del arranque en frío (una sola vez: el host
+  /// lo borra al entregarlo). Null = la app no se abrió por compartir.
+  Future<String?> consumePendingShareUrl() =>
+      _call<String>('getPendingShareUrl');
+
+  /// Importa las descargas de la versión Kotlin (una sola vez, con
+  /// bandera en DataStore). Devuelve cuántos archivos se importaron.
+  Future<int> importKotlinDownloads() async {
+    final result =
+        await _call<Map<Object?, Object?>>('importKotlinDownloads');
+    if (result == null) return 0;
+    return ((_deepCast(result) as Map<String, dynamic>)['imported'] as num?)
+            ?.toInt() ??
+        0;
+  }
+
+  /// Escribe una línea en action_plain.log (el registro del
+  /// teléfono): el actualizador deja ahí el motivo real del fallo.
+  Future<void> logLine(String message) => _call<void>(
+        'logLine',
+        <String, dynamic>{'message': message},
+      );
+
+  // ---- Salida de audio (AudioOutputManager en Kotlin) ----
+
+  Future<AudioRoutes?> getAudioRoutes() async {
+    final result = await _call<Map<Object?, Object?>>('getAudioRoutes');
+    if (result == null) return null;
+    return AudioRoutes.fromJson(_deepCast(result) as Map<String, dynamic>);
+  }
+
+  Future<bool> selectAudioRoute(String routeId) async {
+    final result = await _call<bool>(
+      'selectAudioRoute',
+      <String, dynamic>{'routeId': routeId},
+    );
+    return result ?? false;
+  }
+
+  Future<void> castDisconnect() => _call<void>('castDisconnect');
+
+  /// Rutas de salida en vivo (el host emite al suscribirse y en cada
+  /// cambio de ruta/dispositivo descubierto).
+  Stream<AudioRoutes?> get audioRouteStream =>
+      const EventChannel(audioRouteChannelName)
+          .receiveBroadcastStream()
+          .map((event) {
+        if (event == null) return null;
+        return AudioRoutes.fromJson(
+            _deepCast(event) as Map<String, dynamic>);
+      });
 
   Stream<List<DownloadEntity>> get downloadsStream =>
       const EventChannel(downloadsChannelName)

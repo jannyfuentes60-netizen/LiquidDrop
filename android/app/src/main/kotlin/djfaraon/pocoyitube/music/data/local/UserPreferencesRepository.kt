@@ -12,6 +12,7 @@ import djfaraon.pocoyitube.music.model.AudioFormatOption
 import djfaraon.pocoyitube.music.model.DownloadMode
 import djfaraon.pocoyitube.music.model.VideoFormatOption
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 
 private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "liquiddrop_prefs")
@@ -49,6 +50,9 @@ class UserPreferencesRepository(private val context: Context) {
         val GLASS_ENABLED = booleanPreferencesKey("glass_enabled")
         val HOME_LAYOUT = stringPreferencesKey("home_layout_v1")
         val RECENTLY_PLAYED = stringPreferencesKey("recently_played_v1")
+        // Importar las descargas de la versión Kotlin (fase 4): una
+        // sola vez, al abrir la app por primera vez con la 4.0.
+        val KOTLIN_IMPORT_DONE = booleanPreferencesKey("kotlin_import_done")
     }
 
     val preferencesFlow: Flow<UserDownloadPreferences> = context.dataStore.data.map { prefs ->
@@ -112,5 +116,13 @@ class UserPreferencesRepository(private val context: Context) {
 
     suspend fun setGlassEnabled(enabled: Boolean) {
         context.dataStore.edit { it[Keys.GLASS_ENABLED] = enabled }
+    }
+
+    suspend fun isKotlinImportDone(): Boolean {
+        return context.dataStore.data.first()[Keys.KOTLIN_IMPORT_DONE] ?: false
+    }
+
+    suspend fun setKotlinImportDone() {
+        context.dataStore.edit { it[Keys.KOTLIN_IMPORT_DONE] = true }
     }
 }

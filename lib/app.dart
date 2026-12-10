@@ -9,6 +9,7 @@ import 'core/providers/providers.dart';
 import 'core/theme/mornye_motion.dart';
 import 'core/theme/mornye_tokens.dart';
 import 'features/album/album_page.dart';
+import 'features/downloads/download_sheet.dart';
 import 'features/downloads/downloads_screen.dart';
 import 'features/home/edit_home_screen.dart';
 import 'features/home/home_screen.dart';
@@ -179,6 +180,12 @@ class _ShellState extends ConsumerState<_Shell>
   late final MornyeChrome _chrome;
   late final AnimationController _dip;
 
+  /// Suscripción al enlace compartido (ACTION_SEND en caliente).
+  StreamSubscription<String>? _shareSubscription;
+
+  /// Anti doble-apertura de la hoja de descarga por compartir.
+  bool _shareSheetOpen = false;
+
   @override
   void initState() {
     super.initState();
@@ -191,12 +198,50 @@ class _ShellState extends ConsumerState<_Shell>
     WidgetsBinding.instance.addPostFrameCallback(
       (_) => ref.read(updateControllerProvider.notifier).checkUpdate(),
     );
+    // Fase 4.0: importar las descargas de la versión Kotlin (una sola
+    // vez, con bandera en DataStore) + abrir la hoja de descarga si
+    // la app se abrió compartiendo un link de YouTube (arranque en
+    // frío). El compartir en caliente llega por `shareUrlStream`.
+    WidgetsBinding.instance.addPostFrameCallback((_) => _handleLaunchShare());
+    _shareSubscription =
+        ref.read(hostChannelProvider).shareUrlStream.listen(_openShareSheet);
   }
 
   @override
   void dispose() {
+    _shareSubscription?.cancel();
     _dip.dispose();
     super.dispose();
+  }
+
+  Future<void> _handleLaunchShare() async {
+    unawaited(ref.read(hostChannelProvider).importKotlinDownloads());
+    final url = await ref.read(hostChannelProvider).consumePendingShareUrl();
+    if (url != null && url.isNotEmpty) _openShareSheet(url);
+  }
+
+  /// Abre la hoja de descarga flotante con los datos del video del
+  /// enlace compartido (como el ShareOverlayActivity de Kotlin).
+  Future<void> _openShareSheet(String url) async {
+    if (_shareSheetOpen || !mounted) return;
+    _shareSheetOpen = true;
+    final details =
+        await ref.read(hostChannelProvider).fetchVideoDetails(url);
+    if (!mounted) {
+      _shareSheetOpen = false;
+      return;
+    }
+    if (details == null) {
+      _shareSheetOpen = false;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('No se pudo leer ese video de YouTube.'),
+        ),
+      );
+      return;
+    }
+    await showDownloadSheet(context, ref, track: details);
+    _shareSheetOpen = false;
   }
 
   void _triggerDip() {
@@ -254,7 +299,19 @@ class _ShellState extends ConsumerState<_Shell>
       extendBody: true,
       body: NotificationListener<ScrollNotification>(
         onNotification: _chrome.handleScroll,
-        child: widget.navigationShell,
+        // Fase 4.0 (inset compartido, frente D): la pastilla del
+        // mini-reproductor + la barra flotan sobre el contenido
+        // (`extendBody: true`): el contenido de CADA pestaña termina
+        // 152 (barra) + inset del sistema arriba de la pastilla, así
+        // que el último contenido nunca queda tapado por ella. El pie
+        // de Inicio ya no suma su propio despeje (no se duplica).
+        child: Padding(
+          padding: EdgeInsets.only(
+            bottom: MediaQuery.paddingOf(context).bottom +
+                MornyeBarSizes.tabContentBottomInset,
+          ),
+          child: widget.navigationShell,
+        ),
       ),
       // Fase 3.8: Ajustes a pantalla completa (como Mornye) — sin
       // barra inferior ni pastilla del mini-reproductor mientras la

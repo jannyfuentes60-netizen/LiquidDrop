@@ -15,6 +15,7 @@ import '../../widgets/mornye_chrome.dart';
 import '../../widgets/mornye_glass_press.dart';
 import '../../widgets/mornye_menu.dart';
 import '../../widgets/mornye_sheet.dart';
+import '../downloads/download_sheet.dart';
 import '../settings/settings_screen.dart';
 import 'visible_songs.dart';
 
@@ -247,23 +248,14 @@ class HomeScreen extends ConsumerWidget {
             return SliverList(
               delegate: SliverChildBuilderDelegate((context, index) {
                 if (index == widgets.length) {
-                  // Pie: gap 28 sobre el botón (Mornye) + debajo lo que
-                  // la cromática flotante tapa: pastilla 48 + hueco 8 +
-                  // barra 64 (`MornyeBarSizes.normalHeight`) + margen
-                  // inferior 8 + inset inferior del sistema + 24 de
-                  // respiro de Mornye. Con solo 24 el botón quedaba
-                  // tapado por la pastilla/barra al llegar al final de
-                  // la lista (`extendBody: true` en app.dart). Se despeja
-                  // el peor caso (con reproductor) para que el botón no
-                  // salte de sitio cuando aparece la pastilla.
-                  final bottomClearance =
-                      MediaQuery.paddingOf(context).bottom +
-                      MornyeBarSizes.normalHeight +
-                      MornyeBarSizes.bottomMargin +
-                      24;
-                  return Padding(
-                    padding: EdgeInsets.only(top: 28, bottom: bottomClearance),
-                    child: const _EditHomeButton(),
+                  // Pie: gap 28 sobre el botón (Mornye) + 24 de respiro
+                  // debajo. El despeje de la pastilla/barra ya lo pone
+                  // el shell de app.dart (padding inferior compartido,
+                  // fase 4.0): aquí NO se duplica, o el botón quedaría
+                  // flotando muy arriba.
+                  return const Padding(
+                    padding: EdgeInsets.only(top: 28, bottom: 24),
+                    child: _EditHomeButton(),
                   );
                 }
                 // Cada sección lleva su propio margen superior y su
@@ -345,6 +337,11 @@ class HomeScreen extends ConsumerWidget {
                     item,
                     anchor: anchor,
                     queue: mixes!.items,
+                    onDownload: (downloadItem) => showDownloadSheet(
+                      context,
+                      ref,
+                      track: downloadItem,
+                    ),
                   ),
                 ),
               ),
@@ -371,6 +368,11 @@ class HomeScreen extends ConsumerWidget {
                     item,
                     anchor: anchor,
                     queue: quickPlayItems,
+                    onDownload: (downloadItem) => showDownloadSheet(
+                      context,
+                      ref,
+                      track: downloadItem,
+                    ),
                   ),
                 ),
               ),
@@ -401,6 +403,11 @@ class HomeScreen extends ConsumerWidget {
                     item,
                     anchor: anchor,
                     queue: recommended,
+                    onDownload: (downloadItem) => showDownloadSheet(
+                      context,
+                      ref,
+                      track: downloadItem,
+                    ),
                   ),
                 ),
               ),
@@ -684,6 +691,11 @@ class _HomeSectionView extends ConsumerWidget {
                   item,
                   anchor: anchor,
                   queue: section.items,
+                  onDownload: (downloadItem) => showDownloadSheet(
+                    context,
+                    ref,
+                    track: downloadItem,
+                  ),
                 ),
               ),
               'quickPlay' => _QuickPlayGrid(
@@ -696,6 +708,11 @@ class _HomeSectionView extends ConsumerWidget {
                   item,
                   anchor: anchor,
                   queue: section.items,
+                  onDownload: (downloadItem) => showDownloadSheet(
+                    context,
+                    ref,
+                    track: downloadItem,
+                  ),
                 ),
               ),
               'ytmList' => _YtmList(
@@ -708,6 +725,11 @@ class _HomeSectionView extends ConsumerWidget {
                   item,
                   anchor: anchor,
                   queue: section.items,
+                  onDownload: (downloadItem) => showDownloadSheet(
+                    context,
+                    ref,
+                    track: downloadItem,
+                  ),
                 ),
               ),
               // 'recentlyPlayed', 'recentlyAdded', 'recommended',
@@ -730,6 +752,11 @@ class _HomeSectionView extends ConsumerWidget {
                           item,
                           anchor: anchor,
                           queue: section.items,
+                          onDownload: (downloadItem) => showDownloadSheet(
+                            context,
+                            ref,
+                            track: downloadItem,
+                          ),
                         ),
                       )
                     : _ShelfRow(
@@ -746,6 +773,11 @@ class _HomeSectionView extends ConsumerWidget {
                           item,
                           anchor: anchor,
                           queue: section.items,
+                          onDownload: (downloadItem) => showDownloadSheet(
+                            context,
+                            ref,
+                            track: downloadItem,
+                          ),
                         ),
                       ),
             },

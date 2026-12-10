@@ -9,6 +9,8 @@ import '../../core/models/media.dart';
 import '../../core/providers/providers.dart';
 import '../../widgets/mornye_chrome.dart';
 import '../../widgets/mornye_menu.dart';
+import '../downloads/deezer_client.dart';
+import '../downloads/download_sheet.dart';
 
 /// Buscar de Mornye (verificado contra mornyeapp/Mornye, clon fresco
 /// 2026-12-09, `lib/screens/home_tab_search_results.dart` +
@@ -51,6 +53,12 @@ import '../../widgets/mornye_menu.dart';
 ///
 /// La búsqueda es por envío (Enter), no en vivo con cada tecla: el host
 /// resuelve contra YT Music y no se quiere martillarlo por carácter.
+///
+/// Fuente (fase 4.0): YouTube Music (host, con pre-buffer de las
+/// primeras 3 visibles) o Deezer (API pública sin cuenta, solo
+/// búsqueda: el audio completo no está en su API pública). Un resultado
+/// de Deezer NO se reproduce: al picarlo se abre la hoja de descarga
+/// (el audio se baja de YouTube vía yt-dlp).
 class SearchScreen extends ConsumerStatefulWidget {
   const SearchScreen({super.key});
 
@@ -66,6 +74,10 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
   bool _searched = false;
   String? _error;
   String _filter = 'all';
+
+  /// Fuente de búsqueda: 'youtube' (host, YT Music) o 'deezer'
+  /// (API pública sin cuenta, solo búsqueda).
+  String _source = 'youtube';
 
   @override
   void initState() {
@@ -103,7 +115,12 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     });
     try {
       final host = ref.read(hostChannelProvider);
-      final results = await host.searchYtmusic(query);
+      // Deezer: búsqueda pública sin cuenta (los resultados traen id
+      // `deezer:` y NO se reproducen: el tap abre la descarga). El
+      // pre-buffer es solo para YouTube.
+      final results = _source == 'deezer'
+          ? await DeezerClient().search(query)
+          : await host.searchYtmusic(query);
       if (!mounted) return;
       setState(() {
         _results = results;
@@ -113,12 +130,14 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
       // visibles del resultado, para que el tap suene al instante en
       // vez de esperar los ~5-7 s del primer byte. Fire-and-forget;
       // una búsqueda nueva cancela el pre-buffer anterior en el host.
-      final firstSongs = _songs
-          .where((item) => !item.isLocal && item.id.isNotEmpty)
-          .take(3)
-          .toList();
-      if (firstSongs.isNotEmpty) {
-        unawaited(host.prebufferVisible(firstSongs));
+      if (_source == 'youtube') {
+        final firstSongs = _songs
+            .where((item) => !item.isLocal && item.id.isNotEmpty)
+            .take(3)
+            .toList();
+        if (firstSongs.isNotEmpty) {
+          unawaited(host.prebufferVisible(firstSongs));
+        }
       }
     } catch (e) {
       if (!mounted) return;
@@ -163,6 +182,13 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
       _filter == 'songs' ? const <MediaItem>[] : _collections;
 
   void _play(MediaItem item) {
+    // Deezer (fase 4.0): el resultado no se reproduce (el audio
+    // completo no está en la API pública): el tap abre la hoja de
+    // descarga y el audio se baja de YouTube vía yt-dlp.
+    if (item.id.startsWith('deezer:')) {
+      showDownloadSheet(context, ref, track: item, initialPlatform: 'Deezer');
+      return;
+    }
     ref
         .read(hostChannelProvider)
         .playStream(item, isVideo: item.isVideo, fromSearch: true);
@@ -230,7 +256,9 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                   onSubmitted: (_) => _submit(),
                   onTapOutside: (_) => _focusNode.unfocus(),
                   decoration: InputDecoration(
-                    hintText: 'Canciones, artistas, listas…',
+                    hintText: _source == 'deezer'
+                        ? 'Canciones, artistas…'
+                        : 'Canciones, artistas, listas…',
                     hintStyle: TextStyle(
                       color: theme.colorScheme.onSurfaceVariant,
                     ),
@@ -280,16 +308,48 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
             ),
           ),
         ),
+        // Fuente de búsqueda (fase 4.0): YouTube Music o Deezer
+        // (búsqueda pública sin cuenta; el audio se baja de YouTube).
+        SliverToBoxAdapter(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(20, 0, 20, 4),
+            child: Row(
+              children: <Widget>[
+                MornyeFilterChip(
+                  label: 'YouTube Music',
+                  selected: _source == 'youtube',
+                  onTap: () {
+                    HapticFeedback.selectionClick();
+                    setState(() => _source = 'youtube');
+                  },
+                ),
+                const SizedBox(width: 8),
+                MornyeFilterChip(
+                  label: 'Deezer',
+                  selected: _source == 'deezer',
+                  onTap: () {
+                    HapticFeedback.selectionClick();
+                    setState(() => _source = 'deezer');
+                  },
+                ),
+              ],
+            ),
+          ),
+        ),
         if (!_searched && !_searching)
           if (recents.isEmpty)
-            const SliverFillRemaining(
+            SliverFillRemaining(
               hasScrollBody: false,
               child: _SearchEmptyState(
                 icon: CupertinoIcons.search,
-                title: 'Busca en YouTube Music',
-                message:
-                    'Escribe una canción, un artista o una lista y '
-                    'pulsa buscar.',
+                title: _source == 'deezer'
+                    ? 'Busca en Deezer'
+                    : 'Busca en YouTube Music',
+                message: _source == 'deezer'
+                    ? 'Escribe una canción o un artista y pulsa buscar. '
+                        'El audio se descarga de YouTube.'
+                    : 'Escribe una canción, un artista o una lista y '
+                        'pulsa buscar.',
               ),
             )
           else ...<Widget>[
@@ -457,6 +517,13 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                     item,
                     anchor: anchor,
                     queue: _visibleSongs,
+                    onDownload: (downloadItem) => showDownloadSheet(
+                      context,
+                      ref,
+                      track: downloadItem,
+                      initialPlatform:
+                          _source == 'deezer' ? 'Deezer' : 'YouTube',
+                    ),
                   ),
                 );
               }, childCount: _visibleSongs.length),

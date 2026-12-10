@@ -8,6 +8,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/providers/providers.dart';
 import '../../widgets/mornye_chrome.dart';
 import '../../widgets/mornye_sheet.dart';
+import '../player/audio_output_sheet.dart';
 import '../update/update_controller.dart';
 import 'appearance_screen.dart';
 import 'profile_screen.dart';
@@ -660,18 +661,8 @@ class _PlaybackSettingsPage extends ConsumerWidget {
               icon: CupertinoIcons.speaker_2,
               title: 'Salida de audio',
               subtitle: 'Elige dónde suena la música: teléfono, Bluetooth…',
-              onTap: () async {
-                final ok = await ref
-                    .read(hostChannelProvider)
-                    .showSystemOutputSwitcher();
-                if (!context.mounted) return;
-                if (!ok) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(
-                      content: Text('La salida de audio llega en fase 5'),
-                    ),
-                  );
-                }
+              onTap: () {
+                showAudioOutputSheet(context, ref);
               },
             ),
           ],

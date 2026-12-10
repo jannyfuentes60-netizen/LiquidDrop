@@ -147,6 +147,12 @@ dependencies {
     // MediaRouter SOLO para el selector de salida del sistema (fase
     // 3.5): teléfono/Bluetooth, sin Cast.
     implementation("androidx.mediarouter:mediarouter:1.7.0")
+    // Salida de audio (fase 4): Google Cast con el Cast SDK de Google
+    // (23.0.0, misma que Mornye y que la app Kotlin v1.12.0) +
+    // media3-cast (CastPlayer, misma versión media3 1.5.1 que el
+    // reproductor). DLNA/FCast NO van en esta versión.
+    implementation("androidx.media3:media3-cast:1.5.1")
+    implementation("com.google.android.gms:play-services-cast-framework:23.0.0")
     // AppCompat explícito (fase 3.6): el diálogo del selector de
     // salida (`ThemedChooserFragment`) usa
     // `Theme_AppCompat_Dialog` y `NormalTheme` desciende de
