@@ -92,6 +92,25 @@ jobs:
           path: build/app/outputs/flutter-apk/app-release.apk
           retention-days: 30
 
+      # Nombre de los APK según la `version` de update.json: si hay
+      # versión, se copian como pocoyitube_music_v<version>.apk y
+      # pocoyitube_music_v<version>_debug.apk; si está vacía o falta,
+      # se conservan app-release.apk y app-debug.apk.
+      - name: Rename APKs from update.json version
+        run: |
+          RELEASE_APK="build/app/outputs/flutter-apk/app-release.apk"
+          DEBUG_APK="build/app/outputs/flutter-apk/app-debug.apk"
+          VERSION="$(jq -r '.version // empty' update.json)"
+          if [ -n "$VERSION" ]; then
+            RELEASE_APK="build/app/outputs/flutter-apk/pocoyitube_music_v${VERSION}.apk"
+            DEBUG_APK="build/app/outputs/flutter-apk/pocoyitube_music_v${VERSION}_debug.apk"
+            cp build/app/outputs/flutter-apk/app-release.apk "$RELEASE_APK"
+            cp build/app/outputs/flutter-apk/app-debug.apk "$DEBUG_APK"
+          fi
+          echo "RELEASE_APK=$RELEASE_APK" >> "$GITHUB_ENV"
+          echo "DEBUG_APK=$DEBUG_APK" >> "$GITHUB_ENV"
+          ls -lh "$RELEASE_APK" "$DEBUG_APK"
+
       - name: Publish to debug-latest release
         if: github.ref == 'refs/heads/main'
         env:
@@ -114,6 +133,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release view flutter-2.0-debug >/dev/null 2>&1 || \
-            gh release create flutter-2.0-debug --prerelease --title "PocoyiTUBE Flutter 2.0 (debug, fase 2)" --notes "APK debug de la versión Flutter fase 2 (home Mornye + motor nativo)."
-          gh release upload flutter-2.0-debug build/app/outputs/flutter-apk/app-debug.apk --clobber
-          gh release upload flutter-2.0-debug build/app/outputs/flutter-apk/app-release.apk --clobber
+            gh release create flutter-2.0-debug --prerelease --title "PocoyiTUBE Music Release" --notes "APK debug de la versión Flutter fase 2 (home Mornye + motor nativo)."
+          gh release upload flutter-2.0-debug "${DEBUG_APK:-build/app/outputs/flutter-apk/app-debug.apk}" --clobber
+          gh release upload flutter-2.0-debug "${RELEASE_APK:-build/app/outputs/flutter-apk/app-release.apk}" --clobber
