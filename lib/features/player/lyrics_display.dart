@@ -1,0 +1,281 @@
+import '../../core/models/media.dart';
+
+/// Lógica pura de presentación de la letra (fase 3.11): partir
+/// paréntesis, lado por artista o por solape, y huecos de música.
+/// Sin widgets ni estado: se prueba directo en `test/`.
+///
+/// Las reglas (el usuario, 2026-12-09 23:09):
+/// * dos líneas a la vez no se apuran: se muestran las dos activas
+///   con su propio barrido (el host ya respeta el `end` del
+///   proveedor aunque se solape; aquí solo se decide el lado);
+/// * si son más artistas, las líneas cambian de lado según el
+///   artista (el proveedor trae `singer` por línea solo en TTML:
+///   `ttm:agent`, p. ej. "v1"/"v2" — un identificador de voz, NO un
+///   nombre; LRC/YTM/LRCLIB no traen cantante por línea y ahí el
+///   lado solo cambia en líneas simultáneas);
+/// * en música sin letra (intro/interludio/outro) van puntitos que
+///   cuentan hasta el siguiente verso;
+/// * lo entre paréntesis son voces traseras: van justo debajo de su
+///   línea, más chiquito y más opaco.
+///
+/// La letra sigue los tiempos del proveedor al pie de la letra, sin
+/// síntesis ni offsets (regla 3.9): aquí no se toca ningún tiempo,
+/// solo se parten textos y se asignan lados.
+
+/// Una fila de la lista de letra tal como se muestra: una línea de
+/// letra (con su lado y su subrenglón de voces traseras) o un hueco
+/// de música (intro/interludio/outro) con su cuenta regresiva de
+/// puntitos.
+class LyricDisplayLine {
+  const LyricDisplayLine.line({
+    required this.line,
+    required this.sourceIndex,
+    required this.side,
+  }) : isGap = false,
+       gapStartMs = 0,
+       nextStartMs = null;
+
+  const LyricDisplayLine.gap({
+    required this.gapStartMs,
+    required this.nextStartMs,
+  }) : isGap = true,
+       line = null,
+       sourceIndex = -1,
+       side = 0;
+
+  /// La línea para mostrar (texto principal sin paréntesis, palabras
+  /// sin las del paréntesis, `background` con las voces traseras).
+  final LyricLine? line;
+
+  /// Índice en las líneas crudas (-1 en huecos).
+  final int sourceIndex;
+
+  /// Lado de la voz: -1 izquierda, 0 centro, 1 derecha.
+  final int side;
+
+  final bool isGap;
+
+  /// Inicio del hueco (ms). En huecos, el rango es
+  /// [gapStartMs, nextStartMs).
+  final int gapStartMs;
+
+  /// Inicio del siguiente verso (null = outro, sin siguiente verso).
+  final int? nextStartMs;
+}
+
+/// Hueco mínimo sin letra para que salga la fila de música (3 s):
+/// un respiro de 1 s entre versos no es música sin letra, es la
+/// misma estrofa.
+const musicGapThresholdMs = 3000;
+
+/// Construye las filas para mostrar a partir de las líneas crudas
+/// del proveedor: parte los paréntesis, pliega las líneas de solo
+/// paréntesis, asigna el lado por cantante o por solape, e inserta
+/// las filas de música en los huecos. Devuelve las filas y el mapa
+/// línea cruda → fila (-1 si la línea se descartó por vacía; una
+/// línea plegada apunta a la fila en la que se plegó).
+({List<LyricDisplayLine> rows, List<int> indexOfLine})
+buildLyricDisplayLines(List<LyricLine> lines, int durationMs) {
+  // Paso 1: partir paréntesis y plegar líneas de solo paréntesis.
+  final split = <LyricLine>[];
+  final rawIndexOfSplit = <int>[];
+  // Índice en `split` de cada línea cruda (o la línea en la que se
+  // plegó, si era solo paréntesis; -1 si se descartó por vacía).
+  final splitIndexOfRaw = List<int>.filled(lines.length, -1);
+  for (var i = 0; i < lines.length; i++) {
+    final parts = splitLyricParens(lines[i]);
+    final mainText = parts.text.trim();
+    final background = parts.background?.trim() ?? '';
+    if (mainText.isEmpty) {
+      if (background.isEmpty) continue;
+      if (split.isNotEmpty) {
+        // SOLO paréntesis: subrenglón de la línea anterior.
+        final prev = split.last;
+        final prevBg = prev.background?.trim() ?? '';
+        split[split.length - 1] = withLyricBackground(
+          prev,
+          [prevBg, background].where((s) => s.isNotEmpty).join(' '),
+        );
+        splitIndexOfRaw[i] = split.length - 1;
+      } else {
+        // Sin anterior: línea atenuada por sí misma.
+        split.add(parts);
+        rawIndexOfSplit.add(i);
+        splitIndexOfRaw[i] = split.length - 1;
+      }
+      continue;
+    }
+    split.add(parts);
+    rawIndexOfSplit.add(i);
+    splitIndexOfRaw[i] = split.length - 1;
+  }
+  // Paso 2: lado por cantante o por solape.
+  final sides = List<int>.filled(split.length, 0);
+  final singerSide = <String, int>{};
+  for (var i = 0; i < split.length; i++) {
+    final singer = split[i].singer;
+    if (singer != null && singer.isNotEmpty) {
+      // Primera voz a la izquierda, segunda a la derecha, y así.
+      // El cantante es el `ttm:agent` del TTML (p. ej. "v1"/"v2"):
+      // un identificador de voz, NO un nombre — el proveedor no
+      // trae el nombre del cantante por línea.
+      sides[i] = singerSide.putIfAbsent(
+        singer,
+        () => singerSide.length.isEven ? -1 : 1,
+      );
+      continue;
+    }
+    // Sin cantante: solo cambia de lado si se solapa con otra voz
+    // (dueto). La segunda voz va al lado opuesto; si la primera
+    // estaba centrada, pasa a la izquierda.
+    for (var j = 0; j < i; j++) {
+      if (lyricLinesOverlap(split[j], split[i])) {
+        if (sides[j] == 0) sides[j] = -1;
+        sides[i] = -sides[j];
+        break;
+      }
+    }
+  }
+  // Paso 3: filas + huecos de música.
+  final rows = <LyricDisplayLine>[];
+  final displayRowOfSplit = List<int>.filled(split.length, -1);
+  if (split.isNotEmpty && split.first.startMs >= musicGapThresholdMs) {
+    rows.add(
+      LyricDisplayLine.gap(gapStartMs: 0, nextStartMs: split.first.startMs),
+    );
+  }
+  for (var i = 0; i < split.length; i++) {
+    displayRowOfSplit[i] = rows.length;
+    rows.add(
+      LyricDisplayLine.line(
+        line: split[i],
+        sourceIndex: rawIndexOfSplit[i],
+        side: sides[i],
+      ),
+    );
+    if (i + 1 < split.length) {
+      final end = split[i].endMs;
+      final nextStart = split[i + 1].startMs;
+      if (end != null && nextStart - end >= musicGapThresholdMs) {
+        rows.add(
+          LyricDisplayLine.gap(gapStartMs: end, nextStartMs: nextStart),
+        );
+      }
+    }
+  }
+  final lastEnd = split.isNotEmpty ? split.last.endMs : null;
+  if (lastEnd != null &&
+      durationMs > 0 &&
+      durationMs - lastEnd >= musicGapThresholdMs) {
+    rows.add(LyricDisplayLine.gap(gapStartMs: lastEnd, nextStartMs: null));
+  }
+  // Mapa línea cruda → fila.
+  final indexOfLine = List<int>.filled(lines.length, -1);
+  for (var i = 0; i < lines.length; i++) {
+    final splitIndex = splitIndexOfRaw[i];
+    if (splitIndex >= 0) indexOfLine[i] = displayRowOfSplit[splitIndex];
+  }
+  return (rows: rows, indexOfLine: indexOfLine);
+}
+
+/// ¿Dos líneas suenan a la vez? (sus [start, end) se cruzan). Sin
+/// fin conocido se trata como un punto: no se solapa.
+bool lyricLinesOverlap(LyricLine a, LyricLine b) {
+  final aEnd = a.endMs;
+  final bEnd = b.endMs;
+  if (aEnd == null || bEnd == null) return false;
+  return a.startMs < bEnd && b.startMs < aEnd;
+}
+
+LyricLine withLyricBackground(LyricLine line, String? background) {
+  final trimmed = background?.trim() ?? '';
+  return LyricLine(
+    text: line.text,
+    startMs: line.startMs,
+    endMs: line.endMs,
+    words: line.words,
+    singer: line.singer,
+    background: trimmed.isEmpty ? null : trimmed,
+  );
+}
+
+/// Quita los segmentos entre paréntesis de un texto y colapsa los
+/// espacios que quedan.
+String stripLyricParens(String text) {
+  return text
+      .replaceAll(RegExp(r'\([^()]*\)'), ' ')
+      .replaceAll(RegExp(r'\s+'), ' ')
+      .trim();
+}
+
+/// Parte una línea en su texto principal y sus voces traseras: el
+/// texto entre paréntesis sale de la línea principal y va a
+/// `background` (junto al del proveedor, si lo trae: TTML `x-bg`).
+/// La línea devuelta trae el texto principal SIN los paréntesis y
+/// las palabras SIN las que caen dentro de un paréntesis, con los
+/// mismos tiempos: el barrido por palabra no se rompe (los offsets
+/// se recalculan sobre el texto nuevo). Una palabra que apenas roza
+/// un paréntesis (lo abarca en parte) se queda entera: nunca se
+/// corta una palabra por la mitad.
+LyricLine splitLyricParens(LyricLine line) {
+  final text = line.text;
+  final parenRanges = <({int start, int end})>[];
+  final parenParts = <String>[];
+  for (final match in RegExp(r'\(([^()]*)\)').allMatches(text)) {
+    parenRanges.add((start: match.start, end: match.end));
+    final inner = (match.group(1) ?? '').trim();
+    if (inner.isNotEmpty) parenParts.add(inner);
+  }
+  final providerBg = line.background?.trim() ?? '';
+  final background = [
+    if (providerBg.isNotEmpty) providerBg,
+    ...parenParts,
+  ].join(' ');
+  final backgroundValue = background.isEmpty ? null : background;
+  if (parenRanges.isEmpty) {
+    return backgroundValue == null
+        ? line
+        : withLyricBackground(line, backgroundValue);
+  }
+  final joined = line.words.map((w) => w.text).join(' ');
+  if (line.words.isNotEmpty && joined == text) {
+    // Offsets exactos por join: se tiran las palabras que caen
+    // dentro de un paréntesis y el texto es el join de las que
+    // quedan (el barrido sigue exacto, sin rebuscar).
+    var offset = 0;
+    final keptWords = <LyricWord>[];
+    final keptTexts = <String>[];
+    for (final word in line.words) {
+      final start = offset;
+      final end = offset + word.text.length;
+      offset = end + 1;
+      final inside = parenRanges.any(
+        (r) => start >= r.start && end <= r.end,
+      );
+      if (!inside) {
+        keptWords.add(word);
+        keptTexts.add(word.text);
+      }
+    }
+    return LyricLine(
+      text: keptTexts.join(' '),
+      startMs: line.startMs,
+      endMs: line.endMs,
+      words: keptWords,
+      singer: line.singer,
+      background: backgroundValue,
+    );
+  }
+  // Sin join exacto (otra fuente): el texto se limpia por string y
+  // las palabras se quedan como están; el pintor del barrido las
+  // busca por indexOf y las del paréntesis quedan sin rango (no se
+  // barren). Nunca se inventa un tiempo.
+  return LyricLine(
+    text: stripLyricParens(text),
+    startMs: line.startMs,
+    endMs: line.endMs,
+    words: line.words,
+    singer: line.singer,
+    background: backgroundValue,
+  );
+}

@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/providers/providers.dart';
 import '../../widgets/mornye_chrome.dart';
 import '../../widgets/mornye_sheet.dart';
+import 'settings_layout.dart';
 
 /// Apariencia (fase 3.4): estilo, colores, transparencia del vidrio,
 /// contornos, modo de vidrio, tema y fuente.
@@ -47,7 +48,6 @@ class AppearanceScreen extends ConsumerWidget {
     final settings = ref.watch(appearanceSettingsProvider);
     final glassMode = ref.watch(glassModeProvider);
     final accent = mornyeAccentColor(settings.accent, context);
-    final theme = Theme.of(context);
     return Scaffold(
       body: CustomScrollView(
         slivers: <Widget>[
@@ -58,11 +58,15 @@ class AppearanceScreen extends ConsumerWidget {
           const SliverToBoxAdapter(
             child: MornyeSheetPageHeader(title: 'Apariencia'),
           ),
+          // Aire entre el encabezado y el primer grupo (8, como en
+          // las subpáginas de `_SubPage`): antes la primera sección
+          // empezaba con su padding de 24 pegado al encabezado.
+          const SliverToBoxAdapter(child: SizedBox(height: 8)),
           const SliverToBoxAdapter(
-            child: _AppearanceSectionHeader(title: 'Estilo de la aplicación'),
+            child: SettingsSectionHeader(title: 'Estilo de la aplicación'),
           ),
           SliverToBoxAdapter(
-            child: _GroupCard(
+            child: SettingsGroupCard(
               children: <Widget>[
                 _ChoiceRow(
                   icon: CupertinoIcons.paintbrush,
@@ -82,7 +86,6 @@ class AppearanceScreen extends ConsumerWidget {
                     );
                   },
                 ),
-                const _GroupDivider(),
                 _ChoiceRow(
                   icon: CupertinoIcons.music_note,
                   title: 'Mornye',
@@ -102,7 +105,7 @@ class AppearanceScreen extends ConsumerWidget {
           const SliverToBoxAdapter(child: SizedBox(height: 8)),
           SliverToBoxAdapter(child: _LibraryPreview(accent: accent)),
           const SliverToBoxAdapter(
-            child: _AppearanceSectionHeader(title: 'Colores'),
+            child: SettingsSectionHeader(title: 'Colores'),
           ),
           SliverToBoxAdapter(
             child: _AccentSwatches(
@@ -114,11 +117,11 @@ class AppearanceScreen extends ConsumerWidget {
             ),
           ),
           const SliverToBoxAdapter(
-            child: _AppearanceSectionHeader(title: 'Transparencia del vidrio'),
+            child: SettingsSectionHeader(title: 'Transparencia del vidrio'),
           ),
           SliverToBoxAdapter(child: _GlassClaritySection(settings: settings)),
           SliverToBoxAdapter(
-            child: _GroupCard(
+            child: SettingsGroupCard(
               children: <Widget>[
                 _SwitchRow(
                   title: 'Contornos de vidrio',
@@ -137,10 +140,10 @@ class AppearanceScreen extends ConsumerWidget {
             ),
           ),
           const SliverToBoxAdapter(
-            child: _AppearanceSectionHeader(title: 'Modo de vidrio'),
+            child: SettingsSectionHeader(title: 'Modo de vidrio'),
           ),
           SliverToBoxAdapter(
-            child: _GroupCard(
+            child: SettingsGroupCard(
               children: <Widget>[
                 _ChoiceRow(
                   title: 'FULL',
@@ -152,7 +155,6 @@ class AppearanceScreen extends ConsumerWidget {
                     ref.read(glassModeProvider.notifier).set(GlassMode.full);
                   },
                 ),
-                const _GroupDivider(),
                 _ChoiceRow(
                   title: 'FROST',
                   subtitle: 'Solo escarcha, sin lente.',
@@ -163,7 +165,6 @@ class AppearanceScreen extends ConsumerWidget {
                     ref.read(glassModeProvider.notifier).set(GlassMode.frost);
                   },
                 ),
-                const _GroupDivider(),
                 _ChoiceRow(
                   title: 'OFF',
                   subtitle: 'Sin vidrio.',
@@ -178,7 +179,7 @@ class AppearanceScreen extends ConsumerWidget {
             ),
           ),
           const SliverToBoxAdapter(
-            child: _AppearanceSectionHeader(title: 'Tema'),
+            child: SettingsSectionHeader(title: 'Tema'),
           ),
           SliverToBoxAdapter(
             child: Padding(
@@ -197,7 +198,7 @@ class AppearanceScreen extends ConsumerWidget {
             ),
           ),
           SliverToBoxAdapter(
-            child: _GroupCard(
+            child: SettingsGroupCard(
               children: <Widget>[
                 _SwitchRow(
                   title: 'Usar la fuente del sistema',
@@ -214,19 +215,14 @@ class AppearanceScreen extends ConsumerWidget {
               ],
             ),
           ),
-          SliverToBoxAdapter(
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(20, 24, 20, 32),
-              child: Text(
-                'El tema, el acento, la claridad y los contornos se '
-                'guardan en este dispositivo. Su efecto en toda la app '
-                'está pendiente de conectar: la app aún sigue el tema '
-                'del sistema y usa la claridad fija 0,75. El modo de '
-                'vidrio (FULL / FROST / OFF) sí se aplica al momento.',
-                style: theme.textTheme.bodySmall?.copyWith(
-                  color: theme.colorScheme.onSurfaceVariant,
-                ),
-              ),
+          const SliverToBoxAdapter(
+            child: SettingsNote(
+              text:
+                  'El tema, el acento, la claridad y los contornos se '
+                  'guardan en este dispositivo. Su efecto en toda la app '
+                  'está pendiente de conectar: la app aún sigue el tema '
+                  'del sistema y usa la claridad fija 0,75. El modo de '
+                  'vidrio (FULL / FROST / OFF) sí se aplica al momento.',
             ),
           ),
         ],
@@ -250,72 +246,10 @@ Color mornyeAccentColor(MornyeAccent accent, BuildContext context) {
   return CupertinoDynamicColor.resolve(dynamic, context);
 }
 
-/// Encabezado de sección de ajustes (Mornye `_HomeSection`):
-/// `titleMedium` w600, padding `fromLTRB(20, 24, 20, 12)`.
-class _AppearanceSectionHeader extends StatelessWidget {
-  const _AppearanceSectionHeader({required this.title});
-
-  final String title;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(20, 24, 20, 12),
-      child: Semantics(
-        header: true,
-        child: Text(
-          title,
-          style: theme.textTheme.titleMedium?.copyWith(
-            color: theme.colorScheme.onSurface,
-            fontWeight: FontWeight.w600,
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-/// Tarjeta de grupo (Mornye `SettingsGroup`): `surfaceContainer`,
-/// radio 16, margen horizontal 16.
-class _GroupCard extends StatelessWidget {
-  const _GroupCard({required this.children});
-
-  final List<Widget> children;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 16),
-      child: Material(
-        color: theme.colorScheme.surfaceContainer,
-        borderRadius: BorderRadius.circular(16),
-        clipBehavior: Clip.antiAlias,
-        child: Column(mainAxisSize: MainAxisSize.min, children: children),
-      ),
-    );
-  }
-}
-
-/// Divisor entre filas de un grupo (indent 56, como en Edit Home).
-class _GroupDivider extends StatelessWidget {
-  const _GroupDivider();
-
-  @override
-  Widget build(BuildContext context) {
-    return Divider(
-      height: 1,
-      thickness: 0.5,
-      indent: 56,
-      endIndent: 16,
-      color: Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.12),
-    );
-  }
-}
-
 /// Fila de elección (Mornye `SettingsItem`): icono, título (+ badge),
-/// check del acento si está elegida.
+/// check del acento si está elegida. Es [SettingsRow]: la elegida
+/// lleva el título en w600 y el check 24 del acento; la no elegida
+/// un espaciador de 24 para que el texto no se mueva.
 class _ChoiceRow extends StatelessWidget {
   const _ChoiceRow({
     this.icon,
@@ -338,56 +272,18 @@ class _ChoiceRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    return Material(
-      color: Colors.transparent,
-      child: InkWell(
-        onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
-          child: Row(
-            children: <Widget>[
-              if (icon != null) ...<Widget>[
-                Icon(icon, size: 24, color: theme.colorScheme.onSurface),
-                const SizedBox(width: 12),
-              ],
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: <Widget>[
-                    Row(
-                      children: <Widget>[
-                        Text(
-                          title,
-                          style: theme.textTheme.bodyLarge?.copyWith(
-                            fontWeight: selected
-                                ? FontWeight.w600
-                                : FontWeight.w400,
-                          ),
-                        ),
-                        if (badge != null) ...<Widget>[
-                          const SizedBox(width: 8),
-                          badge!,
-                        ],
-                      ],
-                    ),
-                    if (subtitle != null)
-                      Text(
-                        subtitle!,
-                        style: theme.textTheme.bodySmall?.copyWith(
-                          color: theme.colorScheme.onSurfaceVariant,
-                        ),
-                      ),
-                  ],
-                ),
-              ),
-              if (selected)
-                Icon(CupertinoIcons.checkmark_circle, color: accent, size: 24)
-              else
-                const SizedBox(width: 24),
-            ],
-          ),
-        ),
+    return SettingsRow(
+      icon: icon,
+      title: title,
+      titleStyle: theme.textTheme.bodyLarge?.copyWith(
+        fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
       ),
+      titleSuffix: badge,
+      subtitle: subtitle,
+      trailing: selected
+          ? Icon(CupertinoIcons.checkmark_circle, color: accent, size: 24)
+          : const SizedBox(width: 24),
+      onTap: onTap,
     );
   }
 }
@@ -415,7 +311,9 @@ class _BetaBadge extends StatelessWidget {
   }
 }
 
-/// Fila con interruptor iOS 27 (título + subtítulo + switch).
+/// Fila con interruptor iOS 27 (título + subtítulo + switch). Es
+/// [SettingsRow] con el subtítulo sin límite de líneas (la
+/// descripción larga se envuelve entera, como antes).
 class _SwitchRow extends StatelessWidget {
   const _SwitchRow({
     required this.title,
@@ -431,30 +329,11 @@ class _SwitchRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
-      child: Row(
-        children: <Widget>[
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: <Widget>[
-                Text(title, style: theme.textTheme.bodyLarge),
-                const SizedBox(height: 2),
-                Text(
-                  subtitle,
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: theme.colorScheme.onSurfaceVariant,
-                  ),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(width: 8),
-          Ios27Switch(value: value, onChanged: onChanged),
-        ],
-      ),
+    return SettingsRow(
+      title: title,
+      subtitle: subtitle,
+      subtitleMaxLines: null,
+      trailing: Ios27Switch(value: value, onChanged: onChanged),
     );
   }
 }
@@ -482,7 +361,9 @@ class _LibraryPreview extends StatelessWidget {
               padding: const EdgeInsets.all(20),
               decoration: BoxDecoration(
                 color: scheme.surfaceContainer,
-                borderRadius: BorderRadius.circular(20),
+                borderRadius: BorderRadius.circular(
+                  SettingsLayout.groupRadius,
+                ),
               ),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -607,7 +488,7 @@ class _AccentSwatches extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 20),
+      padding: const EdgeInsets.symmetric(horizontal: SettingsLayout.pageMargin),
       child: LayoutBuilder(
         builder: (context, constraints) {
           const count = 7;
@@ -685,7 +566,7 @@ class _GlassClaritySection extends ConsumerWidget {
               : color;
         }).toList();
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 20),
+      padding: const EdgeInsets.symmetric(horizontal: SettingsLayout.pageMargin),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[

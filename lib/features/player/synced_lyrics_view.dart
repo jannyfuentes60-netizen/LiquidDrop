@@ -14,6 +14,7 @@ import '../../core/theme/mornye_motion.dart';
 import '../../core/theme/mornye_tokens.dart';
 import '../../widgets/mornye_chrome.dart';
 import '../../widgets/mornye_sheet.dart';
+import 'lyrics_display.dart';
 
 /// Letra sincronizada — PORT FIEL de Mornye fase 3.3
 /// (`player_lyrics.dart`, `player_lyrics_word_sweep.dart`,
@@ -62,10 +63,46 @@ import '../../widgets/mornye_sheet.dart';
 /// * **Lead line hold** (`_focusFor`): si la siguiente línea empieza
 ///   mientras la anterior se sigue cantando, el foco se queda en la
 ///   anterior hasta su fin, para que ambas se vean completas.
-/// * **Una sola línea activa**: la que contiene la posición en
-///   `[start, end)`; en huecos, ninguna (-1). Mientras carga o
-///   buffer, la activa es -1; no empieza hasta que suena o la
-///   posición > 0.
+/// * **Líneas activas en CONJUNTO (fase 3.11, dueto)**: las activas
+///   son TODAS las líneas cuyo `[start, end)` contiene la posición.
+///   Antes era una sola y el fin de la primera se recortaba al
+///   inicio de la siguiente (el host lo hacía en
+///   `normalizeLyricLines`), así que el barrido apuraba la primera
+///   para pasar a la otra. Ahora el host respeta el `end` del
+///   proveedor aunque se solape con la siguiente, y la vista muestra
+///   las dos activas a la vez, cada una con su propio barrido según
+///   sus tiempos. En huecos, ninguna (-1), salvo el hold del índice
+///   estable (ver abajo): la última línea se queda un momento.
+/// * **Lado por artista (fase 3.11)**: si el proveedor trae cantante
+///   por línea (TTML `ttm:agent`, p. ej. "v1"/"v2" — un
+///   identificador de voz, NO un nombre: ningún proveedor trae el
+///   nombre del cantante por línea), cada voz va de un lado (primera
+///   voz a la izquierda, segunda a la derecha, alternando). Si NO
+///   trae cantante (LRC/YTM/LRCLIB), no se inventa: el lado solo
+///   cambia en líneas simultáneas (la segunda voz va al lado
+///   opuesto; si la primera estaba centrada, pasa a la izquierda).
+///   Las demás líneas van centradas (alineación Mornye de siempre).
+/// * **Puntitos de cuenta regresiva en música (fase 3.11)**: en los
+///   huecos sin letra de ≥3 s (intro, interludio, outro) la lista
+///   trae una fila de música (nota + 5 puntitos) que se van llenando
+///   conforme se acerca el siguiente verso, con los segundos
+///   restantes. Fuera de su hueco la fila queda atenuada con los
+///   puntos vacíos: se ve que ahí hay música sin letra, no una línea
+///   vacía ni un error. El outro no tiene siguiente verso: solo la
+///   nota, sin cuenta.
+/// * **Paréntesis = voces traseras (fase 3.11)**: el texto entre
+///   paréntesis de cada línea se quita de la línea principal y se
+///   muestra justo debajo, más chiquito (20 sp) y más opaco (alfa
+///   0.60, estático, sin barrido). La línea principal queda sin el
+///   paréntesis y su barrido por palabra NO se rompe: las palabras
+///   del paréntesis se quitan de la lista de palabras (por offset
+///   de carácter) y el texto principal se reconstruye con las que
+///   quedan. El proveedor también trae voces traseras por su lado
+///   (TTML `ttm:role="x-bg"`, que antes se tiraba en el host): van
+///   al mismo subrenglón. Una línea que es SOLO paréntesis se
+///   pliega como subrenglón de la línea anterior (o como línea
+///   atenuada sola si no hay anterior). Las líneas sin paréntesis
+///   no se tocan.
 /// * **Un solo timer**: `_lineBoundaryTimer` vive en el estado, se
 ///   crea solo en `_scheduleNextLine`, se cancela al rearmar y en
 ///   `dispose`; nunca se crea en `build`. El barrido por palabra lo
@@ -154,7 +191,14 @@ class _SyncedLyricsViewState extends ConsumerState<SyncedLyricsView>
   List<GlobalKey> _rowKeys = <GlobalKey>[];
   List<LyricLine> _lines = const <LyricLine>[];
   LyricsResult? _lastResult;
-  int _activeIndex = -1;
+  // Fase 3.11: filas tal como se muestran (líneas con lado y
+  // subrenglón + huecos de música) y el mapa línea cruda → fila.
+  List<LyricDisplayLine> _displayLines = const <LyricDisplayLine>[];
+  List<int> _displayIndexOfLine = const <int>[];
+  // Fase 3.11 (dueto): el CONJUNTO de líneas activas (todas las
+  // que contienen la posición). La primera del conjunto (la menor)
+  // es la que manda el foco y el índice estable.
+  Set<int> _activeSet = <int>{};
   int _focusIndex = -1;
   int _lastScrolledIndex = -1;
   bool _hasStarted = false;
@@ -209,7 +253,9 @@ class _SyncedLyricsViewState extends ConsumerState<SyncedLyricsView>
     _lines = const <LyricLine>[];
     _lastResult = null;
     _rowKeys = <GlobalKey>[];
-    _activeIndex = -1;
+    _displayLines = const <LyricDisplayLine>[];
+    _displayIndexOfLine = const <int>[];
+    _activeSet = <int>{};
     _focusIndex = -1;
     _lastScrolledIndex = -1;
     _hasStarted = false;
@@ -249,30 +295,46 @@ class _SyncedLyricsViewState extends ConsumerState<SyncedLyricsView>
   bool _hasTiming(List<LyricLine> lines) =>
       lines.any((line) => line.startMs > 0);
 
-  int _activeIndexFor(List<LyricLine> lines, int positionMs) {
-    if (lines.isEmpty) return -1;
-    // Una sola activa: la línea cuyo [start, end) contiene la posición.
-    // En huecos, ninguna (-1): no se hereda la última.
+  /// Líneas activas (fase 3.11, dueto): TODAS las líneas cuyo
+  /// `[start, end)` contiene la posición. Dos voces a la vez son dos
+  /// activas; el barrido no apura la primera para pasar a la otra.
+  /// En huecos, ninguna (vacío): no se hereda la última.
+  Set<int> _activeIndicesFor(List<LyricLine> lines, int positionMs) {
+    final active = <int>{};
     for (int i = 0; i < lines.length; i++) {
       final line = lines[i];
       final end = line.endMs;
       if (positionMs >= line.startMs && (end == null || positionMs < end)) {
-        return i;
+        active.add(i);
       }
     }
-    return -1;
+    return active;
   }
 
-  /// Índice estable (Mornye `steadySyncedLyricsIndex`): un reporte
-  /// tardío no retrocede la línea un momento. Solo un seek atrás de
-  /// ≥750 ms mueve a la línea anterior.
-  int _steadyActiveIndex(int active, int positionMs) {
-    final shown = _activeIndex;
-    if (!_anchorPlaying || shown < 0 || shown >= _lines.length) {
+  /// Índice estable (Mornye `steadySyncedLyricsIndex`), en versión
+  /// conjunto: un reporte tardío no retrocede la letra un momento.
+  /// Solo un seek atrás de ≥750 ms mueve a la línea anterior. Si la
+  /// tanda nueva perdió la primera línea que se mostraba pero esa
+  /// línea empezó hace <750 ms según la posición reportada, se queda
+  /// la tanda vieja (un reporte que llegó tarde, no un salto real).
+  /// Si la línea mostrada terminó y la posición avanzó a un hueco, la
+  /// tanda vieja también se queda hasta que empiece la siguiente
+  /// línea (el comportamiento de la 3.3: la última línea no se
+  /// apaga en el hueco).
+  Set<int> _steadyActiveSet(Set<int> active, int positionMs) {
+    final shown = _activeSet;
+    if (!_anchorPlaying || shown.isEmpty || _lines.isEmpty) {
       return active;
     }
-    final shownStart = _lines[shown].startMs;
-    if (active < shown && shownStart - positionMs < 750) return shown;
+    final shownFirst = shown.reduce(math.min);
+    if (shownFirst >= _lines.length) return active;
+    if (active.contains(shownFirst)) return active;
+    final movedBack =
+        active.isEmpty || active.reduce(math.min) < shownFirst;
+    if (movedBack) {
+      final shownStart = _lines[shownFirst].startMs;
+      if (shownStart - positionMs < 750) return shown;
+    }
     return active;
   }
 
@@ -289,14 +351,19 @@ class _SyncedLyricsViewState extends ConsumerState<SyncedLyricsView>
     return active;
   }
 
-  void _setActiveLine(int active, int positionMs) {
+  void _setActiveLines(Set<int> active, int positionMs) {
     if (!mounted) return;
-    final steady = _steadyActiveIndex(active, positionMs);
-    final focus = _focusFor(steady, positionMs);
-    if (steady == _activeIndex && focus == _focusIndex) return;
+    final steady = _steadyActiveSet(active, positionMs);
+    final first = steady.isEmpty ? -1 : steady.reduce(math.min);
+    final focus = _focusFor(first, positionMs);
+    if (steady.length == _activeSet.length &&
+        steady.containsAll(_activeSet) &&
+        focus == _focusIndex) {
+      return;
+    }
     final focusChanged = focus != _focusIndex;
     setState(() {
-      _activeIndex = steady;
+      _activeSet = steady;
       _focusIndex = focus;
     });
     if (focusChanged) {
@@ -315,9 +382,9 @@ class _SyncedLyricsViewState extends ConsumerState<SyncedLyricsView>
     _lineBoundaryTimer?.cancel();
     final lines = _lines;
     if (lines.isEmpty || !_anchorPlaying) return;
-    // Activa: la línea cuyo [start, end) contiene la posición; en
-    // huecos, ninguna (-1).
-    _setActiveLine(_activeIndexFor(lines, positionMs), positionMs);
+    // Activas: las líneas cuyo [start, end) contiene la posición;
+    // en huecos, ninguna.
+    _setActiveLines(_activeIndicesFor(lines, positionMs), positionMs);
     // Próximo límite: el próximo inicio de línea, o el fin de una
     // línea que termine antes.
     int? boundary;
@@ -348,8 +415,16 @@ class _SyncedLyricsViewState extends ConsumerState<SyncedLyricsView>
   void _adoptLines(LyricsResult result) {
     _lastResult = result;
     _lines = result.lines;
-    _rowKeys = List<GlobalKey>.generate(_lines.length, (_) => GlobalKey());
-    _activeIndex = -1;
+    // Fase 3.11: filas para mostrar (lados, subrenglones, huecos)
+    // y el mapa línea cruda → fila para el auto-scroll.
+    final built = buildLyricDisplayLines(result.lines, widget.durationMs);
+    _displayLines = built.rows;
+    _displayIndexOfLine = built.indexOfLine;
+    _rowKeys = List<GlobalKey>.generate(
+      _displayLines.length,
+      (_) => GlobalKey(),
+    );
+    _activeSet = <int>{};
     _focusIndex = -1;
     _lastScrolledIndex = -1;
     _hasStarted = false;
@@ -370,7 +445,12 @@ class _SyncedLyricsViewState extends ConsumerState<SyncedLyricsView>
         _lines[target + 1].startMs - _clock.value <= 400) {
       target = target + 1;
     }
-    _scrollToIndex(target, immediate: immediate);
+    // El scroll apunta a FILAS de la lista (que trae huecos de
+    // música entre líneas): se traduce el índice de línea cruda.
+    final displayTarget = target < _displayIndexOfLine.length
+        ? _displayIndexOfLine[target]
+        : -1;
+    _scrollToIndex(displayTarget, immediate: immediate);
   }
 
   void _scrollToIndex(int target, {bool immediate = false}) {
@@ -398,12 +478,20 @@ class _SyncedLyricsViewState extends ConsumerState<SyncedLyricsView>
   /// Sigma de desenfoque por distancia (Mornye `LyricBlur`): 0 en la
   /// activa y en la de foco (lead), 2.4 / 3.6 / 4.8 según la distancia
   /// al foco, 4.8 si no hay foco. Solo con vidrio FULL y letra con
-  /// tiempos; fuerza 1.0 (la de Mornye por defecto).
-  double _distanceBlurSigma(int index, bool isActive, bool glassFull) {
+  /// tiempos; fuerza 1.0 (la de Mornye por defecto). Los índices son
+  /// de FILA de la lista (fase 3.11: trae huecos de música además de
+  /// líneas); el hueco de música no se desenfoca por distancia: su
+  /// propio atenuado lo lleva por dentro.
+  double _distanceBlurSigma(
+    int displayIndex,
+    bool isActive,
+    bool glassFull,
+    int focusDisplay,
+  ) {
     if (!glassFull) return 0;
-    if (isActive || index == _focusIndex) return 0;
-    if (_focusIndex < 0) return 4.8;
-    final distance = (index - _focusIndex).abs();
+    if (isActive || displayIndex == focusDisplay) return 0;
+    if (focusDisplay < 0) return 4.8;
+    final distance = (displayIndex - focusDisplay).abs();
     if (distance == 1) return 2.4;
     if (distance == 2) return 3.6;
     return 4.8;
@@ -429,8 +517,8 @@ class _SyncedLyricsViewState extends ConsumerState<SyncedLyricsView>
         // siguiente reporte lo rearma. La línea queda donde estaba.
         _lineBoundaryTimer?.cancel();
         if (wasPlaying != next.isPlaying) {
-          _setActiveLine(
-            _activeIndexFor(_lines, next.positionMs),
+          _setActiveLines(
+            _activeIndicesFor(_lines, next.positionMs),
             next.positionMs,
           );
         }
@@ -492,15 +580,38 @@ class _SyncedLyricsViewState extends ConsumerState<SyncedLyricsView>
         );
         final glassFull = ref.watch(glassModeProvider) == GlassMode.full;
         final hasTiming = _hasTiming(lines);
-        // Mientras carga/buffering, la activa es -1 (ninguna); tampoco
-        // empieza hasta que suena o la posición > 0.
-        final active =
+        // Mientras carga/buffering, ninguna activa; tampoco empieza
+        // hasta que suena o la posición > 0.
+        final activeSet =
             !hasTiming ||
                 isLoadingStream ||
                 isBuffering ||
                 (!_hasStarted && !hasPosition)
-            ? -1
-            : _activeIndex;
+            ? const <int>{}
+            : _activeSet;
+        // Fase 3.11: filas para mostrar. Si el resultado es nuevo y
+        // aún no se adoptó (el post-frame de _adoptLines no ha
+        // corrido), se construyen aquí sin tocar el estado: la lista
+        // nunca muestra las líneas crudas sin lado/subrenglón/hueco.
+        final displayLines = identical(result, _lastResult)
+            ? _displayLines
+            : buildLyricDisplayLines(lines, widget.durationMs).rows;
+        // Foco en filas (para el desenfoque por distancia).
+        final focusDisplay =
+            _focusIndex >= 0 && _focusIndex < _displayIndexOfLine.length
+            ? _displayIndexOfLine[_focusIndex]
+            : -1;
+        // Filas activas: las líneas activas traducidas a filas. Una
+        // línea de solo paréntesis plegada enciende la fila en la
+        // que se plegó (su índice apunta a esa fila).
+        final activeDisplayRows = activeSet
+            .map(
+              (raw) => raw < _displayIndexOfLine.length
+                  ? _displayIndexOfLine[raw]
+                  : -1,
+            )
+            .where((row) => row >= 0)
+            .toSet();
         final viewportHeight = MediaQuery.sizeOf(context).height;
         // Mornye `_focusInset`: 6% de la altura, entre 16 y 48 dp.
         final focusInset = (viewportHeight * 0.06).clamp(16.0, 48.0);
@@ -538,17 +649,47 @@ class _SyncedLyricsViewState extends ConsumerState<SyncedLyricsView>
                   MornyePlayer.lyricListInset,
                   bottomPadding,
                 ),
-                itemCount: lines.length,
+                itemCount: displayLines.length,
                 itemBuilder: (context, index) {
-                  final line = lines[index];
-                  final isActive = index == active;
+                  final display = displayLines[index];
+                  // Fase 3.11: hueco de música (intro/interludio/
+                  // outro). La fila lleva su propio atenuado por
+                  // dentro (según el reloj): no pasa por opacidad ni
+                  // desenfoque de línea. Tap → saltar al siguiente
+                  // verso (o al inicio del hueco si es el outro).
+                  if (display.isGap) {
+                    return GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: () => ref.read(hostChannelProvider).seekTo(
+                        display.nextStartMs ?? display.gapStartMs,
+                      ),
+                      child: Padding(
+                        key: _rowKeys.length > index ? _rowKeys[index] : null,
+                        padding: const EdgeInsets.symmetric(
+                          vertical: MornyePlayer.lyricPaddingV,
+                        ),
+                        child: _MusicGapRow(
+                          gapStartMs: display.gapStartMs,
+                          nextStartMs: display.nextStartMs,
+                          clock: _clock,
+                        ),
+                      ),
+                    );
+                  }
+                  final line = display.line!;
+                  final isActive = activeDisplayRows.contains(index);
                   // Línea vacía: hueco de 24 dp (Mornye), mismo
-                  // padding vertical que las demás filas.
-                  final row = line.text.trim().isEmpty
+                  // padding vertical que las demás filas. Una línea
+                  // con solo voces traseras (sin texto principal)
+                  // NO es vacía: va su subrenglón atenuado.
+                  final background = line.background?.trim() ?? '';
+                  final row =
+                      line.text.trim().isEmpty && background.isEmpty
                       ? const SizedBox(height: 24)
                       : _LyricLineRow(
                           line: line,
                           isActive: isActive,
+                          side: display.side,
                           clock: _clock,
                           glassFull: glassFull,
                         );
@@ -565,7 +706,12 @@ class _SyncedLyricsViewState extends ConsumerState<SyncedLyricsView>
                   // Solo con vidrio FULL y letra con tiempos.
                   final blurredRow = _LyricDistanceBlur(
                     sigma: hasTiming
-                        ? _distanceBlurSigma(index, isActive, glassFull)
+                        ? _distanceBlurSigma(
+                            index,
+                            isActive,
+                            glassFull,
+                            focusDisplay,
+                          )
                         : 0,
                     child: paddedRow,
                   );
@@ -600,7 +746,10 @@ class _SyncedLyricsViewState extends ConsumerState<SyncedLyricsView>
                         scale: !hasTiming || isActive
                             ? 1.0
                             : MornyePlayer.lyricInactiveScale,
-                        alignment: Alignment.centerLeft,
+                        // La escala pivota del lado de la voz.
+                        alignment: display.side == 1
+                            ? Alignment.centerRight
+                            : Alignment.centerLeft,
                         duration: MornyeMotion.panelMotion.duration,
                         curve: Curves.easeOutCubic,
                         child: blurredRow,
@@ -791,16 +940,25 @@ class _LyricDistanceBlur extends StatelessWidget {
 /// el padre (0.48 en inactivas); aquí la inactiva pinta a alfa 1.0 —
 /// el 0.45 de la 3.3 duplicaba el atenuado. La activa con barrido
 /// lleva base tenue a 0.40 (Mornye) y las palabras cantadas a 1.0.
+///
+/// Fase 3.11: `side` (-1 izquierda, 0 centro, 1 derecha) alinea el
+/// texto y el barrido del lado de la voz; el subrenglón de voces
+/// traseras (`line.background`: paréntesis o `x-bg` del proveedor)
+/// va justo debajo, más chiquito (20 sp) y más opaco (alfa 0.60),
+/// estático y del mismo lado. Si la línea es solo voces traseras
+/// (texto principal vacío), va solo el subrenglón.
 class _LyricLineRow extends StatelessWidget {
   const _LyricLineRow({
     required this.line,
     required this.isActive,
+    required this.side,
     required this.clock,
     required this.glassFull,
   });
 
   final LyricLine line;
   final bool isActive;
+  final int side;
   final ValueListenable<int> clock;
   final bool glassFull;
 
@@ -814,26 +972,64 @@ class _LyricLineRow extends StatelessWidget {
     );
   }
 
+  /// Estilo del subrenglón de voces traseras: más chiquito y más
+  /// opaco que la línea principal, mismo peso de letra Mornye.
+  TextStyle _subStyle(BuildContext context) {
+    final theme = Theme.of(context);
+    return (theme.textTheme.titleMedium ?? const TextStyle()).copyWith(
+      fontSize: 20,
+      color: theme.colorScheme.onSurface.withValues(alpha: 0.60),
+      fontWeight: FontWeight.w600,
+      height: _lyricLineHeight,
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
-    if (!isActive || line.words.isEmpty) {
+    final textAlign = side == 1 ? TextAlign.right : TextAlign.left;
+    final background = line.background?.trim() ?? '';
+    final Widget main;
+    if (line.text.trim().isEmpty) {
+      // Solo voces traseras: sin línea principal ni barrido.
+      main = const SizedBox.shrink();
+    } else if (!isActive || line.words.isEmpty) {
       // Inactiva: alfa 1.0 por dentro; el 0.48 lo pone el padre.
-      return Text(line.text, style: _baseStyle(context, alpha: 1.0));
+      main = Text(
+        line.text,
+        style: _baseStyle(context, alpha: 1.0),
+        textAlign: textAlign,
+      );
+    } else {
+      main = ValueListenableBuilder<int>(
+        valueListenable: clock,
+        builder: (context, positionMs, _) {
+          return CustomPaint(
+            foregroundPainter: _WordSweepPainter(
+              line: line,
+              positionMs: positionMs,
+              dimStyle: _baseStyle(context, alpha: 0.40),
+              brightStyle: _baseStyle(context, alpha: 1.0),
+              glassFull: glassFull,
+              textAlign: textAlign,
+            ),
+            child: Text(
+              line.text,
+              style: _baseStyle(context, alpha: 0.40),
+              textAlign: textAlign,
+            ),
+          );
+        },
+      );
     }
-    return ValueListenableBuilder<int>(
-      valueListenable: clock,
-      builder: (context, positionMs, _) {
-        return CustomPaint(
-          foregroundPainter: _WordSweepPainter(
-            line: line,
-            positionMs: positionMs,
-            dimStyle: _baseStyle(context, alpha: 0.40),
-            brightStyle: _baseStyle(context, alpha: 1.0),
-            glassFull: glassFull,
-          ),
-          child: Text(line.text, style: _baseStyle(context, alpha: 0.40)),
-        );
-      },
+    if (background.isEmpty) return main;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: <Widget>[
+        main,
+        const SizedBox(height: 4),
+        Text(background, style: _subStyle(context), textAlign: textAlign),
+      ],
     );
   }
 }
@@ -905,6 +1101,7 @@ class _WordSweepPainter extends CustomPainter {
     required this.dimStyle,
     required this.brightStyle,
     required this.glassFull,
+    this.textAlign = TextAlign.left,
   });
 
   final LyricLine line;
@@ -912,6 +1109,13 @@ class _WordSweepPainter extends CustomPainter {
   final TextStyle dimStyle;
   final TextStyle brightStyle;
   final bool glassFull;
+
+  /// Alineación del lado de la voz (fase 3.11): la maquetación
+  /// brillante y la de glow llevan el MISMO textAlign que el texto
+  /// base, así el barrido cae exacto sobre los glifos también en
+  /// las líneas de la derecha (sin esto el barrido se maquetaba a
+  /// la izquierda y las cajas no coincidían con el texto).
+  final TextAlign textAlign;
 
   /// Fin efectivo de la palabra i (ms).
   int _wordEndMs(int i) {
@@ -976,7 +1180,8 @@ class _WordSweepPainter extends CustomPainter {
         identical(cached.line, line) &&
         cached.width == width &&
         cached.dimStyle == dimStyle &&
-        cached.brightStyle == brightStyle) {
+        cached.brightStyle == brightStyle &&
+        cached.textAlign == textAlign) {
       return cached;
     }
     final layout = _buildLayout(width);
@@ -992,6 +1197,7 @@ class _WordSweepPainter extends CustomPainter {
     final brightPainter = TextPainter(
       text: TextSpan(text: text, style: brightStyle),
       textDirection: TextDirection.ltr,
+      textAlign: textAlign,
       maxLines: 10,
     )..layout(maxWidth: width);
     // Glow: misma maquetación, texto transparente con sombra blanca.
@@ -1009,6 +1215,7 @@ class _WordSweepPainter extends CustomPainter {
         ),
       ),
       textDirection: TextDirection.ltr,
+      textAlign: textAlign,
       maxLines: 10,
     )..layout(maxWidth: width);
     // Cajas de cada palabra, SIN unirlas: una palabra que se parte
@@ -1037,6 +1244,7 @@ class _WordSweepPainter extends CustomPainter {
       width: width,
       dimStyle: dimStyle,
       brightStyle: brightStyle,
+      textAlign: textAlign,
       brightPainter: brightPainter,
       glowPainter: glowPainter,
       wordBoxes: wordBoxes,
@@ -1176,6 +1384,7 @@ class _SweepLayout {
     required this.width,
     required this.dimStyle,
     required this.brightStyle,
+    required this.textAlign,
     required this.brightPainter,
     required this.glowPainter,
     required this.wordBoxes,
@@ -1186,8 +1395,91 @@ class _SweepLayout {
   final double width;
   final TextStyle dimStyle;
   final TextStyle brightStyle;
+  final TextAlign textAlign;
   final TextPainter brightPainter;
   final TextPainter glowPainter;
   final List<List<Rect>> wordBoxes;
   final List<int> wordEnds;
+}
+
+/// Hueco de música sin letra (intro, interludio, outro): una nota de
+/// música + 5 puntitos que se van llenando conforme se acerca el
+/// siguiente verso, con los segundos restantes. Fuera de su hueco la
+/// fila queda atenuada con los puntos vacíos: se ve que ahí hay
+/// música sin letra, no una línea vacía ni un error. El outro no
+/// tiene siguiente verso: solo la nota, sin cuenta. Los puntos se
+/// actualizan con el reloj a vsync (como el barrido).
+class _MusicGapRow extends StatelessWidget {
+  const _MusicGapRow({
+    required this.gapStartMs,
+    required this.nextStartMs,
+    required this.clock,
+  });
+
+  final int gapStartMs;
+  final int? nextStartMs;
+  final ValueListenable<int> clock;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final onSurface = theme.colorScheme.onSurface;
+    return ValueListenableBuilder<int>(
+      valueListenable: clock,
+      builder: (context, positionMs, _) {
+        // Local para que el compilador promueva el nullable (el
+        // campo no se promueve dentro del closure del builder).
+        final next = nextStartMs;
+        final inGap =
+            positionMs >= gapStartMs && (next == null || positionMs < next);
+        final total = next == null
+            ? 0
+            : (next - gapStartMs).clamp(1, 1 << 31);
+        final progress = next == null || !inGap
+            ? 0.0
+            : ((positionMs - gapStartMs) / total).clamp(0.0, 1.0);
+        final filled = (progress * 5).floor().clamp(0, 5);
+        final remainingSec = next == null || !inGap
+            ? null
+            : ((next - positionMs) / 1000).ceil();
+        return Opacity(
+          opacity: inGap ? 1.0 : 0.45,
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: <Widget>[
+              Icon(Icons.music_note, size: 18, color: onSurface),
+              const SizedBox(width: 10),
+              ...List<Widget>.generate(5, (i) {
+                final isFilled = i < filled;
+                return Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 3),
+                  child: Container(
+                    width: 8,
+                    height: 8,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: isFilled
+                          ? onSurface
+                          : onSurface.withValues(alpha: 0.25),
+                    ),
+                  ),
+                );
+              }),
+              if (remainingSec != null) ...<Widget>[
+                const SizedBox(width: 10),
+                Text(
+                  '$remainingSec s',
+                  style: (theme.textTheme.bodyMedium ?? const TextStyle())
+                      .copyWith(
+                        color: onSurface,
+                        fontWeight: FontWeight.w600,
+                      ),
+                ),
+              ],
+            ],
+          ),
+        );
+      },
+    );
+  }
 }

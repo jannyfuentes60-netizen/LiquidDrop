@@ -7,6 +7,7 @@ import '../../core/models/media.dart';
 import '../../core/providers/providers.dart';
 import '../../widgets/mornye_sheet.dart';
 import 'appearance_screen.dart';
+import 'settings_layout.dart';
 
 /// Perfil (fase 3.4): nombre + estadísticas REALES.
 ///
@@ -93,9 +94,12 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
           const SliverToBoxAdapter(
             child: MornyeSheetPageHeader(title: 'Perfil'),
           ),
+          // Aire entre el encabezado y el avatar (8, como en las
+          // subpáginas de `_SubPage`).
+          const SliverToBoxAdapter(child: SizedBox(height: 8)),
           SliverToBoxAdapter(
             child: Padding(
-              padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
               child: Row(
                 children: <Widget>[
                   Container(
@@ -147,7 +151,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
               padding: const EdgeInsets.symmetric(horizontal: 16),
               child: Material(
                 color: scheme.surfaceContainer,
-                borderRadius: BorderRadius.circular(16),
+                borderRadius: BorderRadius.circular(SettingsLayout.groupRadius),
                 clipBehavior: Clip.antiAlias,
                 child: Padding(
                   padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
@@ -185,14 +189,14 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
             ),
           ),
           const SliverToBoxAdapter(
-            child: _ProfileSectionHeader(title: 'Tu colección'),
+            child: SettingsSectionHeader(title: 'Tu colección'),
           ),
           SliverToBoxAdapter(
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 16),
               child: Material(
                 color: scheme.surfaceContainer,
-                borderRadius: BorderRadius.circular(16),
+                borderRadius: BorderRadius.circular(SettingsLayout.groupRadius),
                 clipBehavior: Clip.antiAlias,
                 child: Padding(
                   padding: const EdgeInsets.symmetric(vertical: 16),
@@ -215,31 +219,34 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
           ),
           if (completed.isNotEmpty) ...<Widget>[
             const SliverToBoxAdapter(
-              child: _ProfileSectionHeader(title: 'Descargas recientes'),
+              child: SettingsSectionHeader(title: 'Descargas recientes'),
             ),
-            SliverList(
-              delegate: SliverChildBuilderDelegate((context, index) {
-                final item = completed[index];
-                return _RecentDownloadRow(
-                  download: item,
-                  onTap: () => _playLocal(ref, item),
-                );
-              }, childCount: completed.take(5).length),
+            // Las descargas recientes van en tarjeta de grupo como
+            // las demás filas (antes eran ListTiles sueltos a borde
+            // de pantalla). El divisor usa indent 76 (16 de página
+            // + portada 48 + gap 12): empieza donde empieza el
+            // texto, no bajo la portada.
+            SliverToBoxAdapter(
+              child: SettingsGroupCard(
+                dividerIndent: 76,
+                children: <Widget>[
+                  for (final item in completed.take(5))
+                    _RecentDownloadRow(
+                      download: item,
+                      onTap: () => _playLocal(ref, item),
+                    ),
+                ],
+              ),
             ),
           ],
-          SliverToBoxAdapter(
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(20, 24, 20, 32),
-              child: Text(
-                'Las estadísticas de escucha — tiempo total, racha, '
-                'hábitos por día, día favorito, artistas destacados y '
-                'top álbumes — necesitan el historial de reproducción '
-                'del host, que aún no tiene canal en Flutter. Tampoco '
-                'se puede cambiar la foto de perfil todavía.',
-                style: theme.textTheme.bodySmall?.copyWith(
-                  color: scheme.onSurfaceVariant,
-                ),
-              ),
+          const SliverToBoxAdapter(
+            child: SettingsNote(
+              text:
+                  'Las estadísticas de escucha — tiempo total, racha, '
+                  'hábitos por día, día favorito, artistas destacados y '
+                  'top álbumes — necesitan el historial de reproducción '
+                  'del host, que aún no tiene canal en Flutter. Tampoco '
+                  'se puede cambiar la foto de perfil todavía.',
             ),
           ),
         ],
@@ -262,31 +269,6 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
             isLocal: true,
           ),
         );
-  }
-}
-
-/// Encabezado de sección (`titleMedium` w600, como en el inicio).
-class _ProfileSectionHeader extends StatelessWidget {
-  const _ProfileSectionHeader({required this.title});
-
-  final String title;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(20, 24, 20, 12),
-      child: Semantics(
-        header: true,
-        child: Text(
-          title,
-          style: theme.textTheme.titleMedium?.copyWith(
-            color: theme.colorScheme.onSurface,
-            fontWeight: FontWeight.w600,
-          ),
-        ),
-      ),
-    );
   }
 }
 
@@ -323,7 +305,9 @@ class _StatCell extends StatelessWidget {
   }
 }
 
-/// Una descarga completada: portada 48 radio 8, título 16, artista 14.
+/// Una descarga completada: portada 48 radio 8, título `bodyLarge`,
+/// artista `bodySmall`. Es [SettingsRow] con la portada de leading
+/// (el divisor del grupo usa indent 76 para ella).
 class _RecentDownloadRow extends StatelessWidget {
   const _RecentDownloadRow({required this.download, required this.onTap});
 
@@ -333,8 +317,7 @@ class _RecentDownloadRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    return ListTile(
-      contentPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 4),
+    return SettingsRow(
       leading: RepaintBoundary(
         child: ClipRRect(
           borderRadius: BorderRadius.circular(8),
@@ -348,21 +331,8 @@ class _RecentDownloadRow extends StatelessWidget {
           ),
         ),
       ),
-      title: Text(
-        download.title,
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
-        style: const TextStyle(fontSize: 16),
-      ),
-      subtitle: Text(
-        download.channel,
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
-        style: TextStyle(
-          fontSize: 14,
-          color: theme.colorScheme.onSurfaceVariant,
-        ),
-      ),
+      title: download.title,
+      subtitle: download.channel,
       onTap: onTap,
     );
   }

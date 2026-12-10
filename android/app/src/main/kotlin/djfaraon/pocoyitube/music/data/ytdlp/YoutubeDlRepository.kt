@@ -1459,11 +1459,20 @@ class YoutubeDlRepository(private val context: Context) {
     // fuentes se piden EN PARALELO (cada una con su timeout de 6 s)
     // para no sumar latencias.
     data class LyricWord(val text: String, val startMs: Long, val endMs: Long)
+    // Fase 3.11: `singer` es el agente del TTML de Apple (`ttm:agent`
+    // del <p>, p. ej. "v1"/"v2" — un identificador, NO un nombre: el
+    // proveedor no trae el nombre del cantante por línea) y
+    // `background` el texto de las voces traseras (`ttm:role="x-bg"`,
+    // que antes se tiraba). LRC/YTM/LRCLIB no traen cantante por
+    // línea: ahí singer es null y el lado se decide por solape (ver
+    // la vista de letra en Dart).
     data class LyricLine(
         val text: String,
         val startMs: Long,
         val endMs: Long? = null,
-        val words: List<LyricWord> = emptyList()
+        val words: List<LyricWord> = emptyList(),
+        val singer: String? = null,
+        val background: String? = null
     )
 
     // Resultado del fetch de letra (v1.10.3, punto 5): además de las
@@ -1544,18 +1553,25 @@ class YoutubeDlRepository(private val context: Context) {
 
     // Normalización de intervalos (v1.10.4, como BitChord LyricLine.kt
     // y LyricFocus.kt): ordena por startMs; si dos líneas comparten el
-    // mismo startMs se queda una sola (la que trae tiempos por palabra,
-    // si no la más larga); recorta cada endMs al startMs de la siguiente
-    // línea para que NUNCA se solapen; si falta endMs usa el startMs de
-    // la siguiente línea como fin (última línea: fin de su última palabra
-    // + 2 s). La activa es la única cuyo intervalo [startMs, endMs)
-    // contiene la posición; en los huecos, ninguna. La distancia a la
-    // siguiente línea NO es evidencia de fin (BitChord es explícito),
-    // así que un endMs del proveedor más corto que el siguiente inicio
-    // se respeta tal cual.
+    // mismo startMs Y el mismo texto se queda una sola (la que trae
+    // tiempos por palabra, si no la más larga). Fase 3.11 (dueto): el
+    // endMs del proveedor se respeta TAMBIÉN cuando se pasa del
+    // inicio de la siguiente línea — ese solape es real (dos voces a
+    // la vez) y antes se recortaba, así que la primera voz se
+    // "apuraba" para pasar a la otra. Sin endMs del proveedor se usa
+    // el inicio de la siguiente línea como fin (última línea: fin de
+    // su última palabra + 2 s). La distancia a la siguiente línea NO
+    // es evidencia de fin (BitChord es explícito), así que un endMs
+    // del proveedor más corto que el siguiente inicio se respeta tal
+    // cual. La activa es cada línea cuyo intervalo [startMs, endMs)
+    // contiene la posición; en los huecos, ninguna.
     private fun normalizeLyricLines(lines: List<LyricLine>): List<LyricLine> {
         val sorted = lines.filter { it.text.isNotBlank() }.sortedBy { it.startMs }
-        val deduped = sorted.groupBy { it.startMs }.values.map { group ->
+        // Fase 3.11: el dedupe es por (inicio, texto normalizado):
+        // dos voces que empiezan a la vez con texto DISTINTO son un
+        // dueto y se quedan las dos; solo se funde el duplicado real
+        // (mismo inicio y mismo texto, p. ej. del prefijo fusionado).
+        val deduped = sorted.groupBy { it.startMs to normalizeText(it.text) }.values.map { group ->
             group.maxWithOrNull(
                 compareBy<LyricLine> { it.words.isNotEmpty() }.thenBy { it.text.length }
             ) ?: group.first()
@@ -1563,8 +1579,7 @@ class YoutubeDlRepository(private val context: Context) {
         return deduped.mapIndexed { index, line ->
             val nextStart = deduped.getOrNull(index + 1)?.startMs
             val end = when {
-                line.endMs != null && line.endMs > line.startMs &&
-                    (nextStart == null || line.endMs <= nextStart) -> line.endMs
+                line.endMs != null && line.endMs > line.startMs -> line.endMs
                 nextStart != null && nextStart > line.startMs -> nextStart
                 else -> {
                     val lastWordEnd = line.words.maxOfOrNull { it.endMs }
@@ -1871,8 +1886,17 @@ class YoutubeDlRepository(private val context: Context) {
                 ttmlLineFrom(paragraph)?.let { lines += it }
             }
             val sorted = lines.sortedBy { it.startMs }
+            // Fase 3.11 (dueto): el `end` del proveedor se respeta
+            // tal cual — si se pasa del inicio de la siguiente línea,
+            // las dos voces suenan a la vez y la vista las muestra
+            // juntas. Solo cuando el proveedor NO trae `end` se usa
+            // el inicio de la siguiente como fin (antes se pisaba
+            // siempre con el siguiente inicio y el solape se perdía).
             sorted.mapIndexed { index, line ->
-                line.copy(endMs = sorted.getOrNull(index + 1)?.startMs ?: line.endMs)
+                line.copy(
+                    endMs = line.endMs
+                        ?: sorted.getOrNull(index + 1)?.startMs
+                )
             }
         }.getOrDefault(emptyList())
     }
@@ -1880,6 +1904,17 @@ class YoutubeDlRepository(private val context: Context) {
     private fun ttmlLineFrom(paragraph: Element): LyricLine? {
         val pieces = mutableListOf<TtmlPiece>()
         collectTtml(paragraph, pieces)
+        // Fase 3.11: cantante y voces traseras del TTML de Apple.
+        // `ttm:agent` del <p> (p. ej. "v1"/"v2") es el identificador
+        // de la voz — la vista lo usa para poner cada voz de un lado.
+        // Las voces traseras (`ttm:role="x-bg"`) antes se tiraban en
+        // collectTtml; ahora se recogen como `background` y la vista
+        // las pone en subrenglón chiquito y atenuado bajo su línea.
+        val agent = paragraph.getAttribute("ttm:agent")
+            .takeIf { it.isNotBlank() }
+            ?: paragraph.getAttribute("agent").takeIf { it.isNotBlank() }
+        val background = collectTtmlBackground(paragraph)
+            .takeIf { it.isNotBlank() }
         val words = mergeTtmlWords(pieces)
         if (words.isEmpty()) {
             // TTML por línea: <p> con stamp y texto sin spans.
@@ -1887,15 +1922,39 @@ class YoutubeDlRepository(private val context: Context) {
             val begin = ttmlTime(paragraph.getAttribute("begin")) ?: return null
             if (text.isEmpty()) return null
             val end = ttmlTime(paragraph.getAttribute("end"))?.takeIf { it > begin }
-            return LyricLine(text, begin, endMs = end)
+            return LyricLine(text, begin, endMs = end, singer = agent, background = background)
         }
         val begin = ttmlTime(paragraph.getAttribute("begin")) ?: words.first().startMs
         return LyricLine(
             text = words.joinToString(" ") { it.text },
             startMs = minOf(begin, words.first().startMs),
             endMs = ttmlTime(paragraph.getAttribute("end")),
-            words = words
+            words = words,
+            singer = agent,
+            background = background
         )
+    }
+
+    /// Texto de las voces traseras de un <p> de TTML: el contenido de
+    /// los elementos con `ttm:role="x-bg"` (sin entrar en ellos dos
+    /// veces si van anidados). Solo el texto, sin tiempos: el
+    /// subrenglón de la vista es estático.
+    private fun collectTtmlBackground(node: Node): String {
+        val parts = mutableListOf<String>()
+        fun walk(current: Node) {
+            val children = current.childNodes
+            for (i in 0 until children.length) {
+                val child = children.item(i) ?: continue
+                if (child is Element && ttmlRole(child) == "x-bg") {
+                    child.textContent?.trim()?.takeIf { it.isNotEmpty() }
+                        ?.let { parts += it }
+                } else {
+                    walk(child)
+                }
+            }
+        }
+        walk(node)
+        return parts.joinToString(" ")
     }
 
     private fun collectTtml(node: Node, out: MutableList<TtmlPiece>) {

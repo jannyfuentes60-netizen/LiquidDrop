@@ -158,5 +158,10 @@ dependencies {
     implementation("androidx.appcompat:appcompat:1.7.0")
     implementation("androidx.media3:media3-exoplayer:1.5.1")
     implementation("androidx.media3:media3-session:1.5.1")
+    // Fase 3.11 (pre-buffer): CacheDataSource/SimpleCache para el
+    // primer pedazo de la siguiente rola (ver PlayerManager) y
+    // StandaloneDatabaseProvider para el índice del caché.
+    implementation("androidx.media3:media3-datasource:1.5.1")
+    implementation("androidx.media3:media3-database:1.5.1")
     ksp("androidx.room:room-compiler:2.7.0")
 }

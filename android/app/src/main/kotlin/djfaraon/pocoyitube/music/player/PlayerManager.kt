@@ -14,12 +14,17 @@ import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.TransferListener
+import androidx.media3.datasource.cache.CacheDataSource
+import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
+import androidx.media3.datasource.cache.SimpleCache
+import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import djfaraon.pocoyitube.music.data.ytdlp.VISIONOS_USER_AGENT
 import djfaraon.pocoyitube.music.data.ytdlp.streamClientHeaders
 import djfaraon.pocoyitube.music.util.AppLog
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -100,8 +105,58 @@ class PlayerManager(private val context: Context) {
             },
         )
 
-    // Wake lock parcial: la CPU no se duerme a mitad de una rola local en
-    // segundo plano; sin esto la reproducción se corta al apagar la pantalla.
+    // Fase 3.11 (pre-buffer): caché de stream de ExoPlayer. El
+    // registro 3.10 probó que el primer byte del PRIMER request de
+    // cada rola tarda ~5-7 s (el segundo request al mismo host, en
+    // cambio, trae el primer byte en ~450-800 ms) y que la red NO es
+    // lenta (~781-1131 kbps: la rola sube sola a 251). El itag bajo
+    // de la 3.10 no arregla el primer byte: lo que falta es que el
+    // primer pedazo ya esté en el teléfono cuando la rola empiece.
+    // SimpleCache en el caché de la app (64 MB, LRU): el pre-buffer
+    // descarga los primeros 256 KB de la siguiente rola cuando su
+    // URL ya está resuelta (ver prebufferNext), y el reproductor lee
+    // ese pedazo del caché en vez de esperar los ~5 s del servidor.
+    // El caché también guarda lo que se va sonando (útil al
+    // rebobinar); el LRU lo mantiene en 64 MB. Los archivos locales
+    // no pasan por aquí: CacheDataSource los delega al
+    // DefaultDataSource de siempre.
+    private val exoCache: SimpleCache by lazy {
+        SimpleCache(
+            java.io.File(context.cacheDir, "exo-stream"),
+            LeastRecentlyUsedCacheEvictor(64L * 1024L * 1024L),
+            StandaloneDatabaseProvider(context)
+        )
+    }
+
+    // Factoría con caché para el reproductor: el upstream es el
+    // DefaultDataSource de siempre (locales + HTTP con los headers
+    // del cliente que creó la URL). FLAG_IGNORE_CACHE_ON_ERROR: si
+    // el caché falla, se lee directo de la red como antes.
+    private val cachedDataSourceFactory: CacheDataSource.Factory by lazy {
+        CacheDataSource.Factory()
+            .setCache(exoCache)
+            .setUpstreamDataSourceFactory(
+                DefaultDataSource.Factory(context, streamHttpDataSourceFactory)
+            )
+            .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+    }
+
+    // Factoría con caché para el pre-buffer: el MISMO caché que el
+    // reproductor, pero SIN los contadores de la 3.6/3.10 (los bytes
+    // del pre-buffer NO son descarga de la rola que suena: si se
+    // contaran, el ancho sostenido se inflaría y el watchdog y el
+    // itag de arranque decidirían mal).
+    private val prebufferDataSourceFactory: CacheDataSource.Factory by lazy {
+        CacheDataSource.Factory()
+            .setCache(exoCache)
+            .setUpstreamDataSourceFactory(
+                DefaultDataSource.Factory(
+                    context,
+                    ClientAwareHttpDataSourceFactory()
+                )
+            )
+            .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+    }
     // Audio focus (v1.12.0): contenido música / uso media y
     // handleAudioFocus = true — ExoPlayer pide el foco al sonar y lo
     // suelta al parar. Si otra app suena (llamada, video, otro
@@ -146,9 +201,10 @@ class PlayerManager(private val context: Context) {
         )
         .setMediaSourceFactory(
             DefaultMediaSourceFactory(context)
-                .setDataSourceFactory(
-                    DefaultDataSource.Factory(context, streamHttpDataSourceFactory)
-                )
+                // Fase 3.11: el reproductor lee por el caché (ver
+                // exoCache): el primer pedazo pre-buffereado de la
+                // siguiente rola ya está en el teléfono al empezar.
+                .setDataSourceFactory(cachedDataSourceFactory)
         )
         .build()
 
@@ -268,6 +324,114 @@ class PlayerManager(private val context: Context) {
         else -> 0
     }
 
+    // Fase 3.11 (pre-buffer): descarga el primer pedazo de la
+    // siguiente rola (URL ya resuelta por el prefetch) al caché
+    // local, en segundo plano mientras suena la actual. El primer
+    // byte del primer request tarda ~5-7 s en googlevideo; el
+    // pre-buffer paga esa espera ANTES, así que al empezar la rola
+    // el primer byte ya está en el teléfono. Solo la siguiente
+    // rola, primeros 256 KB (~13 s de Opus 251, ~42 s de AAC 139:
+    // de sobra para el arranque de 800 ms). Si el usuario salta de
+    // rola, el pre-buffer en vuelo se cancela; si el pedazo ya está
+    // en caché, no se descarga dos veces. Corre en IO: el primer
+    // byte del pre-buffer también tarda ~5 s, pero en segundo plano
+    // no se siente. La llama PlayerHost tras resolver la URL de la
+    // siguiente rola (resolveAndAppendTail).
+    fun prebufferNext(url: String, title: String) {
+        if (!url.startsWith("http")) return
+        if (url == prebufferedUrl && cachedPrefixBytes(url) > 0) return
+        prebufferJob?.cancel()
+        prebufferedUrl = url
+        prebufferJob = scope.launch(Dispatchers.IO) {
+            val startedAt = System.currentTimeMillis()
+            runCatching {
+                val dataSource = prebufferDataSourceFactory.createDataSource()
+                try {
+                    val spec = DataSpec(Uri.parse(url), 0, PREBUFFER_BYTES, null)
+                    dataSource.open(spec)
+                    val buffer = ByteArray(32 * 1024)
+                    var read = 0L
+                    while (read < PREBUFFER_BYTES) {
+                        // Si el usuario saltó de rola, el pre-buffer
+                        // se cancela aquí (no sigue descargando 256 KB
+                        // de una rola que ya no viene).
+                        ensureActive()
+                        val n = dataSource.read(buffer, 0, buffer.size)
+                        if (n == C.RESULT_END_OF_INPUT) break
+                        if (n > 0) read += n
+                    }
+                    val tookMs = System.currentTimeMillis() - startedAt
+                    AppLog.logAction(
+                        context,
+                        "prefetch: pre-buffer $title ${read / 1024} KB en ${tookMs}ms"
+                    )
+                } finally {
+                    runCatching { dataSource.close() }
+                }
+            }.onFailure {
+                // Un pre-buffer cancelado (el usuario saltó de rola
+                // y otro pre-buffer lo reemplazó) no es un fallo: no
+                // se loguea como tal.
+                if (it is CancellationException) return@onFailure
+                AppLog.logAction(
+                    context,
+                    "prefetch: pre-buffer FALLO ($title): ${it.message}"
+                )
+            }
+        }
+    }
+
+    // Fase 3.11 (pre-buffer): si la SIGUIENTE rola de la cola ya
+    // tiene su URL resuelta (la apendió el prefetch o ya estaba en
+    // la cola), descarga su primer pedazo al caché local mientras
+    // suena la actual. Se llama al apendar una rola y al cambiar de
+    // rola: así cada rola que empieza deja pre-buffereada la
+    // siguiente, no solo la primera de la cola. Si la siguiente es
+    // la misma que ya se está pre-buffereando, no se reinicia.
+    // Las locales (uri sin http) no pasan por aquí.
+    private fun maybePrebufferNext() {
+        val state = _state.value
+        val next = state.queue.getOrNull(state.currentIndex + 1) ?: return
+        if (next.uri.startsWith("http") && next.uri != prebufferedUrl) {
+            prebufferNext(next.uri, next.title)
+        }
+    }
+
+    // Bytes del principio de [url] que ya están en el caché (0 si
+    // no hay nada). La clave del caché es la URL tal cual: la
+    // misma que usa el reproductor al arrancar la rola.
+    private fun cachedPrefixBytes(url: String): Long = runCatching {
+        val key = url
+        exoCache.getCachedBytes(key, 0, PREBUFFER_BYTES)
+    }.getOrDefault(0L)
+
+    // ¿El arranque de [url] sale del caché? Se llama en playStream
+    // (y en los re-arranques) justo antes del prepare: si el primer
+    // byte ya está en el teléfono, el "sonó en" lo dice y no usa el
+    // tiempo del upstream (que para los bytes del caché ni se
+    // dispara). Devuelve los KB en caché para el log.
+    private fun markCacheStart(url: String): Long {
+        val cachedBytes = if (url.startsWith("http")) cachedPrefixBytes(url) else 0L
+        firstByteFromCache = cachedBytes > 0
+        cacheFirstByteMs = if (firstByteFromCache) {
+            (System.currentTimeMillis() - prepareStartedAtMs).coerceAtLeast(0L)
+        } else {
+            -1L
+        }
+        if (firstByteFromCache) {
+            // Fase 3.11: el primer byte ya estaba en el teléfono
+            // (pre-buffer): el arranque no paga los ~5 s del
+            // servidor. cacheFirstByteMs es el tiempo desde el
+            // prepare hasta saber que el byte está en caché (~0 ms).
+            AppLog.logAction(
+                context,
+                "exo: primer byte desde caché en ${cacheFirstByteMs}ms " +
+                    "(${cachedBytes / 1024} KB en caché)"
+            )
+        }
+        return cachedBytes
+    }
+
     // Fase 3.2 (logs): instante en que el reproductor se quedó sin
     // rolas (STATE_ENDED). Al arrancar la siguiente se mide el hueco
     // real sin música; un tap nuevo lo limpia (el tiempo que el
@@ -293,6 +457,23 @@ class PlayerManager(private val context: Context) {
     private var prepareTitle: String? = null
     @Volatile
     private var firstByteAtMs: Long = 0L
+
+    // Fase 3.11 (pre-buffer): ¿el primer byte del arranque salió
+    // del caché (pre-buffereado) y en cuántos ms desde prepare?
+    // El callback onFirstByte del upstream NO se dispara por los
+    // bytes que vienen del caché (CacheDataSource no toca la red
+    // para ellos), así que el arranque desde caché se mide aquí:
+    // en playStream se revisa si el primer byte de la URL ya está
+    // en el caché y se guarda su tiempo. Sin esto el "sonó en"
+    // mentiría: diría que el primer byte tardó lo del upstream
+    // cuando en realidad ya estaba en el teléfono.
+    private var firstByteFromCache = false
+    private var cacheFirstByteMs: Long = -1L
+    // Pre-buffer en vuelo (solo uno a la vez: si el usuario salta
+    // de rola, el anterior se cancela) y la URL que ya se
+    // pre-buffereó (para no descargarla dos veces).
+    private var prebufferJob: Job? = null
+    private var prebufferedUrl: String? = null
 
     // Fase 3.10 (arranque barato + subida de calidad): el itag con
     // el que suena la rola actual (0 = 251, 1 = 140, 2 = 139) y el
@@ -337,6 +518,13 @@ class PlayerManager(private val context: Context) {
         // la rola): por debajo de 200 el 251 (~160 kbps + cabeceras)
         // no tiene margen y se baja directo al itag bajo; por debajo
         // de 80 ni el 140 (128 kbps) alcanza y se va al mínimo.
+        // Fase 3.11 (pre-buffer): primeros 256 KB de la siguiente
+        // rola al caché local. Es el arranque que la 3.10 midió
+        // perdiendo ~5-7 s esperando el primer byte de googlevideo;
+        // 256 KB es ~13 s de Opus 251 y ~42 s de AAC 139: sobra para
+        // el arranque de 800 ms y cabe en el caché de 64 MB aunque
+        // el usuario salte de rola varias veces.
+        private const val PREBUFFER_BYTES = 256L * 1024L
         private const val LOW_BITRATE_KBPS = 200L
         private const val MIN_BITRATE_KBPS = 80L
     }
@@ -384,7 +572,12 @@ class PlayerManager(private val context: Context) {
                     // byte → READY). Si el primer byte tardó, el
                     // cuello es la conexión a googlevideo; si llegó
                     // rápido y el READY tardó, es el goteo del buffer.
-                    val firstByteMs = if (firstByteAtMs != 0L && prepareStartedAtMs != 0L) {
+                    val firstByteMs = if (firstByteFromCache) {
+                        // Fase 3.11: el primer byte salió del caché
+                        // (pre-buffer) y el callback del upstream ni
+                        // se dispara para esos bytes.
+                        cacheFirstByteMs
+                    } else if (firstByteAtMs != 0L && prepareStartedAtMs != 0L) {
                         (firstByteAtMs - prepareStartedAtMs).coerceAtLeast(0L)
                     } else {
                         -1L
@@ -394,7 +587,13 @@ class PlayerManager(private val context: Context) {
                         if (resolveMs >= 0) {
                             "carga: ${pendingStartTitle} sonó en ${totalMs}ms " +
                                 "(URL en ${resolveMs}ms, exo ${totalMs - resolveMs}ms" +
-                                if (firstByteMs >= 0) ", primer byte en ${firstByteMs}ms" else "" +
+                                if (firstByteMs >= 0) {
+                                    if (firstByteFromCache) {
+                                        ", primer byte desde caché en ${firstByteMs}ms"
+                                    } else {
+                                        ", primer byte en ${firstByteMs}ms"
+                                    }
+                                } else "" +
                                 ")"
                         } else {
                             "carga: ${pendingStartTitle} sonó en ${totalMs}ms"
@@ -457,6 +656,12 @@ class PlayerManager(private val context: Context) {
                         )
                         endedAtMs = 0L
                     }
+                    // Fase 3.11 (pre-buffer): la rola que empieza deja
+                    // pre-buffereada la siguiente de la cola (su URL
+                    // ya está resuelta desde el prefetch): así cada
+                    // rola arranca con el primer byte ya en el
+                    // teléfono, no solo la primera de la cola.
+                    maybePrebufferNext()
                 }
                 updatePosition()
             }
@@ -508,6 +713,10 @@ class PlayerManager(private val context: Context) {
         prepareStartedAtMs = System.currentTimeMillis()
         prepareTitle = tracks[index].title
         firstByteAtMs = 0L
+        // Fase 3.11: el primer byte de la rola de la cola puede ya
+        // estar en el caché (pre-buffer): se mide igual que en
+        // playStream.
+        markCacheStart(tracks[index].uri)
         currentBitrateTier = 0
         qualityUpgradedThisTrack = false
         AppLog.logAction(
@@ -571,6 +780,11 @@ class PlayerManager(private val context: Context) {
         prepareStartedAtMs = System.currentTimeMillis()
         prepareTitle = title
         firstByteAtMs = 0L
+        // Fase 3.11: si el primer byte ya está en el caché (el
+        // pre-buffer lo descargó mientras sonaba la anterior), el
+        // arranque no espera los ~5 s del servidor: markCacheStart
+        // lo mide y lo deja en el registro.
+        markCacheStart(url)
         AppLog.logAction(
             context,
             "player playStream: $title (${if (isVideo) "video" else "audio"}" +
@@ -639,6 +853,10 @@ class PlayerManager(private val context: Context) {
                 player.play()
             }
         }
+        // Fase 3.11 (pre-buffer): si la rola apendada quedó como la
+        // siguiente de la que suena, su primer pedazo se descarga al
+        // caché local mientras suena la actual.
+        maybePrebufferNext()
     }
 
     // Fase 3.3: reanuda la rola actual con una URL recién resuelta,
@@ -685,6 +903,10 @@ class PlayerManager(private val context: Context) {
         prepareStartedAtMs = System.currentTimeMillis()
         prepareTitle = track.title
         firstByteAtMs = 0L
+        // Fase 3.11: la URL fresca casi nunca está en el caché (es
+        // nueva), pero si el re-resolve devolvió la misma URL que ya
+        // se pre-buffereó, el arranque sí sale del caché.
+        markCacheStart(url)
         AppLog.logAction(
             context,
             "stream: re-resuelto, reanudando en ${positionMs}ms (${track.title})"
@@ -752,6 +974,9 @@ class PlayerManager(private val context: Context) {
         prepareStartedAtMs = System.currentTimeMillis()
         prepareTitle = track.title
         firstByteAtMs = 0L
+        // Fase 3.11: la URL del 251 es fresca (no está en el caché),
+        // pero se mide igual por si el pre-buffer la alcanzó.
+        markCacheStart(url)
         AppLog.logAction(context, "stream: subido a itag 251 en ${positionMs}ms (${track.title})")
         runCatching {
             player.replaceMediaItem(index, track.toMediaItem(index.toString()))

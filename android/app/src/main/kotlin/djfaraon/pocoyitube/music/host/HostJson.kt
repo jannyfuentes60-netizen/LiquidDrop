@@ -152,6 +152,10 @@ fun lyricsResultToMap(result: LyricsResult): Map<String, Any?> = mapOf(
             "text" to line.text,
             "startMs" to line.startMs,
             "endMs" to line.endMs,
+            // Fase 3.11: cantante por línea (TTML `ttm:agent`,
+            // null en LRC/YTM) y voces traseras (x-bg o paréntesis).
+            "singer" to line.singer,
+            "background" to line.background,
             "words" to line.words.map { word ->
                 mapOf<String, Any?>(
                     "text" to word.text,

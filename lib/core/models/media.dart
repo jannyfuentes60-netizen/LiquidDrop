@@ -331,10 +331,20 @@ class LyricLine {
     required this.startMs,
     this.endMs,
     this.words = const <LyricWord>[],
+    // Fase 3.11: cantante por línea (TTML `ttm:agent`, p. ej.
+    // "v1"/"v2" — un identificador, NO un nombre: el proveedor no
+    // trae el nombre del cantante) y voces traseras (`ttm:role="x-bg"`
+    // del TTML o el texto entre paréntesis de la línea). Null en
+    // LRC/YTM, que no traen cantante por línea: ahí el lado se
+    // decide por el solape (segunda voz simultánea al lado opuesto).
+    this.singer,
+    this.background,
   });
 
   factory LyricLine.fromJson(Map<String, dynamic> json) {
     final rawWords = json['words'] as List<dynamic>? ?? <dynamic>[];
+    final singer = (json['singer'] as String?)?.trim();
+    final background = (json['background'] as String?)?.trim();
     return LyricLine(
       text: json['text'] as String? ?? '',
       startMs: (json['startMs'] as num?)?.toInt() ?? 0,
@@ -342,6 +352,8 @@ class LyricLine {
       words: rawWords
           .map((e) => LyricWord.fromJson(e as Map<String, dynamic>))
           .toList(),
+      singer: singer != null && singer.isEmpty ? null : singer,
+      background: background != null && background.isEmpty ? null : background,
     );
   }
 
@@ -349,6 +361,8 @@ class LyricLine {
   final int startMs;
   final int? endMs;
   final List<LyricWord> words;
+  final String? singer;
+  final String? background;
 }
 
 /// Resultado del fetch de letra (espejo de `LyricsResult`).

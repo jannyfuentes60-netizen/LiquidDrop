@@ -11,6 +11,7 @@ import '../../widgets/mornye_sheet.dart';
 import '../update/update_controller.dart';
 import 'appearance_screen.dart';
 import 'profile_screen.dart';
+import 'settings_layout.dart';
 
 /// Ajustes estilo Mornye (fase 3.5, frente 4).
 ///
@@ -350,13 +351,19 @@ class _SettingsContentState extends ConsumerState<SettingsContent> {
         'perfil'.contains(_query.toLowerCase()) ||
         profileName.toLowerCase().contains(_query.toLowerCase());
     return ListView(
-      padding: const EdgeInsets.only(bottom: 16),
+      // Fase 3.11: margen de página 16 en todos los lados (nada
+      // pegado al borde: la 3.6 lo dejó a 0 y el usuario pidió aire).
+      // El buscador, la tarjeta de perfil y los grupos heredan este
+      // margen: ninguno trae su propio padding horizontal.
+      padding: const EdgeInsets.fromLTRB(
+        SettingsLayout.pageMargin,
+        8,
+        SettingsLayout.pageMargin,
+        32,
+      ),
       children: <Widget>[
-        // Pegado a los bordes (fase 3.6): el campo de búsqueda abarca
-        // todo el ancho de la hoja (la hoja ya trae su propio padding
-        // lateral); antes quedaba con 16 de margen a cada lado.
         Padding(
-          padding: const EdgeInsets.fromLTRB(0, 8, 0, 12),
+          padding: const EdgeInsets.only(bottom: 12),
           child: MornyeGlass.navigation(
             radius: 28,
             blurEnabled: glassEnabled,
@@ -414,18 +421,19 @@ class _SettingsContentState extends ConsumerState<SettingsContent> {
           ),
         ),
         if (showProfile)
-          // Pegado a los bordes (fase 3.6): la tarjeta abarca todo el
-          // ancho de la hoja (antes 16 de margen a cada lado). El
-          // padding interno de la fila (20 horizontal) se queda.
+          // Tarjeta de perfil (radio 28, como los grupos): el
+          // padding interno es 16h/16v, igual que las filas, para
+          // que el nombre arranque donde arrancan los títulos de
+          // las categorías (16 de página + 16 de fila = 32).
           Material(
             color: scheme.surfaceContainer,
-            borderRadius: BorderRadius.circular(28),
+            borderRadius: BorderRadius.circular(SettingsLayout.groupRadius),
             clipBehavior: Clip.antiAlias,
             child: InkWell(
               onTap: () => _openSettingsPage(context, const ProfileScreen()),
               child: Padding(
                 padding: const EdgeInsets.symmetric(
-                  horizontal: 20,
+                  horizontal: 16,
                   vertical: 16,
                 ),
                 child: Row(
@@ -484,28 +492,17 @@ class _SettingsContentState extends ConsumerState<SettingsContent> {
               ),
             ),
           ),
-        if (showProfile) const SizedBox(height: 16),
+        if (showProfile) const SizedBox(height: SettingsLayout.groupGap),
         for (var g = 0; g < visibleGroups.length; g++) ...<Widget>[
-          if (g > 0) const SizedBox(height: 16),
-          // Pegado a los bordes (fase 3.6): la tarjeta abarca todo el
-          // ancho de la hoja (antes 16 de margen a cada lado). El
-          // padding interno de las filas (16 horizontal) se queda.
-          Material(
-            color: scheme.surfaceContainer,
-            borderRadius: BorderRadius.circular(28),
-            clipBehavior: Clip.antiAlias,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: <Widget>[
-                for (var i = 0; i < visibleGroups[g].length; i++)
-                  _CategoryRow(
-                    category: visibleGroups[g][i],
-                    showDivider: i != visibleGroups[g].length - 1,
-                    onTap: () =>
-                        _openSettingsPage(context, visibleGroups[g][i].page),
-                  ),
-              ],
-            ),
+          if (g > 0) const SizedBox(height: SettingsLayout.groupGap),
+          SettingsGroupCard(
+            children: <Widget>[
+              for (final category in visibleGroups[g])
+                _CategoryRow(
+                  category: category,
+                  onTap: () => _openSettingsPage(context, category.page),
+                ),
+            ],
           ),
         ],
         if (_query.isNotEmpty && visibleGroups.isEmpty && !showProfile)
@@ -519,23 +516,30 @@ class _SettingsContentState extends ConsumerState<SettingsContent> {
               ),
             ),
           ),
-        const SizedBox(height: 16),
-        const Divider(height: 1),
-        ListTile(
-          title: const Text('Buscar actualizaciones'),
-          subtitle: Text(installedLabel),
-          trailing: checking
-              ? const SizedBox(
-                  width: 24,
-                  height: 24,
-                  child: CircularProgressIndicator(strokeWidth: 2),
-                )
-              : const Icon(CupertinoIcons.arrow_2_circlepath),
-          onTap: checking
-              ? null
-              : () => ref
-                    .read(updateControllerProvider.notifier)
-                    .checkUpdate(manual: true),
+        const SizedBox(height: SettingsLayout.groupGap),
+        // "Buscar actualizaciones" es una fila de grupo como las
+        // demás (icono + título + subtítulo + chevron), no un
+        // ListTile suelto bajo un divisor de ancho completo.
+        SettingsGroupCard(
+          children: <Widget>[
+            SettingsRow(
+              icon: CupertinoIcons.arrow_2_circlepath,
+              title: 'Buscar actualizaciones',
+              subtitle: installedLabel,
+              trailing: checking
+                  ? const SizedBox(
+                      width: 24,
+                      height: 24,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : null,
+              onTap: checking
+                  ? null
+                  : () => ref
+                        .read(updateControllerProvider.notifier)
+                        .checkUpdate(manual: true),
+            ),
+          ],
         ),
       ],
     );
@@ -545,75 +549,22 @@ class _SettingsContentState extends ConsumerState<SettingsContent> {
 /// Una categoría de la lista, como el `SettingsItem` de Mornye en su
 /// tema (`settings_group.dart`): icono plano 24 del color de la
 /// categoría (sin baldosa), título `bodyLarge`, subtítulo `bodySmall`
-/// `onSurfaceVariant`, chevron `CupertinoIcons.forward` 20 y divisor
-/// entre filas (indent 52, `rowIconDividerIndent` compacto).
+/// `onSurfaceVariant`, chevron `forward` 20. El divisor entre filas
+/// lo pone la tarjeta ([SettingsGroupCard]), no la fila.
 class _CategoryRow extends StatelessWidget {
-  const _CategoryRow({
-    required this.category,
-    required this.onTap,
-    this.showDivider = true,
-  });
+  const _CategoryRow({required this.category, required this.onTap});
 
   final _Category category;
   final VoidCallback onTap;
-  final bool showDivider;
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final scheme = theme.colorScheme;
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      children: <Widget>[
-        Material(
-          color: Colors.transparent,
-          child: InkWell(
-            onTap: onTap,
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-              child: Row(
-                children: <Widget>[
-                  Icon(
-                    category.icon,
-                    size: 24,
-                    color: _categoryIconColor(context, category.color),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      mainAxisSize: MainAxisSize.min,
-                      children: <Widget>[
-                        Text(category.title, style: theme.textTheme.bodyLarge),
-                        Text(
-                          category.subtitle,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: theme.textTheme.bodySmall?.copyWith(
-                            color: scheme.onSurfaceVariant,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  Icon(
-                    CupertinoIcons.forward,
-                    size: 20,
-                    color: scheme.onSurfaceVariant,
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
-        if (showDivider)
-          Divider(
-            height: 1,
-            indent: 52,
-            endIndent: 16,
-            color: scheme.outlineVariant,
-          ),
-      ],
+    return SettingsRow(
+      icon: category.icon,
+      iconColor: _categoryIconColor(context, category.color),
+      title: category.title,
+      subtitle: category.subtitle,
+      onTap: onTap,
     );
   }
 }
@@ -623,7 +574,9 @@ class _CategoryRow extends StatelessWidget {
 /// Página de ajustes (Mornye `MornyePageSheetHeader`): botón redondo
 /// de vidrio + título centrado 17 w600, contenido en lista. El
 /// `SliverAppBar.large` era el cuadro del top que Mornye no tiene
-/// (fase 3.6).
+/// (fase 3.6). El `SliverPadding` superior (8) es el aire entre el
+/// encabezado y el primer grupo o encabezado de sección: todas las
+/// subpáginas empiezan igual.
 class _SubPage extends StatelessWidget {
   const _SubPage({required this.title, required this.children});
 
@@ -636,61 +589,22 @@ class _SubPage extends StatelessWidget {
       body: CustomScrollView(
         slivers: <Widget>[
           SliverToBoxAdapter(child: MornyeSheetPageHeader(title: title)),
-          SliverList(delegate: SliverChildListDelegate(children)),
+          SliverPadding(
+            padding: const EdgeInsets.only(top: 8, bottom: 32),
+            sliver: SliverList(
+              delegate: SliverChildListDelegate(children),
+            ),
+          ),
         ],
       ),
     );
   }
 }
 
-/// Encabezado de sección de subpágina (`titleMedium` w600).
-class _PageSectionHeader extends StatelessWidget {
-  const _PageSectionHeader({required this.title});
-
-  final String title;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(20, 24, 20, 12),
-      child: Semantics(
-        header: true,
-        child: Text(
-          title,
-          style: theme.textTheme.titleMedium?.copyWith(
-            color: theme.colorScheme.onSurface,
-            fontWeight: FontWeight.w600,
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-/// Nota al pie de una subpágina: texto tenue `bodySmall`.
-class _PageNote extends StatelessWidget {
-  const _PageNote({required this.text});
-
-  final String text;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(20, 24, 20, 32),
-      child: Text(
-        text,
-        style: theme.textTheme.bodySmall?.copyWith(
-          color: theme.colorScheme.onSurfaceVariant,
-        ),
-      ),
-    );
-  }
-}
-
 /// Fila informativa de subpágina (título + subtítulo; con `onTap` es
-/// una acción, sin él es solo lectura).
+/// una acción, sin él es solo lectura). Es [SettingsRow] con el
+/// icono en `onSurfaceVariant` (la convención de las subpáginas);
+/// el divisor entre filas lo pone la tarjeta ([SettingsGroupCard]).
 class _InfoTile extends StatelessWidget {
   const _InfoTile({
     this.icon,
@@ -706,26 +620,11 @@ class _InfoTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return ListTile(
-      contentPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 2),
-      leading: icon == null
-          ? null
-          : Icon(icon, color: theme.colorScheme.onSurfaceVariant),
-      title: Text(title),
-      subtitle: Text(
-        subtitle,
-        style: theme.textTheme.bodySmall?.copyWith(
-          color: theme.colorScheme.onSurfaceVariant,
-        ),
-      ),
-      trailing: onTap != null
-          ? Icon(
-              CupertinoIcons.chevron_right,
-              size: 15,
-              color: theme.colorScheme.onSurfaceVariant,
-            )
-          : null,
+    return SettingsRow(
+      icon: icon,
+      iconColor: Theme.of(context).colorScheme.onSurfaceVariant,
+      title: title,
+      subtitle: subtitle,
       onTap: onTap,
     );
   }
@@ -755,46 +654,54 @@ class _PlaybackSettingsPage extends ConsumerWidget {
     return _SubPage(
       title: 'Reproducción',
       children: <Widget>[
-        _InfoTile(
-          icon: CupertinoIcons.speaker_2,
-          title: 'Salida de audio',
-          subtitle: 'Elige dónde suena la música: teléfono, Bluetooth…',
-          onTap: () async {
-            final ok = await ref
-                .read(hostChannelProvider)
-                .showSystemOutputSwitcher();
-            if (!context.mounted) return;
-            if (!ok) {
-              ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(
-                  content: Text('La salida de audio llega en fase 5'),
-                ),
-              );
-            }
-          },
+        SettingsGroupCard(
+          children: <Widget>[
+            _InfoTile(
+              icon: CupertinoIcons.speaker_2,
+              title: 'Salida de audio',
+              subtitle: 'Elige dónde suena la música: teléfono, Bluetooth…',
+              onTap: () async {
+                final ok = await ref
+                    .read(hostChannelProvider)
+                    .showSystemOutputSwitcher();
+                if (!context.mounted) return;
+                if (!ok) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(
+                      content: Text('La salida de audio llega en fase 5'),
+                    ),
+                  );
+                }
+              },
+            ),
+          ],
         ),
-        const _PageSectionHeader(title: 'Estado actual'),
-        if (!player.hasTrack)
-          const _InfoTile(
-            title: 'No hay nada sonando',
-            subtitle: 'El estado aparece cuando suene una rola.',
-          )
-        else ...<Widget>[
-          _InfoTile(title: 'Repetición', subtitle: repeat),
-          _InfoTile(
-            title: 'Aleatorio',
-            subtitle: player.shuffle ? 'Activado' : 'Desactivado',
-          ),
-          _InfoTile(
-            title: 'Velocidad',
-            subtitle: '${player.playbackSpeed.toStringAsFixed(1)}x',
-          ),
-          _InfoTile(
-            title: 'Volumen',
-            subtitle: '${(player.volume * 100).round()}%',
-          ),
-        ],
-        const _PageNote(
+        const SettingsSectionHeader(title: 'Estado actual'),
+        SettingsGroupCard(
+          children: <Widget>[
+            if (!player.hasTrack)
+              const _InfoTile(
+                title: 'No hay nada sonando',
+                subtitle: 'El estado aparece cuando suene una rola.',
+              )
+            else ...<Widget>[
+              _InfoTile(title: 'Repetición', subtitle: repeat),
+              _InfoTile(
+                title: 'Aleatorio',
+                subtitle: player.shuffle ? 'Activado' : 'Desactivado',
+              ),
+              _InfoTile(
+                title: 'Velocidad',
+                subtitle: '${player.playbackSpeed.toStringAsFixed(1)}x',
+              ),
+              _InfoTile(
+                title: 'Volumen',
+                subtitle: '${(player.volume * 100).round()}%',
+              ),
+            ],
+          ],
+        ),
+        const SettingsNote(
           text:
               'Los ajustes de reproducción (AutoMix, fundido entre rolas '
               'y otros) aún no existen en el motor de esta app.',
@@ -818,19 +725,29 @@ class _LyricsSettingsPage extends StatelessWidget {
     return const _SubPage(
       title: 'Letra',
       children: <Widget>[
-        _PageNote(
+        SettingsNote(
           text:
               'La letra sincronizada se busca sola para cada rola, en '
               'paralelo en estos proveedores; gana el primero que traiga '
               'tiempos por palabra. El reproductor muestra qué proveedor '
               'la dio.',
         ),
-        _InfoTile(title: 'lrc.red', subtitle: 'Letra sincronizada'),
-        _InfoTile(title: 'LRCLIB', subtitle: 'Letra sincronizada'),
-        _InfoTile(title: 'Unison', subtitle: 'Letra sincronizada'),
-        _InfoTile(title: 'YouTube Music', subtitle: 'Letra de YouTube Music'),
-        _InfoTile(title: 'InnerTubeX', subtitle: 'Transcripción del video'),
-        _PageNote(
+        SettingsGroupCard(
+          children: <Widget>[
+            _InfoTile(title: 'lrc.red', subtitle: 'Letra sincronizada'),
+            _InfoTile(title: 'LRCLIB', subtitle: 'Letra sincronizada'),
+            _InfoTile(title: 'Unison', subtitle: 'Letra sincronizada'),
+            _InfoTile(
+              title: 'YouTube Music',
+              subtitle: 'Letra de YouTube Music',
+            ),
+            _InfoTile(
+              title: 'InnerTubeX',
+              subtitle: 'Transcripción del video',
+            ),
+          ],
+        ),
+        SettingsNote(
           text:
               'La letra se muestra como la da el proveedor, sin '
               'acomodos de tiempo. El tamaño del texto y el '
@@ -861,32 +778,44 @@ class _DownloadSettingsPage extends ConsumerWidget {
     return _SubPage(
       title: 'Descargar',
       children: <Widget>[
-        const _PageSectionHeader(title: 'Calidades'),
-        const _InfoTile(
-          icon: CupertinoIcons.waveform,
-          title: 'Best Audio',
-          subtitle: 'OPUS directo de YouTube, máxima calidad',
+        const SettingsSectionHeader(title: 'Calidades'),
+        const SettingsGroupCard(
+          children: <Widget>[
+            _InfoTile(
+              icon: CupertinoIcons.waveform,
+              title: 'Best Audio',
+              subtitle: 'OPUS directo de YouTube, máxima calidad',
+            ),
+            _InfoTile(
+              icon: CupertinoIcons.music_note,
+              title: 'FLAC sin pérdida',
+              subtitle: '16-bit · el tamaño se calcula al descargar',
+            ),
+            _InfoTile(
+              icon: CupertinoIcons.music_note_2,
+              title: 'MP3 · 320 kbps',
+              subtitle: 'Compatible con todo',
+            ),
+          ],
         ),
-        const _InfoTile(
-          icon: CupertinoIcons.music_note,
-          title: 'FLAC sin pérdida',
-          subtitle: '16-bit · el tamaño se calcula al descargar',
+        const SettingsSectionHeader(title: 'Descarga rápida'),
+        const SettingsGroupCard(
+          children: <Widget>[
+            _InfoTile(
+              title: 'Menú ••• de una rola',
+              subtitle: 'Descarga en MP3 · 320 kbps',
+            ),
+          ],
         ),
-        const _InfoTile(
-          icon: CupertinoIcons.music_note_2,
-          title: 'MP3 · 320 kbps',
-          subtitle: 'Compatible con todo',
+        const SettingsSectionHeader(title: 'Descargas'),
+        SettingsGroupCard(
+          children: <Widget>[
+            _InfoTile(title: 'Completadas', subtitle: '$completed'),
+            _InfoTile(title: 'En curso', subtitle: '$inProgress'),
+            _InfoTile(title: 'Fallidas', subtitle: '$failed'),
+          ],
         ),
-        const _PageSectionHeader(title: 'Descarga rápida'),
-        const _InfoTile(
-          title: 'Menú ••• de una rola',
-          subtitle: 'Descarga en MP3 · 320 kbps',
-        ),
-        const _PageSectionHeader(title: 'Descargas'),
-        _InfoTile(title: 'Completadas', subtitle: '$completed'),
-        _InfoTile(title: 'En curso', subtitle: '$inProgress'),
-        _InfoTile(title: 'Fallidas', subtitle: '$failed'),
-        const _PageNote(
+        const SettingsNote(
           text:
               'La calidad por defecto aún no se puede cambiar: cada '
               'descarga elige su calidad en su hoja. FLAC 24/32-bit '
@@ -918,24 +847,32 @@ class _StorageSettingsPage extends ConsumerWidget {
     return _SubPage(
       title: 'Almacenamiento & caché',
       children: <Widget>[
-        const _PageSectionHeader(title: 'Descargas'),
-        _InfoTile(title: 'Completadas', subtitle: '$completed'),
-        _InfoTile(title: 'En curso', subtitle: '$inProgress'),
-        _InfoTile(title: 'Fallidas', subtitle: '$failed'),
-        const _PageSectionHeader(title: 'Caché'),
-        _InfoTile(
-          icon: CupertinoIcons.trash,
-          title: 'Borrar caché de imágenes',
-          subtitle: 'Libera las portadas guardadas en memoria',
-          onTap: () {
-            PaintingBinding.instance.imageCache.clear();
-            PaintingBinding.instance.imageCache.clearLiveImages();
-            ScaffoldMessenger.of(context).showSnackBar(
-              const SnackBar(content: Text('Caché de imágenes borrada.')),
-            );
-          },
+        const SettingsSectionHeader(title: 'Descargas'),
+        SettingsGroupCard(
+          children: <Widget>[
+            _InfoTile(title: 'Completadas', subtitle: '$completed'),
+            _InfoTile(title: 'En curso', subtitle: '$inProgress'),
+            _InfoTile(title: 'Fallidas', subtitle: '$failed'),
+          ],
         ),
-        const _PageNote(
+        const SettingsSectionHeader(title: 'Caché'),
+        SettingsGroupCard(
+          children: <Widget>[
+            _InfoTile(
+              icon: CupertinoIcons.trash,
+              title: 'Borrar caché de imágenes',
+              subtitle: 'Libera las portadas guardadas en memoria',
+              onTap: () {
+                PaintingBinding.instance.imageCache.clear();
+                PaintingBinding.instance.imageCache.clearLiveImages();
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(content: Text('Caché de imágenes borrada.')),
+                );
+              },
+            ),
+          ],
+        ),
+        const SettingsNote(
           text:
               'Las descargas viven en la carpeta de descargas de la app. '
               'El tamaño en disco y la ubicación aún no se exponen en '
@@ -993,54 +930,59 @@ class _LogsSettingsPage extends ConsumerWidget {
     return _SubPage(
       title: 'Registros',
       children: <Widget>[
-        const _PageSectionHeader(title: 'Archivos de registro'),
-        const _InfoTile(
-          title: 'last_action.log',
-          subtitle: 'Descargas/PocoyiTUBE Music/last_action.log',
+        const SettingsSectionHeader(title: 'Archivos de registro'),
+        SettingsGroupCard(
+          children: <Widget>[
+            const _InfoTile(
+              title: 'last_action.log',
+              subtitle: 'Descargas/PocoyiTUBE Music/last_action.log',
+            ),
+            const _InfoTile(
+              title: 'crash.log',
+              subtitle: 'Descargas/PocoyiTUBE Music/crash.log',
+            ),
+            const _InfoTile(
+              title: 'action_plain.log',
+              subtitle:
+                  'Android/data/djfaraon.pocoyitube.music/files/action_plain.log',
+            ),
+            const _InfoTile(
+              title: 'startup.log',
+              subtitle:
+                  'Android/data/djfaraon.pocoyitube.music/files/startup.log',
+            ),
+            _InfoTile(
+              icon: CupertinoIcons.square_arrow_up,
+              title: 'Compartir registro',
+              subtitle: 'Manda action_plain.log por WhatsApp, correo…',
+              onTap: () async {
+                final reason = await ref.read(hostChannelProvider).shareLog();
+                if (!context.mounted) return;
+                if (reason != null) {
+                  _showLogMessage(context, 'No se pudo compartir: $reason');
+                }
+              },
+            ),
+            _InfoTile(
+              icon: CupertinoIcons.doc_on_clipboard,
+              title: 'Copiar registro',
+              subtitle:
+                  'Copia el registro al portapapeles para pegarlo en el chat',
+              onTap: () async {
+                final text = await ref.read(hostChannelProvider).getLogText();
+                if (!context.mounted) return;
+                if (text == null || text.isEmpty) {
+                  _showLogMessage(context, 'Aún no hay registro para copiar');
+                  return;
+                }
+                await Clipboard.setData(ClipboardData(text: text));
+                if (!context.mounted) return;
+                _showLogMessage(context, 'Copiado, pégalo en el chat');
+              },
+            ),
+          ],
         ),
-        const _InfoTile(
-          title: 'crash.log',
-          subtitle: 'Descargas/PocoyiTUBE Music/crash.log',
-        ),
-        const _InfoTile(
-          title: 'action_plain.log',
-          subtitle:
-              'Android/data/djfaraon.pocoyitube.music/files/action_plain.log',
-        ),
-        const _InfoTile(
-          title: 'startup.log',
-          subtitle: 'Android/data/djfaraon.pocoyitube.music/files/startup.log',
-        ),
-        _InfoTile(
-          icon: CupertinoIcons.square_arrow_up,
-          title: 'Compartir registro',
-          subtitle: 'Manda action_plain.log por WhatsApp, correo…',
-          onTap: () async {
-            final reason = await ref.read(hostChannelProvider).shareLog();
-            if (!context.mounted) return;
-            if (reason != null) {
-              _showLogMessage(context, 'No se pudo compartir: $reason');
-            }
-          },
-        ),
-        _InfoTile(
-          icon: CupertinoIcons.doc_on_clipboard,
-          title: 'Copiar registro',
-          subtitle:
-              'Copia el registro al portapapeles para pegarlo en el chat',
-          onTap: () async {
-            final text = await ref.read(hostChannelProvider).getLogText();
-            if (!context.mounted) return;
-            if (text == null || text.isEmpty) {
-              _showLogMessage(context, 'Aún no hay registro para copiar');
-              return;
-            }
-            await Clipboard.setData(ClipboardData(text: text));
-            if (!context.mounted) return;
-            _showLogMessage(context, 'Copiado, pégalo en el chat');
-          },
-        ),
-        const _PageNote(
+        const SettingsNote(
           text:
               'La app escribe estos registros en el teléfono. Si una '
               'rola se cuelga, usa "Compartir registro" y manda el '
@@ -1059,28 +1001,29 @@ class _AboutSettingsPage extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final updateState = ref.watch(updateControllerProvider);
-    final theme = Theme.of(context);
     final version =
         '${updateState.installedVersionName ?? '2.0.0'} '
         '(build ${updateState.installedVersionCode ?? '?'})';
     return _SubPage(
       title: 'Acerca de',
       children: <Widget>[
-        _InfoTile(title: 'Versión', subtitle: version),
-        const _InfoTile(title: 'App ID', subtitle: 'djfaraon.pocoyitube.music'),
-        const _InfoTile(title: 'Licencia', subtitle: 'GPL-3.0'),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(20, 24, 20, 32),
-          child: Text(
-            'PocoyiTUBE Music (Flutter)\n\n'
-            'El inicio, el liquid glass y la barra inferior están '
-            'adaptados de Mornye (https://github.com/mornyeapp/Mornye), '
-            'Copyright 2026 zarzet, bajo GNU Lesser General Public '
-            'License v3.0 only (LGPL-3.0-only).',
-            style: theme.textTheme.bodySmall?.copyWith(
-              color: theme.colorScheme.secondary,
+        SettingsGroupCard(
+          children: <Widget>[
+            _InfoTile(title: 'Versión', subtitle: version),
+            const _InfoTile(
+              title: 'App ID',
+              subtitle: 'djfaraon.pocoyitube.music',
             ),
-          ),
+            const _InfoTile(title: 'Licencia', subtitle: 'GPL-3.0'),
+          ],
+        ),
+        SettingsNote(
+          text:
+              'PocoyiTUBE Music (Flutter)\n\n'
+              'El inicio, el liquid glass y la barra inferior están '
+              'adaptados de Mornye (https://github.com/mornyeapp/Mornye), '
+              'Copyright 2026 zarzet, bajo GNU Lesser General Public '
+              'License v3.0 only (LGPL-3.0-only).',
         ),
       ],
     );
