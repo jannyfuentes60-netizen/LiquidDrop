@@ -370,6 +370,18 @@ class HostChannel {
             _deepCast(event) as Map<String, dynamic>);
       });
 
+  /// Foto actual de las descargas en Room (4.3): el EventChannel emite
+  /// en vivo, pero si su job murió o el provider se re-suscribe, la
+  /// lista actual se pide directo para no depender del siguiente cambio.
+  /// Sin host conectado viene vacía y el stream la corrige al emitir.
+  Future<List<DownloadEntity>> getDownloads() async {
+    final result = await _call<List<Object?>>('getDownloads');
+    if (result == null) return <DownloadEntity>[];
+    return (_deepCast(result) as List<dynamic>)
+        .map((e) => DownloadEntity.fromJson(e as Map<String, dynamic>))
+        .toList();
+  }
+
   /// Stream ÚNICO de descargas (4.2): un solo `receiveBroadcastStream`.
   ///
   /// Cada `receiveBroadcastStream()` crea su propio controlador y

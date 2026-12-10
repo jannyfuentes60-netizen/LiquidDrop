@@ -393,6 +393,11 @@ class _RecentlyAddedSectionState extends ConsumerState<_RecentlyAddedSection> {
     ref.listen(downloadsProvider, (_, next) {
       _onDownloads(next.value ?? const <DownloadEntity>[]);
     });
+    // 4.3: al abrir la pantalla se vuelve a pedir la lista actual a
+    // Room (el provider siembra con getDownloads y el stream se
+    // re-suscribe): la fila aparece aunque el EventChannel estuviera
+    // atascado.
+    ref.read(downloadsRefreshProvider.notifier).bump();
   }
 
   void _onDownloads(List<DownloadEntity> items) {
@@ -566,6 +571,11 @@ class _DownloadsListSectionState extends ConsumerState<_DownloadsListSection> {
     ref.listen(downloadsProvider, (_, next) {
       _onDownloads(next.value ?? const <DownloadEntity>[]);
     });
+    // 4.3: al abrir la pantalla se vuelve a pedir la lista actual a
+    // Room (el provider siembra con getDownloads y el stream se
+    // re-suscribe): la fila aparece aunque el EventChannel estuviera
+    // atascado.
+    ref.read(downloadsRefreshProvider.notifier).bump();
   }
 
   void _onDownloads(List<DownloadEntity> items) {

@@ -21,6 +21,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.io.File
 
 /**
  * Lógica de reproducción del host (fase 3).
@@ -267,6 +268,18 @@ class PlayerHost(
     }
 
     /** Reproduce un archivo descargado (por id de Room). */
+    // 4.3: ¿existe el archivo local? file:// y rutas sueltas van por
+    // File; content:// se abre por el resolver (un Uri de MediaStore
+    // puede existir aunque el File no).
+    private fun localFileExists(uri: String): Boolean = when {
+        uri.startsWith("content://") -> runCatching {
+            context.contentResolver.openInputStream(Uri.parse(uri))?.close()
+            true
+        }.getOrDefault(false)
+        uri.startsWith("file://") -> File(Uri.parse(uri).path ?: uri).exists()
+        else -> File(uri).exists()
+    }
+
     fun playLocal(downloadId: String, onDone: (Boolean, String?) -> Unit) {
         connectAutoplayRefill()
         streamJob?.cancel()
@@ -279,6 +292,20 @@ class PlayerHost(
             }.getOrNull()
             val uri = entity?.fileUri ?: entity?.filePath
             if (entity == null || uri.isNullOrBlank()) {
+                onDone(false, "Archivo no encontrado")
+                return@launch
+            }
+            // 4.3 (Bug B): si el archivo ya no existe (se borró fuera de
+            // la app y la fila quedó con la ruta vieja: es el
+            // ERROR_CODE_IO_FILE_NOT_FOUND del registro con OLIVIA LA
+            // FLAKA, cuya descarga falló y no dejó archivo), fallar
+            // limpio aquí en vez de dejar que ExoPlayer truene con el
+            // archivo que no está.
+            if (!localFileExists(uri)) {
+                AppLog.logAction(
+                    context,
+                    "playLocal: archivo no existe: $uri (${entity.title})"
+                )
                 onDone(false, "Archivo no encontrado")
                 return@launch
             }
@@ -374,6 +401,11 @@ class PlayerHost(
         val seedVideoId = playerManager.state.value.current?.videoId.orEmpty()
         if (!awaitPlaying(seedVideoId)) return
         for ((index, track) in pending.withIndex()) {
+            // 4.3 (Bug B): un local en la cola (p. ej. la siguiente rola
+            // de una lista con descargadas) NO se resuelve por yt-dlp:
+            // su "URL" es la ruta del archivo. Se salta sin intento: el
+            // respaldo del repo (resolveStreamUrl) también lo rechaza.
+            if (track.id.startsWith("local:")) continue
             val current = playerManager.state.value.current ?: return
             if (current.videoId != seedVideoId) return
             if (index >= 2) {

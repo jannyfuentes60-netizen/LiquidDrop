@@ -172,6 +172,12 @@ class _DownloadSheetState extends ConsumerState<_DownloadSheet> {
       );
       startedId ??= id;
     }
+    if (startedId != null) {
+      // 4.3: la descarga se encoló: forzar la re-lectura para que su
+      // fila aparezca en Biblioteca/Descargas ("Descargando…" con
+      // progreso) sin esperar a que el EventChannel emita.
+      ref.read(downloadsRefreshProvider.notifier).bump();
+    }
     if (!mounted) return;
     // El messenger se captura ANTES del pop: tras cerrar la hoja el
     // contexto se desmonta y el snackbar ya no lo encontraría.

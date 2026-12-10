@@ -150,10 +150,33 @@ final homeSectionsProvider = FutureProvider<List<HomeSection>>((ref) async {
   return host.getHomeSections();
 });
 
+/// Contador para forzar una re-lectura de las descargas (4.3): al abrir
+/// Biblioteca/Descargas y al encolar una descarga, la lista se vuelve a
+/// pedir a Room para que la fila aparezca aunque el EventChannel esté
+/// atascado; la re-suscripción además re-arranca el job nativo del canal.
+/// (Riverpod 3 ya no tiene StateProvider: es un Notifier, como el resto.)
+final downloadsRefreshProvider =
+    NotifierProvider<DownloadsRefreshNotifier, int>(
+  DownloadsRefreshNotifier.new,
+);
+
+class DownloadsRefreshNotifier extends Notifier<int> {
+  @override
+  int build() => 0;
+
+  void bump() => state++;
+}
+
 /// Descargas (Room en nativo, vía EventChannel en fase 4).
-final downloadsProvider = StreamProvider<List<DownloadEntity>>((ref) {
+final downloadsProvider = StreamProvider<List<DownloadEntity>>((ref) async* {
   final host = ref.watch(hostChannelProvider);
-  return host.downloadsStream;
+  ref.watch(downloadsRefreshProvider);
+  // 4.3: siembra con la foto actual de Room ANTES de seguir el stream
+  // en vivo: así la fila aparece en cuanto se abre la pantalla o se
+  // encola una descarga, aunque el EventChannel no haya emitido (ese
+  // era el "ni siquiera aparece que está descargando").
+  yield await host.getDownloads();
+  yield* host.downloadsStream;
 });
 
 /// Orden/visibilidad de las secciones del inicio (Edit Home).

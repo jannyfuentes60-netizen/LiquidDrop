@@ -436,6 +436,11 @@ Future<void> showSongContextMenu(
             // aunque hubiera fallado).
             final host = ref.read(hostChannelProvider);
             final id = await host.startDownload(item);
+            if (id != null) {
+              // 4.3: se encoló: forzar la re-lectura para que la fila
+              // aparezca en Biblioteca/Descargas sin esperar al canal.
+              ref.read(downloadsRefreshProvider.notifier).bump();
+            }
             if (!context.mounted) return;
             ScaffoldMessenger.of(context).showSnackBar(
               SnackBar(

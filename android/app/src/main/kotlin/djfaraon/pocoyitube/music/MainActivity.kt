@@ -215,6 +215,8 @@ class MainActivity : FlutterFragmentActivity() {
                 "cancelDownload" -> cancelDownload(call, result)
                 "deleteDownload" -> deleteDownload(call, result)
                 "retryDownload" -> retryDownload(call, result)
+                // 4.3 (Bug C): foto actual de Room para Dart.
+                "getDownloads" -> getDownloads(result)
                 // Compartir desde YouTube (fase 4): datos del video
                 // del enlace + enlace pendiente del arranque en frío.
                 "fetchVideoDetails" -> fetchVideoDetails(call, result)
@@ -978,6 +980,29 @@ class MainActivity : FlutterFragmentActivity() {
 
     // ---- Descargas (fase 4) ----
 
+    // 4.3 (Bug C): foto actual de Room para Dart. El EventChannel emite
+    // en vivo, pero si su job muere o el provider se re-suscribe, Dart
+    // necesita la lista actual sin esperar al siguiente cambio: al
+    // abrir Biblioteca/Descargas y al encolar una descarga, la fila
+    // aparece aunque el canal esté atascado.
+    private fun getDownloads(result: MethodChannel.Result) {
+        hostScope.launch {
+            try {
+                val list = container().database.downloadDao()
+                    .observeAllDownloads().first()
+                result.success(list.map { downloadEntityToMap(it) })
+            } catch (t: Throwable) {
+                runCatching {
+                    result.error(
+                        "DOWNLOADS_FAILED",
+                        t.message ?: "No se pudo leer las descargas",
+                        null
+                    )
+                }
+            }
+        }
+    }
+
     // Encola una descarga con yt-dlp. Dart manda el media plano +
     // mode/audioFormat/audioBitrate/videoFormat/videoHeight/
     // flacBitDepth (la hoja de descarga). Devuelve el id "dl_…".
@@ -1613,15 +1638,30 @@ class MainActivity : FlutterFragmentActivity() {
             override fun onListen(arguments: Any?, events: EventChannel.EventSink) {
                 job?.cancel()
                 job = hostScope.launch {
-                    try {
-                        container().database.downloadDao().observeAllDownloads()
-                            .collect { list ->
-                                runCatching {
-                                    events.success(list.map { downloadEntityToMap(it) })
+                    // 4.3 (Bug C): si el Flow truena una vez, el job
+                    // moría en silencio y Dart se quedaba con la lista
+                    // vieja para siempre (la descarga encolada nunca
+                    // aparecía aunque Room sí la tenía). Ahora se
+                    // reintenta cada 1 s; la cancelación (onCancel o
+                    // nuevo onListen) NO se traga: sale sin reintentar.
+                    while (true) {
+                        try {
+                            container().database.downloadDao().observeAllDownloads()
+                                .collect { list ->
+                                    runCatching {
+                                        events.success(list.map { downloadEntityToMap(it) })
+                                    }
                                 }
-                            }
-                    } catch (t: Throwable) {
-                        runCatching { events.success(emptyList<Map<String, Any?>>()) }
+                            break
+                        } catch (t: kotlinx.coroutines.CancellationException) {
+                            throw t
+                        } catch (t: Throwable) {
+                            AppLog.logAction(
+                                this@MainActivity,
+                                "descargas: canal FALLO (${t.message}), reintentando en 1 s"
+                            )
+                            delay(1_000)
+                        }
                     }
                 }
             }

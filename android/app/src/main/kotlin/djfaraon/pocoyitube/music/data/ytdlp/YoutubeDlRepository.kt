@@ -2704,11 +2704,36 @@ class YoutubeDlRepository(private val context: Context) {
     // 139/249). La caché y la coalescencia van por tier (una URL 251
     // no sirve para un re-resolve que pide 140); la memoria de "no
     // reproducible" es por rola, sin tier.
+    // 4.3 (Bug B): una ruta de archivo local no es una URL de YouTube.
+    // Las locales llegan con webpageUrl = ruta del archivo
+    // (/storage/..., file://..., content://...); una URL de YouTube
+    // siempre empieza por http.
+    private fun isLocalPath(url: String): Boolean =
+        url.startsWith("file://") ||
+            url.startsWith("content://") ||
+            (url.startsWith("/") && !url.startsWith("//"))
+
     suspend fun resolveStreamUrl(
         media: MediaItem,
         isVideo: Boolean,
         bitrateTier: Int = 0,
     ): Result<String> {
+        // 4.3 (Bug B): un archivo local NUNCA se resuelve por InnerTube
+        // ni por yt-dlp: no es una URL y yt-dlp falla con "'...' is not
+        // a valid URL" (16 s perdidos por intento en el registro). Los
+        // locales se reproducen directo desde el archivo
+        // (PlayerHost.playLocal); este es el punto único por el que
+        // pasan TODOS los resolves, así que ningún llamador puede
+        // volver a colar una ruta local.
+        if (media.id.startsWith("local:") || isLocalPath(media.webpageUrl)) {
+            AppLog.logAction(
+                context,
+                "resolve: ${media.id} es local, no se resuelve (va directo)"
+            )
+            return Result.failure(
+                IllegalStateException("Local file, not a stream")
+            )
+        }
         val baseKey = "${media.id}:${if (isVideo) "v" else "a"}"
         val cacheKey = "$baseKey:t$bitrateTier"
         unplayableReason(baseKey)?.let { reason ->
@@ -3073,99 +3098,181 @@ class YoutubeDlRepository(private val context: Context) {
             if (stagingDir.exists()) stagingDir.deleteRecursively()
             stagingDir.mkdirs()
 
-            val targetUrl = config.media.webpageUrl
-            val request = YoutubeDLRequest(targetUrl).apply {
-                addOption("--no-playlist")
-                addOption("--no-warnings")
-                addOption("--newline")
-                // Cliente android (sin bloqueo 403). Sin player_skip: en
-                // algunos videos saltarse la página deja sin formatos y la
-                // descarga falla con "Requested format is not available".
-                addOption(
-                    "--extractor-args",
-                    "youtube:player_client=android"
+            val isAudio = config.mode == DownloadMode.AUDIO
+            val watchUrl = config.media.webpageUrl
+            var lastError: Throwable? = null
+
+            // 4.3 (Bug A): la descarga ya NO depende de que yt-dlp
+            // extraiga los formatos de YouTube con el cliente android:
+            // ese cliente ya no devuelve formatos (verificado en Linux
+            // con el yt-dlp 2025.11.12 que lleva el teléfono: el error
+            // es EXACTAMENTE el del registro del usuario, "Requested
+            // format is not available", para TODAS las rolas; el mismo
+            // error que tenía el descargador del VPS). La URL ya
+            // resuelta por InnerTubeX (la que sí suena al reproducir:
+            // itag 251 VISIONOS) se le pasa a yt-dlp como enlace
+            // directo: el extractor genérico la baja sin tocar YouTube
+            // y ffmpeg la convierte al formato pedido, con el mismo
+            // progreso y la misma publicación de antes.
+            // AUDIO: directo primero (la rola tiene que bajar); VIDEO:
+            // yt-dlp sobre YouTube primero (para no perder 1080p: la
+            // URL resuelta de video es progresiva ≤720p) y directo de
+            // respaldo. Sin reintento ciego: cada intento cambia CÓMO
+            // se pide el formato.
+            fun attempt(label: String, targetUrl: String): DownloadedFileResult {
+                // Cada intento con el staging limpio: si el anterior
+                // dejó un parcial, el selector de "archivo más grande"
+                // lo confundiría con el resultado.
+                stagingDir.listFiles()?.forEach { it.deleteRecursively() }
+                AppLog.logAction(
+                    context,
+                    "yt-dlp descargar [$label]: ${config.media.title} ($targetUrl) modo=${config.mode}"
                 )
+                val request = buildDownloadRequest(
+                    targetUrl = targetUrl,
+                    stagingDir = stagingDir,
+                    config = config,
+                    isDirectUrl = label == "directo"
+                )
+                YoutubeDL.getInstance().execute(request, downloadId) { progress, etaInSeconds, line ->
+                    val cleanProgress = progress.coerceIn(0f, 100f)
+                    onProgress(cleanProgress, etaInSeconds, line ?: "")
+                }
+                val producedFile = stagingDir.listFiles()
+                    ?.filter { it.isFile && !it.name.endsWith(".part") && !it.name.endsWith(".ytdl") }
+                    ?.maxByOrNull { it.length() }
+                    ?: error("yt-dlp finalizó pero no se encontró el archivo resultante.")
+                val savedResult = publishToDeviceLibrary(
+                    sourceFile = producedFile,
+                    isAudio = isAudio
+                )
+                stagingDir.deleteRecursively()
+                savedResult
+            }
 
-                if (config.mode == DownloadMode.VIDEO) {
-                    val height = config.selectedQuality.heightLimit
-                    val selector = if (height != null) {
-                        "bestvideo[height<=$height]+bestaudio/best[height<=$height]/best"
-                    } else {
-                        "bestvideo+bestaudio/best"
-                    }
-                    addOption("-f", selector)
-                    addOption("--merge-output-format", config.videoFormat.ext)
-                    if (config.includeSubtitles) {
-                        addOption("--write-subs")
-                        addOption("--write-auto-subs")
-                        addOption("--sub-langs", "es.*,en.*")
-                        if (config.videoFormat.ext in listOf("mp4", "mkv", "webm")) {
-                            addOption("--embed-subs")
-                        }
-                    }
+            var produced: DownloadedFileResult? = null
+            if (isAudio) {
+                val directUrl = runCatching {
+                    resolveStreamUrl(config.media, isVideo = false).getOrNull()
+                }.getOrNull()
+                if (directUrl != null) {
+                    produced = runCatching { attempt("directo", directUrl) }
+                        .onFailure {
+                            lastError = it
+                            AppLog.logAction(context, "yt-dlp descargar [directo] FALLO: ${it.message}")
+                        }.getOrNull()
                 } else {
-                    addOption("-x")
-                    addOption("--audio-format", config.audioFormat.ext)
-                    val qualityFlag = when (config.selectedQuality.audioBitrate) {
-                        "320K" -> "0"
-                        "256K" -> "2"
-                        "192K" -> "5"
-                        "128K" -> "7"
-                        else -> "0"
-                    }
-                    addOption("--audio-quality", qualityFlag)
-                    // Profundidad de bits FLAC (v1.12.0): se pasa a
-                    // ffmpeg con --postprocessor-args. Mapeo según el
-                    // codificador FLAC de ffmpeg (flacenc.c): s16 →
-                    // 16 bit; s32 + bits_per_raw_sample 24 → 24 bit;
-                    // 32 bit es EXPERIMENTAL en ffmpeg y exige
-                    // -strict experimental + bits_per_raw_sample 32.
-                    if (config.audioFormat == AudioFormatOption.FLAC) {
-                        val ppArgs = when (config.flacBitDepth) {
-                            24 -> "-sample_fmt s32 -bits_per_raw_sample 24"
-                            32 -> "-sample_fmt s32 -bits_per_raw_sample 32 -strict experimental"
-                            else -> "-sample_fmt s16"
-                        }
-                        addOption("--postprocessor-args", "ffmpeg:$ppArgs")
-                    }
+                    AppLog.logAction(
+                        context,
+                        "yt-dlp descargar [directo]: sin URL resuelta, va a YouTube"
+                    )
                 }
-
-                if (config.embedMetadata) {
-                    addOption("--add-metadata")
-                    val ext = if (config.mode == DownloadMode.VIDEO) {
-                        config.videoFormat.ext
-                    } else {
-                        config.audioFormat.ext
-                    }
-                    if (ext in listOf("mp4", "m4a", "mp3", "opus")) {
-                        addOption("--embed-thumbnail")
-                    }
+            }
+            if (produced == null) {
+                produced = runCatching { attempt("youtube", watchUrl) }
+                    .onFailure {
+                        lastError = it
+                        AppLog.logAction(context, "yt-dlp descargar [youtube] FALLO: ${it.message}")
+                    }.getOrNull()
+            }
+            if (produced == null && !isAudio) {
+                val directUrl = runCatching {
+                    resolveStreamUrl(config.media, isVideo = true).getOrNull()
+                }.getOrNull()
+                if (directUrl != null) {
+                    produced = runCatching { attempt("directo", directUrl) }
+                        .onFailure {
+                            lastError = it
+                            AppLog.logAction(context, "yt-dlp descargar [directo] FALLO: ${it.message}")
+                        }.getOrNull()
                 }
-
-                addOption("-o", "${stagingDir.absolutePath}/%(title).80s.%(ext)s")
             }
-
-            AppLog.logAction(
-                context,
-                "yt-dlp descargar: ${config.media.title} (${config.media.webpageUrl}) modo=${config.mode}"
-            )
-            YoutubeDL.getInstance().execute(request, downloadId) { progress, etaInSeconds, line ->
-                val cleanProgress = progress.coerceIn(0f, 100f)
-                onProgress(cleanProgress, etaInSeconds, line ?: "")
-            }
-
-            val producedFile = stagingDir.listFiles()
-                ?.filter { it.isFile && !it.name.endsWith(".part") && !it.name.endsWith(".ytdl") }
-                ?.maxByOrNull { it.length() }
-                ?: error("yt-dlp finalizó pero no se encontró el archivo resultante.")
-
-            val savedResult = publishToDeviceLibrary(
-                sourceFile = producedFile,
-                isAudio = config.mode == DownloadMode.AUDIO
-            )
-            stagingDir.deleteRecursively()
-            savedResult
+            produced ?: throw (lastError ?: error("No se pudo descargar"))
         }.onFailure { AppLog.logAction(context, "yt-dlp descargar FALLO: ${it.message}") }
+    }
+
+    // Petición de descarga de yt-dlp (4.3): la misma de antes, salvo dos
+    // cambios. (1) SIN `--extractor-args youtube:player_client=android`:
+    // ese pin es la causa raíz del "Requested format is not available"
+    // (el cliente android ya no devuelve formatos); sin pin, yt-dlp usa
+    // su escalera de clientes por defecto. (2) En audio, selector
+    // explícito y flexible `-f bestaudio/best` (antes no había `-f` y
+    // el selector por defecto pedía video+audio). Con URL directa
+    // (`isDirectUrl`, enlace googlevideo ya resuelto) no hay `-f` ni
+    // metadata de YouTube: el extractor genérico baja el único formato
+    // que hay y ffmpeg lo convierte al formato pedido.
+    private fun buildDownloadRequest(
+        targetUrl: String,
+        stagingDir: File,
+        config: DownloadConfig,
+        isDirectUrl: Boolean
+    ): YoutubeDLRequest = YoutubeDLRequest(targetUrl).apply {
+        addOption("--no-playlist")
+        addOption("--no-warnings")
+        addOption("--newline")
+
+        if (config.mode == DownloadMode.VIDEO) {
+            if (!isDirectUrl) {
+                val height = config.selectedQuality.heightLimit
+                val selector = if (height != null) {
+                    "bestvideo[height<=$height]+bestaudio/best[height<=$height]/best"
+                } else {
+                    "bestvideo+bestaudio/best"
+                }
+                addOption("-f", selector)
+                addOption("--merge-output-format", config.videoFormat.ext)
+                if (config.includeSubtitles) {
+                    addOption("--write-subs")
+                    addOption("--write-auto-subs")
+                    addOption("--sub-langs", "es.*,en.*")
+                    if (config.videoFormat.ext in listOf("mp4", "mkv", "webm")) {
+                        addOption("--embed-subs")
+                    }
+                }
+            }
+        } else {
+            if (!isDirectUrl) {
+                addOption("-f", "bestaudio/best")
+            }
+            addOption("-x")
+            addOption("--audio-format", config.audioFormat.ext)
+            val qualityFlag = when (config.selectedQuality.audioBitrate) {
+                "320K" -> "0"
+                "256K" -> "2"
+                "192K" -> "5"
+                "128K" -> "7"
+                else -> "0"
+            }
+            addOption("--audio-quality", qualityFlag)
+            // Profundidad de bits FLAC (v1.12.0): se pasa a
+            // ffmpeg con --postprocessor-args. Mapeo según el
+            // codificador FLAC de ffmpeg (flacenc.c): s16 →
+            // 16 bit; s32 + bits_per_raw_sample 24 → 24 bit;
+            // 32 bit es EXPERIMENTAL en ffmpeg y exige
+            // -strict experimental + bits_per_raw_sample 32.
+            if (config.audioFormat == AudioFormatOption.FLAC) {
+                val ppArgs = when (config.flacBitDepth) {
+                    24 -> "-sample_fmt s32 -bits_per_raw_sample 24"
+                    32 -> "-sample_fmt s32 -bits_per_raw_sample 32 -strict experimental"
+                    else -> "-sample_fmt s16"
+                }
+                addOption("--postprocessor-args", "ffmpeg:$ppArgs")
+            }
+        }
+
+        if (config.embedMetadata && !isDirectUrl) {
+            addOption("--add-metadata")
+            val ext = if (config.mode == DownloadMode.VIDEO) {
+                config.videoFormat.ext
+            } else {
+                config.audioFormat.ext
+            }
+            if (ext in listOf("mp4", "m4a", "mp3", "opus")) {
+                addOption("--embed-thumbnail")
+            }
+        }
+
+        addOption("-o", "${stagingDir.absolutePath}/%(title).80s.%(ext)s")
     }
 
     fun cancelDownload(downloadId: String) {
