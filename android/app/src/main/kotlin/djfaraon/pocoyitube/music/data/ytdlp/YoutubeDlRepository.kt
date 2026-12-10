@@ -3147,7 +3147,7 @@ class YoutubeDlRepository(private val context: Context) {
                     isAudio = isAudio
                 )
                 stagingDir.deleteRecursively()
-                savedResult
+                return savedResult
             }
 
             var produced: DownloadedFileResult? = null
