@@ -81,6 +81,11 @@ class PlayerHost(
     // Seed del refill en vuelo (H2b): si el aviso es para la misma
     // rola que suena, el job en curso NO se cancela.
     private var refillSeed: String? = null
+    // Fase 3.12 (pre-buffer de visibles): job en vuelo del
+    // pre-buffer de las rolas visibles de Inicio/Buscar. Cada
+    // llamada nueva lo cancela (la lista cambió o el usuario
+    // navegó a otra pantalla).
+    private var visiblePrebufferJob: Job? = null
     // Fase 3.3: generación de la reproducción actual. Cada tap nuevo
     // (playStream/playLocal) la sube: un re-resolve que termina
     // DESPUÉS de que el usuario picó otra rola se descarta en vez de
@@ -175,60 +180,89 @@ class PlayerHost(
             // los junta en ~1.3 s. Si la red mejora, la calidad sube
             // sola en caliente (maybeUpgradeQuality).
             val startupTier = playerManager.startupBitrateTier()
-            val result = repo.resolveStreamUrl(item, isVideo, startupTier)
-            result.fold(
-                onSuccess = { url ->
-                    val resolveMs = System.currentTimeMillis() - tapStarted
-                    playerManager.playStream(
-                        url, item.title, item.channel, item.thumbnailUrl,
-                        isVideo, item.id, resolveMs = resolveMs,
-                        bitrateTier = startupTier
-                    )
-                    AppLog.logAction(
-                        context,
-                        "carga: ${item.title} URL en ${resolveMs}ms"
-                    )
-                    onDone(true, null)
-                    // Fase 3.1 (H1a): la siguiente rola conocida se
-                    // resuelve EN PARALELO al fetch de autoplay, sin
-                    // esperar a sus 15. Si hay contexto de lista, es
-                    // queueItems[1]; si no (búsqueda), el primer item
-                    // del autoplay en cuanto llegue (resolveAndAppendTail
-                    // ya resuelve la primera en serie antes del resto).
-                    // El dedupe vive en resolveAndAppendTail: un videoId
-                    // que ya está en la cola no se apenda dos veces.
-                    coroutineScope {
-                        val prefetchKnown = async {
-                            val nextKnown = queueItems.drop(1).firstOrNull()
-                            if (nextKnown != null) {
-                                resolveAndAppendTail(listOf(nextKnown), isVideo)
-                            }
-                        }
-                        val tailJob = async {
-                            val autoplay = runCatching { autoplayDeferred.await() }
-                                .getOrDefault(emptyList())
-                            val recommendations = if (autoplay.isEmpty()) {
-                                repo.fetchRecommendations(item.id, 15)
-                            } else {
-                                emptyList()
-                            }
-                            val tail = when {
-                                autoplay.isNotEmpty() -> autoplay
-                                recommendations.isNotEmpty() -> recommendations.shuffled()
-                                else -> queueItems.drop(1)
-                            }
-                            resolveAndAppendTail(tail, isVideo)
-                        }
-                        prefetchKnown.await()
-                        tailJob.await()
-                    }
-                },
-                onFailure = { error ->
-                    autoplayDeferred.cancel()
-                    failStream(item, error.message ?: "error")
-                    onDone(false, error.message ?: "No se pudo cargar la rola")
-                }
+            // Fase 3.12: un fallo TRANSITORIO de resolve (red, probe,
+            // cliente que falló) no deja al reproductor en "sin pista"
+            // sin más: un reintento, una sola vez, 1 s después. Un
+            // fallo PERMANENTE ("No reproducible": age gate, borrada,
+            // región) o un timeout global (120 s: algo está muy mal)
+            // no se reintenta: el segundo intento fallaría igual y
+            // solo alargaría la espera. Si el usuario pica otra rola,
+            // el job se cancela y el reintento no corre (el delay
+            // lanza CancellationException). El reintento NO memoriza
+            // nada: solo los fallos permanentes van a la memoria de
+            // 10 min del repo, así que el segundo intento resuelve
+            // de verdad.
+            var resolvedUrl: String? = null
+            var resolveError: Throwable? = null
+            var attempt = 0
+            while (resolvedUrl == null) {
+                val result = repo.resolveStreamUrl(item, isVideo, startupTier)
+                resolvedUrl = result.getOrNull()
+                if (resolvedUrl != null) break
+                resolveError = result.exceptionOrNull()
+                val message = resolveError?.message.orEmpty()
+                val retryable = !message.startsWith("No reproducible") &&
+                    !message.startsWith("timeout")
+                if (!retryable || attempt >= 1) break
+                attempt++
+                AppLog.logAction(
+                    context,
+                    "carga: ${item.title} resolve FALLO ($message), " +
+                        "reintento 1/1 en 1 s"
+                )
+                delay(1_000)
+            }
+            val url = resolvedUrl
+            if (url == null) {
+                autoplayDeferred.cancel()
+                failStream(item, resolveError?.message ?: "error")
+                onDone(false, resolveError?.message ?: "No se pudo cargar la rola")
+                return@launch
+            }
+            val resolveMs = System.currentTimeMillis() - tapStarted
+            playerManager.playStream(
+                url, item.title, item.channel, item.thumbnailUrl,
+                isVideo, item.id, resolveMs = resolveMs,
+                bitrateTier = startupTier
             )
+            AppLog.logAction(
+                context,
+                "carga: ${item.title} URL en ${resolveMs}ms"
+            )
+            onDone(true, null)
+            // Fase 3.1 (H1a): la siguiente rola conocida se
+            // resuelve EN PARALELO al fetch de autoplay, sin
+            // esperar a sus 15. Si hay contexto de lista, es
+            // queueItems[1]; si no (búsqueda), el primer item
+            // del autoplay en cuanto llegue (resolveAndAppendTail
+            // ya resuelve la primera en serie antes del resto).
+            // El dedupe vive en resolveAndAppendTail: un videoId
+            // que ya está en la cola no se apenda dos veces.
+            coroutineScope {
+                val prefetchKnown = async {
+                    val nextKnown = queueItems.drop(1).firstOrNull()
+                    if (nextKnown != null) {
+                        resolveAndAppendTail(listOf(nextKnown), isVideo)
+                    }
+                }
+                val tailJob = async {
+                    val autoplay = runCatching { autoplayDeferred.await() }
+                        .getOrDefault(emptyList())
+                    val recommendations = if (autoplay.isEmpty()) {
+                        repo.fetchRecommendations(item.id, 15)
+                    } else {
+                        emptyList()
+                    }
+                    val tail = when {
+                        autoplay.isNotEmpty() -> autoplay
+                        recommendations.isNotEmpty() -> recommendations.shuffled()
+                        else -> queueItems.drop(1)
+                    }
+                    resolveAndAppendTail(tail, isVideo)
+                }
+                prefetchKnown.await()
+                tailJob.await()
+            }
         }
     }
 
@@ -268,6 +302,46 @@ class PlayerHost(
                 false, ""
             )
             onDone(true, null)
+        }
+    }
+
+    // Fase 3.12 (pre-buffer de visibles): pre-resuelve + pre-bufferea
+    // las primeras rolas visibles de Inicio/Buscar (máx. 3, lo acota
+    // Dart; 256 KB cada una: ~768 KB máx.). El usuario pica una rola
+    // de la lista y quiere que suene al instante: el pre-buffer de la
+    // 3.11 solo ayudaba a la SIGUIENTE rola de la cola, no al tap.
+    // Aquí el primer byte ya está en el teléfono ANTES del tap: de
+    // una en una, bajo el candado del prefetch (un resolve a la vez
+    // en toda la app) y con el caché de resolve (TTL 10 min,
+    // coalescido: si el usuario pica una de estas rolas, el tap
+    // reusa la URL ya resuelta y el primer byte sale del caché de
+    // ExoPlayer). El tier es el mismo que usaría el tap
+    // (startupBitrateTier): si no, la URL sería otra y el pre-buffer
+    // no serviría. Si la URL caducó o el caché no tiene los bytes,
+    // el tap cae al camino normal (no peor que antes). Cada llamada
+    // nueva cancela el job anterior (la lista cambió o el usuario
+    // navegó); lista vacía = solo cancelar. Corre en IO: el primer
+    // byte del pre-buffer también tarda ~5 s, pero en segundo plano
+    // no se siente. La rola que ya está en la cola (sonando o
+    // siguiente) no se pre-bufferea dos veces.
+    fun prebufferVisible(items: List<Pair<MediaItem, Boolean>>) {
+        visiblePrebufferJob?.cancel()
+        val playable = items.filter { (item, _) ->
+            item.id.isNotBlank() && item.browseId == null &&
+                !item.id.startsWith("local:")
+        }.take(3)
+        if (playable.isEmpty()) return
+        visiblePrebufferJob = scope.launch(Dispatchers.IO) {
+            val startupTier = playerManager.startupBitrateTier()
+            for ((item, isVideo) in playable) {
+                if (playerManager.state.value.queue.any { it.videoId == item.id }) {
+                    continue
+                }
+                val url = prefetchMutex.withLock {
+                    repo.resolveStreamUrl(item, isVideo, startupTier).getOrNull()
+                } ?: continue
+                playerManager.prebufferNow(url, item.title)
+            }
         }
     }
 
@@ -607,7 +681,13 @@ class PlayerHost(
         if (playerManager.state.value.isLoadingStream) {
             playerManager.stop()
         }
-        AppLog.logAction(context, "player fallo al cargar ${item.title}: $detail")
+        // Fase 3.12: el motivo real Y el resultado (se queda sin
+        // pista): antes solo salía el fallo y el "player stop" aparte,
+        // sin decir que el reproductor quedó vacío.
+        AppLog.logAction(
+            context,
+            "player fallo al cargar ${item.title}: $detail (se queda sin pista)"
+        )
     }
 
     // Registra una rola en el historial real (máx. 10, sin duplicados,

@@ -344,42 +344,79 @@ class PlayerManager(private val context: Context) {
         prebufferJob?.cancel()
         prebufferedUrl = url
         prebufferJob = scope.launch(Dispatchers.IO) {
-            val startedAt = System.currentTimeMillis()
-            runCatching {
-                val dataSource = prebufferDataSourceFactory.createDataSource()
-                try {
-                    val spec = DataSpec(Uri.parse(url), 0, PREBUFFER_BYTES, null)
-                    dataSource.open(spec)
-                    val buffer = ByteArray(32 * 1024)
-                    var read = 0L
-                    while (read < PREBUFFER_BYTES) {
-                        // Si el usuario saltó de rola, el pre-buffer
-                        // se cancela aquí (no sigue descargando 256 KB
-                        // de una rola que ya no viene).
-                        ensureActive()
-                        val n = dataSource.read(buffer, 0, buffer.size)
-                        if (n == C.RESULT_END_OF_INPUT) break
-                        if (n > 0) read += n
-                    }
-                    val tookMs = System.currentTimeMillis() - startedAt
-                    AppLog.logAction(
-                        context,
-                        "prefetch: pre-buffer $title ${read / 1024} KB en ${tookMs}ms"
-                    )
-                } finally {
-                    runCatching { dataSource.close() }
-                }
-            }.onFailure {
-                // Un pre-buffer cancelado (el usuario saltó de rola
-                // y otro pre-buffer lo reemplazó) no es un fallo: no
-                // se loguea como tal.
-                if (it is CancellationException) return@onFailure
-                AppLog.logAction(
-                    context,
-                    "prefetch: pre-buffer FALLO ($title): ${it.message}"
-                )
-            }
+            downloadPrefix(url, title, visible = false)
         }
+    }
+
+    // Fase 3.12 (pre-buffer de visibles): descarga el primer pedazo
+    // de [url] al caché, en el hilo que llama (suspende, no lanza
+    // job): PlayerHost la llama en serie para las primeras 3 rolas
+    // visibles de Inicio/Buscar, ANTES de que el usuario pique una.
+    // Devuelve los bytes leídos (los que ya había en caché, si los
+    // había). Si el pedazo ya está en caché, no descarga nada: el
+    // tap leerá de ahí. También marca prebufferedUrl para que el
+    // pre-buffer de la cola no vuelva a descargar lo mismo.
+    suspend fun prebufferNow(url: String, title: String): Long {
+        if (!url.startsWith("http")) return 0L
+        val cached = cachedPrefixBytes(url)
+        if (cached > 0) return cached
+        prebufferedUrl = url
+        return downloadPrefix(url, title, visible = true)
+    }
+
+    // Descarga el primer pedazo de [url] (256 KB) al caché, con el
+    // mismo DataSource del pre-buffer (sin los contadores de la rola
+    // que suena). Devuelve los bytes leídos. El log dice "visible"
+    // cuando es de las rolas visibles de Inicio/Buscar (fase 3.12)
+    // y sin él cuando es de la siguiente rola de la cola (3.11):
+    // el registro distingue de dónde salió el primer byte del tap.
+    private suspend fun downloadPrefix(
+        url: String,
+        title: String,
+        visible: Boolean,
+    ): Long {
+        val startedAt = System.currentTimeMillis()
+        var read = 0L
+        var ok = false
+        runCatching {
+            val dataSource = prebufferDataSourceFactory.createDataSource()
+            try {
+                val spec = DataSpec(Uri.parse(url), 0, PREBUFFER_BYTES, null)
+                dataSource.open(spec)
+                val buffer = ByteArray(32 * 1024)
+                while (read < PREBUFFER_BYTES) {
+                    // Si el usuario saltó de rola, el pre-buffer
+                    // se cancela aquí (no sigue descargando 256 KB
+                    // de una rola que ya no viene).
+                    ensureActive()
+                    val n = dataSource.read(buffer, 0, buffer.size)
+                    if (n == C.RESULT_END_OF_INPUT) break
+                    if (n > 0) read += n
+                }
+                ok = true
+            } finally {
+                runCatching { dataSource.close() }
+            }
+        }.onFailure {
+            // Un pre-buffer cancelado (el usuario saltó de rola
+            // y otro pre-buffer lo reemplazó) no es un fallo: no
+            // se loguea como tal.
+            if (it is CancellationException) return@onFailure
+            AppLog.logAction(
+                context,
+                "prefetch: pre-buffer ${if (visible) "visible " else ""}" +
+                    "FALLO ($title): ${it.message}"
+            )
+        }
+        if (ok) {
+            val tookMs = System.currentTimeMillis() - startedAt
+            AppLog.logAction(
+                context,
+                "prefetch: pre-buffer ${if (visible) "visible " else ""}" +
+                    "$title ${read / 1024} KB en ${tookMs}ms"
+            )
+        }
+        return read
     }
 
     // Fase 3.11 (pre-buffer): si la SIGUIENTE rola de la cola ya

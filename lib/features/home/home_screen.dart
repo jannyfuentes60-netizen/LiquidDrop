@@ -16,6 +16,7 @@ import '../../widgets/mornye_glass_press.dart';
 import '../../widgets/mornye_menu.dart';
 import '../../widgets/mornye_sheet.dart';
 import '../settings/settings_screen.dart';
+import 'visible_songs.dart';
 
 /// Inicio fusionado BitChord + Mornye (fase 3.3).
 ///
@@ -123,6 +124,21 @@ class HomeScreen extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final sectionsAsync = ref.watch(homeSectionsProvider);
+    // Fase 3.12: cuando cargan las secciones, pre-resolver +
+    // pre-bufferear las primeras 3 rolas visibles (las que se ven sin
+    // hacer scroll). El host resuelve su URL y descarga el primer
+    // pedazo al caché de ExoPlayer; si el usuario pica una de estas
+    // rolas, el primer byte sale del caché y suena al instante.
+    // Fire-and-forget. Si las secciones se recargan, la llamada nueva
+    // cancela el pre-buffer anterior en el host.
+    ref.listen(homeSectionsProvider, (previous, next) {
+      next.whenData((sections) {
+        final first = firstVisibleSongs(sections);
+        if (first.isNotEmpty) {
+          unawaited(ref.read(hostChannelProvider).prebufferVisible(first));
+        }
+      });
+    });
     final layoutAsync = ref.watch(homeLayoutProvider);
     final glassEnabled = ref.watch(glassActuallyEnabledProvider);
     return CustomScrollView(

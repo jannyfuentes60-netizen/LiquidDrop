@@ -180,6 +180,10 @@ class MainActivity : FlutterFragmentActivity() {
                 "getHomeSections" -> getHomeSections(result)
                 "searchYtmusic" -> searchYtmusic(call, result)
                 "resolveStreamUrl" -> resolveStreamUrl(call, result)
+                // Fase 3.12: pre-resolver + pre-bufferear las primeras
+                // rolas visibles de Inicio/Buscar (el tap suena al
+                // instante, no solo la siguiente rola de la cola).
+                "prebufferVisible" -> prebufferVisible(call, result)
                 "getHomeLayout" -> getHomeLayout(result)
                 "setHomeLayout" -> setHomeLayout(call, result)
                 // Reproductor (fase 3): PlayerManager + PlayerHost.
@@ -387,6 +391,35 @@ class MainActivity : FlutterFragmentActivity() {
                     result.error(
                         "RESOLVE_FAILED",
                         t.message ?: "Error al resolver el stream",
+                        null
+                    )
+                }
+            }
+        }
+    }
+
+    // Fase 3.12: pre-resuelve + pre-bufferea las primeras rolas
+    // visibles de Inicio/Buscar (Dart manda máx. 3). Fire-and-forget:
+    // el trabajo corre en el job del host; la respuesta solo confirma
+    // que se recibió. Lista vacía = cancelar el pre-buffer en vuelo
+    // (el usuario cambió de lista o de pantalla). Cada ítem trae su
+    // isVideo propio (el mapa de Dart lo incluye): un video no se
+    // resuelve como audio ni al revés.
+    private fun prebufferVisible(call: MethodCall, result: MethodChannel.Result) {
+        hostScope.launch {
+            try {
+                val args = callArgs(call)
+                val items = (args["items"] as? List<*>)
+                    ?.mapNotNull { (it as? Map<*, *>)?.entries?.associate { (k, v) -> k.toString() to v } }
+                    ?.map { mediaFromJson(it) to ((it["isVideo"] as? Boolean) ?: false) }
+                    .orEmpty()
+                playerHost().prebufferVisible(items)
+                result.success(true)
+            } catch (t: Throwable) {
+                runCatching {
+                    result.error(
+                        "PREBUFFER_FAILED",
+                        t.message ?: "No se pudo pre-bufferear",
                         null
                     )
                 }

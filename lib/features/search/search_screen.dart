@@ -78,6 +78,11 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
 
   @override
   void dispose() {
+    // Fase 3.12: cancelar el pre-buffer de visibles al salir de
+    // Buscar (la lista ya no vale).
+    unawaited(
+      ref.read(hostChannelProvider).prebufferVisible(const <MediaItem>[]),
+    );
     _controller.dispose();
     _focusNode.dispose();
     super.dispose();
@@ -104,6 +109,17 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
         _results = results;
         _searching = false;
       });
+      // Fase 3.12: pre-resolver + pre-bufferear las primeras 3 rolas
+      // visibles del resultado, para que el tap suene al instante en
+      // vez de esperar los ~5-7 s del primer byte. Fire-and-forget;
+      // una búsqueda nueva cancela el pre-buffer anterior en el host.
+      final firstSongs = _songs
+          .where((item) => !item.isLocal && item.id.isNotEmpty)
+          .take(3)
+          .toList();
+      if (firstSongs.isNotEmpty) {
+        unawaited(host.prebufferVisible(firstSongs));
+      }
     } catch (e) {
       if (!mounted) return;
       setState(() {
@@ -116,6 +132,10 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
 
   void _clear() {
     _controller.clear();
+    // Fase 3.12: sin resultados ya no hay visibles que pre-bufferear.
+    unawaited(
+      ref.read(hostChannelProvider).prebufferVisible(const <MediaItem>[]),
+    );
     setState(() {
       _results = <MediaItem>[];
       _searched = false;

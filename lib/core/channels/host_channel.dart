@@ -95,6 +95,22 @@ class HostChannel {
     return (_deepCast(result) as Map<String, dynamic>)['url'] as String?;
   }
 
+  /// Pre-resuelve + pre-bufferea las primeras rolas visibles de
+  /// Inicio/Buscar (fase 3.12): el host resuelve su URL (caché de
+  /// 10 min) y descarga el primer pedazo al caché de ExoPlayer, para
+  /// que el tap suene al instante en vez de esperar los ~5-7 s del
+  /// primer byte. Fire-and-forget: no se espera respuesta (el host
+  /// contesta al recibir). Lista vacía = cancelar el pre-buffer en
+  /// vuelo (la lista cambió o el usuario navegó a otra pantalla).
+  /// Máx. 3 rolas, 256 KB cada una: el host acota, pero Dart tampoco
+  /// manda más.
+  Future<void> prebufferVisible(List<MediaItem> items) => _call<void>(
+        'prebufferVisible',
+        <String, dynamic>{
+          'items': items.map((item) => item.toJson()).toList(),
+        },
+      );
+
   Future<List<HomeSection>> getHomeSections() async {
     final result = await _call<List<Object?>>('getHomeSections');
     if (result == null) return <HomeSection>[];
