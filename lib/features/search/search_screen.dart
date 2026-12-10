@@ -166,9 +166,34 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     final query = _controller.text.trim();
     return CustomScrollView(
       slivers: <Widget>[
-        SliverAppBar.large(
-          // Mornye: el título grande de la pestaña es `titleLarge` (22).
-          title: Text('Buscar', style: theme.textTheme.titleLarge),
+        // Encabezado (fase 3.6): como el de Inicio (3.5) — el
+        // `SliverAppBar.large` es el cuadro del top que Mornye NO
+        // tiene: su raíz de pestaña (`AppSliverHeader.tabRoot`) es
+        // compacta, título 28 en negrita con 6 de aire bajo la barra
+        // de estado y 16 debajo.
+        SliverToBoxAdapter(
+          child: Padding(
+            padding: EdgeInsets.only(
+              top: MediaQuery.paddingOf(context).top + 6,
+              bottom: 16,
+              left: 20,
+              right: 12,
+            ),
+            child: Semantics(
+              header: true,
+              child: Text(
+                'Buscar',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.titleLarge?.copyWith(
+                  fontSize: 28,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: -0.7,
+                  color: theme.colorScheme.onSurface,
+                ),
+              ),
+            ),
+          ),
         ),
         SliverToBoxAdapter(
           child: Padding(
@@ -268,9 +293,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                     GestureDetector(
                       onTap: () {
                         HapticFeedback.selectionClick();
-                        ref
-                            .read(recentSearchesProvider.notifier)
-                            .clear();
+                        ref.read(recentSearchesProvider.notifier).clear();
                       },
                       child: const Text(
                         'Eliminar todo',
@@ -290,9 +313,8 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                 return _RecentSearchRow(
                   query: recent,
                   onTap: () => _runQuery(recent),
-                  onDelete: () => ref
-                      .read(recentSearchesProvider.notifier)
-                      .remove(recent),
+                  onDelete: () =>
+                      ref.read(recentSearchesProvider.notifier).remove(recent),
                 );
               }, childCount: recents.length),
             ),

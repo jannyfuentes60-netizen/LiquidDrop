@@ -82,8 +82,11 @@ class PlayerHost(
         playerManager.onPlaybackEnded = { refillAutoplay(fromEnded = true) }
         // Fase 3.3: el reproductor pide re-resolver la rola actual
         // cuando su stream falla o se queda colgado a media rola.
-        playerManager.onStreamRefreshNeeded = { videoId, positionMs, isVideo ->
-            refreshCurrentStream(videoId, positionMs, isVideo)
+        // Fase 3.6: el cuarto parámetro es la escalera de bitrate
+        // (0 = 251, 1 = 140/139, 2 = 139/249), decidida por el
+        // watchdog con el ancho medido y el número de intento.
+        playerManager.onStreamRefreshNeeded = { videoId, positionMs, isVideo, bitrateTier ->
+            refreshCurrentStream(videoId, positionMs, isVideo, bitrateTier)
         }
     }
 
@@ -393,10 +396,21 @@ class PlayerHost(
     // posición donde se quedó. Si el re-resolve falla, el reproductor
     // salta a la siguiente rola (comportamiento viejo del error).
     // Si el usuario ya picó otra rola, el resultado se descarta.
-    private fun refreshCurrentStream(videoId: String, positionMs: Long, isVideo: Boolean) {
+    // Fase 3.6: bitrateTier es la escalera de itag (0 = 251, 1 =
+    // 140/139, 2 = 139/249) que decide el watchdog.
+    private fun refreshCurrentStream(
+        videoId: String,
+        positionMs: Long,
+        isVideo: Boolean,
+        bitrateTier: Int = 0,
+    ) {
         val generation = streamGeneration
         scope.launch {
             repo.invalidateStreamCache(videoId, isVideo)
+            AppLog.logAction(
+                context,
+                "stream: re-resolve con itag tier $bitrateTier ($videoId)"
+            )
             val result = repo.resolveStreamUrl(
                 MediaItem(
                     id = videoId,
@@ -406,7 +420,8 @@ class PlayerHost(
                     thumbnailUrl = "",
                     webpageUrl = "https://www.youtube.com/watch?v=$videoId"
                 ),
-                isVideo
+                isVideo,
+                bitrateTier
             )
             if (generation != streamGeneration) {
                 playerManager.abortStreamRefresh()

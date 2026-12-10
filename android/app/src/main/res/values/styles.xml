@@ -11,8 +11,21 @@
          Flutter UI initializes, as well as behind your Flutter UI while its
          running.
 
-         This Theme is only used starting with V2 of Flutter's Android embedding. -->
-    <style name="NormalTheme" parent="@android:style/Theme.Light.NoTitleBar">
+         This Theme is only used starting with V2 of Flutter's Android embedding.
+
+         Fase 3.6: desciende de `Theme.AppCompat.Light.NoActionBar` (antes
+         tema de plataforma `Theme.Light.NoTitleBar`). Defensa para
+         diálogos AppCompat (el selector de salida de MediaRouter y el
+         de Cast en fase 5): con el tema de plataforma, un diálogo
+         AppCompat creado con el contexto de la actividad caería por
+         falta de atributos AppCompat. El arreglo del crash 3.5 en sí
+         es el fondo opaco del diálogo (`ThemedChooserFragment` en
+         MainActivity.kt: el diálogo tiraba `IllegalArgumentException:
+         background can not be translucent: #0` porque la ventana de
+         la actividad Flutter es translúcida). Flutter pinta su
+         propia UI encima, así que el cambio no se ve; solo da los
+         atributos que necesitan los diálogos AppCompat. -->
+    <style name="NormalTheme" parent="Theme.AppCompat.Light.NoActionBar">
         <item name="android:windowBackground">?android:colorBackground</item>
     </style>
 </resources>

@@ -3,13 +3,16 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/providers/providers.dart';
 import '../../widgets/mornye_chrome.dart';
+import '../../widgets/mornye_sheet.dart';
 
 /// Edit Home: orden y visibilidad de las 5 secciones del inicio.
 ///
 /// Diseño de Mornye (`HomeLayoutPage`, mornyeapp/Mornye,
 /// `lib/screens/settings/home_layout_page.dart`, clon fresco 2026-12-09):
-/// - Cabecera grande de página (`AppSliverHeader.page`): título
-///   `titleLarge` (22).
+/// - Cabecera de página dentro de una hoja
+///   (`MornyePageSheetHeader`): botón redondo de vidrio + título
+///   centrado 17 w600 (el `SliverAppBar.large` era el cuadro del top
+///   que Mornye no tiene, fase 3.6).
 /// - Pista arriba: padding `fromLTRB(32, 8, 32, 16)`, `bodyMedium`
 ///   `onSurfaceVariant`.
 /// - Lista con padding horizontal 16; cada fila es una tarjeta
@@ -36,12 +39,12 @@ class EditHomeScreen extends ConsumerStatefulWidget {
 class _EditHomeScreenState extends ConsumerState<EditHomeScreen> {
   static const List<({String id, bool visible})> _factoryLayout =
       <({String id, bool visible})>[
-    (id: 'topPicks', visible: true),
-    (id: 'recentlyPlayed', visible: true),
-    (id: 'quickPlay', visible: true),
-    (id: 'recentlyAdded', visible: true),
-    (id: 'recommended', visible: true),
-  ];
+        (id: 'topPicks', visible: true),
+        (id: 'recentlyPlayed', visible: true),
+        (id: 'quickPlay', visible: true),
+        (id: 'recentlyAdded', visible: true),
+        (id: 'recommended', visible: true),
+      ];
 
   static const Map<String, String> _titles = <String, String>{
     'topPicks': 'Top Picks for You',
@@ -79,9 +82,8 @@ class _EditHomeScreenState extends ConsumerState<EditHomeScreen> {
     });
   }
 
-  List<String> get _ids => _layout!
-      .map((e) => e.visible ? e.id : '-${e.id}')
-      .toList();
+  List<String> get _ids =>
+      _layout!.map((e) => e.visible ? e.id : '-${e.id}').toList();
 
   Future<void> _save() async {
     await ref.read(hostChannelProvider).setHomeLayout(_ids);
@@ -103,12 +105,12 @@ class _EditHomeScreenState extends ConsumerState<EditHomeScreen> {
       child: Scaffold(
         body: CustomScrollView(
           slivers: <Widget>[
-            SliverAppBar.large(
-              // Mornye: el título grande de la página es `titleLarge` (22).
-              title: Text(
-                'Edit Home',
-                style: theme.textTheme.titleLarge,
-              ),
+            // Encabezado (fase 3.6): sin el cuadro del top — Mornye no
+            // usa `SliverAppBar.large` en sus páginas: la página
+            // dentro de una hoja usa `MornyePageSheetHeader` (botón
+            // redondo de vidrio + título centrado 17 w600).
+            const SliverToBoxAdapter(
+              child: MornyeSheetPageHeader(title: 'Edit Home'),
             ),
             if (_loading || _layout == null)
               const SliverFillRemaining(
@@ -155,8 +157,12 @@ class _EditHomeScreenState extends ConsumerState<EditHomeScreen> {
                         borderRadius: BorderRadius.circular(16),
                         clipBehavior: Clip.antiAlias,
                         child: Padding(
-                          padding:
-                              const EdgeInsetsDirectional.fromSTEB(16, 10, 4, 10),
+                          padding: const EdgeInsetsDirectional.fromSTEB(
+                            16,
+                            10,
+                            4,
+                            10,
+                          ),
                           child: Row(
                             children: <Widget>[
                               Expanded(
@@ -167,19 +173,22 @@ class _EditHomeScreenState extends ConsumerState<EditHomeScreen> {
                                       _titles[entry.id] ?? entry.id,
                                       maxLines: 1,
                                       overflow: TextOverflow.ellipsis,
-                                      style: theme.textTheme.bodyLarge?.copyWith(
-                                        color: onRow,
-                                        fontWeight: FontWeight.w500,
-                                      ),
+                                      style: theme.textTheme.bodyLarge
+                                          ?.copyWith(
+                                            color: onRow,
+                                            fontWeight: FontWeight.w500,
+                                          ),
                                     ),
                                     if (_subtitles[entry.id] != null)
                                       Text(
                                         _subtitles[entry.id]!,
                                         maxLines: 3,
                                         overflow: TextOverflow.ellipsis,
-                                        style: theme.textTheme.bodySmall?.copyWith(
-                                          color: colorScheme.onSurfaceVariant,
-                                        ),
+                                        style: theme.textTheme.bodySmall
+                                            ?.copyWith(
+                                              color:
+                                                  colorScheme.onSurfaceVariant,
+                                            ),
                                       ),
                                   ],
                                 ),
@@ -189,8 +198,10 @@ class _EditHomeScreenState extends ConsumerState<EditHomeScreen> {
                                 value: entry.visible,
                                 onChanged: (value) async {
                                   setState(() {
-                                    _layout![index] =
-                                        (id: entry.id, visible: value);
+                                    _layout![index] = (
+                                      id: entry.id,
+                                      visible: value,
+                                    );
                                   });
                                   await _save();
                                 },

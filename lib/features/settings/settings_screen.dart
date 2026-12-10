@@ -55,9 +55,20 @@ class SettingsScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(title: const Text('Ajustes')),
-      body: const SettingsContent(),
+    // Ruta muerta (nadie la abre: los ajustes viven en la hoja
+    // `SettingsSheet`): sin `AppBar` de Material — el cuadro del top
+    // que Mornye no tiene —, con el mismo encabezado de hoja que las
+    // subpáginas (fase 3.6).
+    return const Scaffold(
+      body: SafeArea(
+        bottom: false,
+        child: Column(
+          children: <Widget>[
+            MornyeSheetPageHeader(title: 'Ajustes'),
+            Expanded(child: SettingsContent()),
+          ],
+        ),
+      ),
     );
   }
 }
@@ -92,9 +103,7 @@ class SettingsSheet extends ConsumerWidget {
                   ),
                 ),
                 Material(
-                  color: Theme.of(
-                    context,
-                  ).colorScheme.surfaceContainerHighest,
+                  color: Theme.of(context).colorScheme.surfaceContainerHighest,
                   shape: const CircleBorder(),
                   clipBehavior: Clip.antiAlias,
                   child: InkWell(
@@ -106,7 +115,7 @@ class SettingsSheet extends ConsumerWidget {
                       message: 'Cerrar',
                       child: SizedBox.square(
                         dimension: 32,
-                        child: Icon(Icons.close, size: 20),
+                        child: Icon(CupertinoIcons.xmark, size: 20),
                       ),
                     ),
                   ),
@@ -140,11 +149,10 @@ void _openSettingsPage(BuildContext context, Widget page) {
             reverseCurve: Curves.easeIn,
           );
           return SlideTransition(
-            position:
-                Tween<Offset>(
-                  begin: const Offset(1, 0),
-                  end: Offset.zero,
-                ).animate(curved),
+            position: Tween<Offset>(
+              begin: const Offset(1, 0),
+              end: Offset.zero,
+            ).animate(curved),
             child: child,
           );
         },
@@ -254,28 +262,28 @@ class _SettingsContentState extends ConsumerState<SettingsContent> {
     final groups = <List<_Category>>[
       <_Category>[
         const _Category(
-          icon: Icons.palette_outlined,
+          icon: CupertinoIcons.paintbrush,
           color: Colors.purple,
           title: 'Apariencia',
           subtitle: 'Estilo, colores y vidrio',
           page: AppearanceScreen(),
         ),
         const _Category(
-          icon: Icons.play_circle_outline,
+          icon: CupertinoIcons.play_circle,
           color: Colors.indigo,
           title: 'Reproducción',
           subtitle: 'Reproductor y salida de audio',
           page: _PlaybackSettingsPage(),
         ),
         const _Category(
-          icon: Icons.lyrics_outlined,
+          icon: CupertinoIcons.quote_bubble,
           color: Colors.cyan,
           title: 'Letra',
           subtitle: 'Letra sincronizada y proveedores',
           page: _LyricsSettingsPage(),
         ),
         const _Category(
-          icon: Icons.download_outlined,
+          icon: CupertinoIcons.arrow_down_circle,
           color: Colors.green,
           title: 'Descargar',
           subtitle: 'Calidades y descargas',
@@ -284,34 +292,31 @@ class _SettingsContentState extends ConsumerState<SettingsContent> {
       ],
       <_Category>[
         const _Category(
-          icon: Icons.storage_outlined,
+          icon: CupertinoIcons.archivebox,
           color: Colors.indigo,
           title: 'Almacenamiento & caché',
           subtitle: 'Descargas y caché de imágenes',
           page: _StorageSettingsPage(),
         ),
         const _Category(
-          icon: Icons.article_outlined,
+          icon: CupertinoIcons.doc_text,
           color: Colors.brown,
           title: 'Registros',
           subtitle: 'Registros de la app para depurar',
           page: _LogsSettingsPage(),
         ),
         _Category(
-          icon: Icons.info_outline,
+          icon: CupertinoIcons.info_circle,
           color: Colors.grey,
           title: 'Acerca de',
-          subtitle:
-              'Versión ${updateState.installedVersionName ?? '2.0.0'}',
+          subtitle: 'Versión ${updateState.installedVersionName ?? '2.0.0'}',
           page: const _AboutSettingsPage(),
         ),
       ],
     ];
     final visibleGroups = groups
         .map(
-          (group) => group
-              .where((c) => _matches(c.title, c.subtitle))
-              .toList(),
+          (group) => group.where((c) => _matches(c.title, c.subtitle)).toList(),
         )
         .where((group) => group.isNotEmpty)
         .toList();
@@ -322,8 +327,11 @@ class _SettingsContentState extends ConsumerState<SettingsContent> {
     return ListView(
       padding: const EdgeInsets.only(bottom: 16),
       children: <Widget>[
+        // Pegado a los bordes (fase 3.6): el campo de búsqueda abarca
+        // todo el ancho de la hoja (la hoja ya trae su propio padding
+        // lateral); antes quedaba con 16 de margen a cada lado.
         Padding(
-          padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+          padding: const EdgeInsets.fromLTRB(0, 8, 0, 12),
           child: MornyeGlass.navigation(
             radius: 28,
             blurEnabled: glassEnabled,
@@ -381,73 +389,72 @@ class _SettingsContentState extends ConsumerState<SettingsContent> {
           ),
         ),
         if (showProfile)
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16),
-            child: Material(
-              color: scheme.surfaceContainer,
-              borderRadius: BorderRadius.circular(28),
-              clipBehavior: Clip.antiAlias,
-              child: InkWell(
-                onTap: () =>
-                    _openSettingsPage(context, const ProfileScreen()),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 20,
-                    vertical: 16,
-                  ),
-                  child: Row(
-                    children: <Widget>[
-                      // Como en la captura del Mornye original: círculo
-                      // oscuro con la personita en rojo. Sin foto real
-                      // que mostrar (no hay selector de foto en la app).
-                      Container(
-                        width: 64,
-                        height: 64,
-                        decoration: BoxDecoration(
-                          color: scheme.surfaceContainerHighest,
-                          shape: BoxShape.circle,
-                        ),
-                        alignment: Alignment.center,
-                        child: const Icon(
-                          CupertinoIcons.person,
-                          size: 35,
-                          color: Colors.red,
-                        ),
+          // Pegado a los bordes (fase 3.6): la tarjeta abarca todo el
+          // ancho de la hoja (antes 16 de margen a cada lado). El
+          // padding interno de la fila (20 horizontal) se queda.
+          Material(
+            color: scheme.surfaceContainer,
+            borderRadius: BorderRadius.circular(28),
+            clipBehavior: Clip.antiAlias,
+            child: InkWell(
+              onTap: () => _openSettingsPage(context, const ProfileScreen()),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 20,
+                  vertical: 16,
+                ),
+                child: Row(
+                  children: <Widget>[
+                    // Como en la captura del Mornye original: círculo
+                    // oscuro con la personita en rojo. Sin foto real
+                    // que mostrar (no hay selector de foto en la app).
+                    Container(
+                      width: 64,
+                      height: 64,
+                      decoration: BoxDecoration(
+                        color: scheme.surfaceContainerHighest,
+                        shape: BoxShape.circle,
                       ),
-                      const SizedBox(width: 16),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: <Widget>[
-                            Text(
-                              profileName.isEmpty
-                                  ? 'Configura tu perfil'
-                                  : profileName,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: theme.textTheme.titleLarge,
+                      alignment: Alignment.center,
+                      child: const Icon(
+                        CupertinoIcons.person,
+                        size: 35,
+                        color: Colors.red,
+                      ),
+                    ),
+                    const SizedBox(width: 16),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: <Widget>[
+                          Text(
+                            profileName.isEmpty
+                                ? 'Configura tu perfil'
+                                : profileName,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.titleLarge,
+                          ),
+                          Text(
+                            completedCount > 0
+                                ? '$completedCount '
+                                      '${completedCount == 1 ? 'descarga' : 'descargas'}'
+                                : 'Editar nombre y foto',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              color: scheme.onSurfaceVariant,
                             ),
-                            Text(
-                              completedCount > 0
-                                  ? '$completedCount '
-                                        '${completedCount == 1 ? 'descarga' : 'descargas'}'
-                                  : 'Editar nombre y foto',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: theme.textTheme.bodySmall?.copyWith(
-                                color: scheme.onSurfaceVariant,
-                              ),
-                            ),
-                          ],
-                        ),
+                          ),
+                        ],
                       ),
-                      Icon(
-                        CupertinoIcons.forward,
-                        size: 20,
-                        color: scheme.onSurfaceVariant,
-                      ),
-                    ],
-                  ),
+                    ),
+                    Icon(
+                      CupertinoIcons.forward,
+                      size: 20,
+                      color: scheme.onSurfaceVariant,
+                    ),
+                  ],
                 ),
               ),
             ),
@@ -455,24 +462,24 @@ class _SettingsContentState extends ConsumerState<SettingsContent> {
         if (showProfile) const SizedBox(height: 16),
         for (var g = 0; g < visibleGroups.length; g++) ...<Widget>[
           if (g > 0) const SizedBox(height: 16),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16),
-            child: Material(
-              color: scheme.surfaceContainer,
-              borderRadius: BorderRadius.circular(28),
-              clipBehavior: Clip.antiAlias,
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: <Widget>[
-                  for (var i = 0; i < visibleGroups[g].length; i++)
-                    _CategoryRow(
-                      category: visibleGroups[g][i],
-                      showDivider: i != visibleGroups[g].length - 1,
-                      onTap: () =>
-                          _openSettingsPage(context, visibleGroups[g][i].page),
-                    ),
-                ],
-              ),
+          // Pegado a los bordes (fase 3.6): la tarjeta abarca todo el
+          // ancho de la hoja (antes 16 de margen a cada lado). El
+          // padding interno de las filas (16 horizontal) se queda.
+          Material(
+            color: scheme.surfaceContainer,
+            borderRadius: BorderRadius.circular(28),
+            clipBehavior: Clip.antiAlias,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                for (var i = 0; i < visibleGroups[g].length; i++)
+                  _CategoryRow(
+                    category: visibleGroups[g][i],
+                    showDivider: i != visibleGroups[g].length - 1,
+                    onTap: () =>
+                        _openSettingsPage(context, visibleGroups[g][i].page),
+                  ),
+              ],
             ),
           ),
         ],
@@ -498,7 +505,7 @@ class _SettingsContentState extends ConsumerState<SettingsContent> {
                   height: 24,
                   child: CircularProgressIndicator(strokeWidth: 2),
                 )
-              : const Icon(Icons.system_update),
+              : const Icon(CupertinoIcons.arrow_2_circlepath),
           onTap: checking
               ? null
               : () => ref
@@ -538,10 +545,7 @@ class _CategoryRow extends StatelessWidget {
           child: InkWell(
             onTap: onTap,
             child: Padding(
-              padding: const EdgeInsets.symmetric(
-                horizontal: 16,
-                vertical: 12,
-              ),
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
               child: Row(
                 children: <Widget>[
                   Icon(
@@ -555,10 +559,7 @@ class _CategoryRow extends StatelessWidget {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       mainAxisSize: MainAxisSize.min,
                       children: <Widget>[
-                        Text(
-                          category.title,
-                          style: theme.textTheme.bodyLarge,
-                        ),
+                        Text(category.title, style: theme.textTheme.bodyLarge),
                         Text(
                           category.subtitle,
                           maxLines: 1,
@@ -594,8 +595,10 @@ class _CategoryRow extends StatelessWidget {
 
 // ---- Subpáginas (navegación local, sin rutas en app.dart) ----
 
-/// Página de ajustes (Mornye `AppSliverHeader.page`): título grande
-/// 22 y contenido en lista.
+/// Página de ajustes (Mornye `MornyePageSheetHeader`): botón redondo
+/// de vidrio + título centrado 17 w600, contenido en lista. El
+/// `SliverAppBar.large` era el cuadro del top que Mornye no tiene
+/// (fase 3.6).
 class _SubPage extends StatelessWidget {
   const _SubPage({required this.title, required this.children});
 
@@ -604,16 +607,11 @@ class _SubPage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
     return Scaffold(
       body: CustomScrollView(
         slivers: <Widget>[
-          SliverAppBar.large(
-            title: Text(title, style: theme.textTheme.titleLarge),
-          ),
-          SliverList(
-            delegate: SliverChildListDelegate(children),
-          ),
+          SliverToBoxAdapter(child: MornyeSheetPageHeader(title: title)),
+          SliverList(delegate: SliverChildListDelegate(children)),
         ],
       ),
     );
@@ -696,14 +694,13 @@ class _InfoTile extends StatelessWidget {
           color: theme.colorScheme.onSurfaceVariant,
         ),
       ),
-      trailing:
-          onTap != null
-              ? Icon(
-                  CupertinoIcons.chevron_right,
-                  size: 15,
-                  color: theme.colorScheme.onSurfaceVariant,
-                )
-              : null,
+      trailing: onTap != null
+          ? Icon(
+              CupertinoIcons.chevron_right,
+              size: 15,
+              color: theme.colorScheme.onSurfaceVariant,
+            )
+          : null,
       onTap: onTap,
     );
   }
@@ -734,7 +731,7 @@ class _PlaybackSettingsPage extends ConsumerWidget {
       title: 'Reproducción',
       children: <Widget>[
         _InfoTile(
-          icon: Icons.volume_up,
+          icon: CupertinoIcons.speaker_2,
           title: 'Salida de audio',
           subtitle: 'Elige dónde suena la música: teléfono, Bluetooth…',
           onTap: () async {
@@ -826,9 +823,7 @@ class _DownloadSettingsPage extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final downloads = ref.watch(downloadsProvider).value ?? const [];
-    final completed = downloads
-        .where((d) => d.status == 'COMPLETED')
-        .length;
+    final completed = downloads.where((d) => d.status == 'COMPLETED').length;
     final inProgress = downloads
         .where((d) => d.status == 'DOWNLOADING' || d.status == 'QUEUED')
         .length;
@@ -840,17 +835,17 @@ class _DownloadSettingsPage extends ConsumerWidget {
       children: <Widget>[
         const _PageSectionHeader(title: 'Calidades'),
         const _InfoTile(
-          icon: Icons.graphic_eq,
+          icon: CupertinoIcons.waveform,
           title: 'Best Audio',
           subtitle: 'OPUS directo de YouTube, máxima calidad',
         ),
         const _InfoTile(
-          icon: Icons.music_note,
+          icon: CupertinoIcons.music_note,
           title: 'FLAC sin pérdida',
           subtitle: '16-bit · el tamaño se calcula al descargar',
         ),
         const _InfoTile(
-          icon: Icons.audiotrack,
+          icon: CupertinoIcons.music_note_2,
           title: 'MP3 · 320 kbps',
           subtitle: 'Compatible con todo',
         ),
@@ -885,9 +880,7 @@ class _StorageSettingsPage extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final downloads = ref.watch(downloadsProvider).value ?? const [];
-    final completed = downloads
-        .where((d) => d.status == 'COMPLETED')
-        .length;
+    final completed = downloads.where((d) => d.status == 'COMPLETED').length;
     final inProgress = downloads
         .where((d) => d.status == 'DOWNLOADING' || d.status == 'QUEUED')
         .length;
@@ -903,16 +896,14 @@ class _StorageSettingsPage extends ConsumerWidget {
         _InfoTile(title: 'Fallidas', subtitle: '$failed'),
         const _PageSectionHeader(title: 'Caché'),
         _InfoTile(
-          icon: Icons.delete_outline,
+          icon: CupertinoIcons.trash,
           title: 'Borrar caché de imágenes',
           subtitle: 'Libera las portadas guardadas en memoria',
           onTap: () {
             PaintingBinding.instance.imageCache.clear();
             PaintingBinding.instance.imageCache.clearLiveImages();
             ScaffoldMessenger.of(context).showSnackBar(
-              const SnackBar(
-                content: Text('Caché de imágenes borrada.'),
-              ),
+              const SnackBar(content: Text('Caché de imágenes borrada.')),
             );
           },
         ),
@@ -959,11 +950,10 @@ class _LogsSettingsPage extends ConsumerWidget {
         ),
         const _InfoTile(
           title: 'startup.log',
-          subtitle:
-              'Android/data/djfaraon.pocoyitube.music/files/startup.log',
+          subtitle: 'Android/data/djfaraon.pocoyitube.music/files/startup.log',
         ),
         _InfoTile(
-          icon: Icons.share_outlined,
+          icon: CupertinoIcons.square_arrow_up,
           title: 'Compartir registro',
           subtitle: 'Manda action_plain.log por WhatsApp, correo…',
           onTap: () async {
@@ -972,9 +962,7 @@ class _LogsSettingsPage extends ConsumerWidget {
             if (!ok) {
               ScaffoldMessenger.of(context).showSnackBar(
                 const SnackBar(
-                  content: Text(
-                    'Aún no hay registro para compartir',
-                  ),
+                  content: Text('Aún no hay registro para compartir'),
                 ),
               );
             }
@@ -1007,10 +995,7 @@ class _AboutSettingsPage extends ConsumerWidget {
       title: 'Acerca de',
       children: <Widget>[
         _InfoTile(title: 'Versión', subtitle: version),
-        const _InfoTile(
-          title: 'App ID',
-          subtitle: 'djfaraon.pocoyitube.music',
-        ),
+        const _InfoTile(title: 'App ID', subtitle: 'djfaraon.pocoyitube.music'),
         const _InfoTile(title: 'Licencia', subtitle: 'GPL-3.0'),
         Padding(
           padding: const EdgeInsets.fromLTRB(20, 24, 20, 32),

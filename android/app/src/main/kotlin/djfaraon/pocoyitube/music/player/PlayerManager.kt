@@ -77,7 +77,8 @@ class PlayerManager(private val context: Context) {
     // (content:// y file://) no pasan por HTTP: DefaultDataSource los
     // resuelve con sus fuentes locales, así que estos headers solo
     // afectan a los streams de YouTube.
-    private val streamHttpDataSourceFactory = ClientAwareHttpDataSourceFactory()
+    private val streamHttpDataSourceFactory =
+        ClientAwareHttpDataSourceFactory { addStreamBytes(it) }
 
     // Wake lock parcial: la CPU no se duerme a mitad de una rola local en
     // segundo plano; sin esto la reproducción se corta al apagar la pantalla.
@@ -98,20 +99,25 @@ class PlayerManager(private val context: Context) {
                 .build(),
             true
         )
-        // Fase 3.3 (buffer): valores explícitos en vez del default de
-        // ExoPlayer (50 s / 50 s / 2.5 s / 5 s). Tras un rebuffer con
-        // red lenta, reanudar con solo 3 s en buffer (antes 5 s) pone
-        // la música de vuelta antes; el máximo de 60 s deja que una
-        // red buena banque más rola por delante. El mínimo de 30 s
-        // sigue siendo mucho más que una rola de audio necesita para
-        // no cortar con microcortes de red.
+        // Fase 3.6 (buffer, log del teléfono 2026-12-09): el cuelgue
+        // NO es el resolve (0.5-0.9 s, cero caídas a yt-dlp) sino el
+        // STREAM que se queda sin buffer a media rola: `buffer: vacío
+        // 5000ms` + `reanudado tras 6-15 s` repetido (Frecuencia 5
+        // veces en ~90 s, Todo Lo Fue 3 veces). La descarga sostenida
+        // va justa para Opus 251 (~160 kbps): el probe de 16 KB tarda
+        // 350-600 ms y se alarga a 1-2 s con la sesión. Por eso el
+        // buffer es más grande que en 3.3: mínimo 45 s (el loader
+        // rellena con más ganas), máximo 120 s (una red buena banca
+        // el doble de rola por delante: ~2.4 MB a 160 kbps, nada para
+        // el A07), y 5 s tras rebuffer (reanudar con más colchón para
+        // no volver a trabarse a los 3 s). El arranque sigue en 1.5 s.
         .setLoadControl(
             DefaultLoadControl.Builder()
                 .setBufferDurationsMs(
-                    /* minBufferMs */ 30_000,
-                    /* maxBufferMs */ 60_000,
+                    /* minBufferMs */ 45_000,
+                    /* maxBufferMs */ 120_000,
                     /* bufferForPlaybackMs */ 1_500,
-                    /* bufferForPlaybackAfterRebufferMs */ 3_000
+                    /* bufferForPlaybackAfterRebufferMs */ 5_000
                 )
                 .build()
         )
@@ -171,7 +177,11 @@ class PlayerManager(private val context: Context) {
     // queda colgado, el host re-resuelve la rola actual y se reanuda
     // donde se quedó, en vez de saltar a la siguiente o quedarse
     // parado. Lo pone el PlayerHost (es el que conoce el repo).
-    var onStreamRefreshNeeded: ((videoId: String, positionMs: Long, isVideo: Boolean) -> Unit)? = null
+    // Fase 3.6: el cuarto parámetro es la escalera de bitrate del
+    // re-resolve (0 = itag normal 251, 1 = bajo 140/139, 2 = mínimo
+    // 139/249): lo decide el watchdog con el ancho medido y el número
+    // de intento (ver maybeRefreshStream).
+    var onStreamRefreshNeeded: ((videoId: String, positionMs: Long, isVideo: Boolean, bitrateTier: Int) -> Unit)? = null
 
     // Intentos de re-resolve de la rola actual (máx. 3 por rola): si la
     // URL está vencida o googlevideo corta la descarga, 3 re-resolves
@@ -184,9 +194,35 @@ class PlayerManager(private val context: Context) {
     // queda en BUFFERING para siempre (red que se cae sin error de
     // socket): sin esto la rola se quedaba "colgada" a media canción
     // sin ningún log ni reintento. A los 5 s se loguea el vacío; a los
-    // 20 s se dispara el re-resolve como si fuera un error.
+    // 6 s (fase 3.6, antes 20 s) se dispara el re-resolve como si
+    // fuera un error.
     private var bufferingSinceMs = 0L
     private var bufferWatchdogJob: Job? = null
+
+    // Velocidad sostenida de descarga del stream actual (fase 3.6):
+    // el DataSource suma cada byte leído desde que empezó la rola; el
+    // watchdog la lee para decidir si baja de itag. Sin esto el único
+    // dato era el probe de 16 KB (350-600 ms, con el handshake
+    // incluido: no mide la descarga sostenida). -1 = aún sin medida
+    // (menos de 1 s de rola). Solo mide la rola que suena (el probe y
+    // el prefetch no pasan por este DataSource).
+    @Volatile private var streamBytesSinceStart = 0L
+    @Volatile private var streamStartedAtMs = 0L
+
+    fun sustainedKbps(): Long {
+        val elapsedMs = System.currentTimeMillis() - streamStartedAtMs
+        if (streamStartedAtMs == 0L || elapsedMs < 1_000L) return -1L
+        return streamBytesSinceStart * 8L / elapsedMs
+    }
+
+    internal fun addStreamBytes(n: Int) {
+        streamBytesSinceStart += n
+    }
+
+    private fun resetStreamThroughput() {
+        streamBytesSinceStart = 0L
+        streamStartedAtMs = System.currentTimeMillis()
+    }
 
     // Fase 3.2 (logs): instante en que el reproductor se quedó sin
     // rolas (STATE_ENDED). Al arrancar la siguiente se mide el hueco
@@ -199,7 +235,27 @@ class PlayerManager(private val context: Context) {
         // watchdog de rebuffer (ver maybeRefreshStream/startBufferWatchdog).
         private const val MAX_STREAM_REFRESH_ATTEMPTS = 3
         private const val BUFFER_EMPTY_LOG_MS = 5_000L
-        private const val BUFFER_STUCK_MS = 20_000L
+        // Fase 3.6: el trabón se ataca a los 6 s, no a los 20 s. El log
+        // del teléfono prueba que el watchdog de 20 s NUNCA disparaba:
+        // los trabones se resuelven solos en 6-15 s, así que la rola
+        // se quedaba colgada 6-15 s sin que nadie hiciera nada. A los
+        // 6 s el re-resolve ya está en marcha (URL fresca + itag más
+        // bajo si la descarga no alcanza): en el peor caso la música
+        // vuelve antes que esperando a que se resuelva sola.
+        private const val BUFFER_STUCK_MS = 6_000L
+        // Escalera de bitrate del re-resolve (fase 3.6): 0 = itag
+        // normal (251 Opus ~160 kbps), 1 = bajo (140 AAC 128 kbps,
+        // luego 139), 2 = mínimo (139 AAC 48 kbps, luego 249 Opus
+        // 50 kbps). Un itag más bajo necesita menos descarga sostenida:
+        // en los trabones de Frecuencia la música avanzaba ~7 s por
+        // cada ~13 s de trabón (~35% de la velocidad del 251): el 140
+        // va justo y el 139 sí aguanta.
+        // Umbrales de ancho medido (kbps sostenidos desde que empezó
+        // la rola): por debajo de 200 el 251 (~160 kbps + cabeceras)
+        // no tiene margen y se baja directo al itag bajo; por debajo
+        // de 80 ni el 140 (128 kbps) alcanza y se va al mínimo.
+        private const val LOW_BITRATE_KBPS = 200L
+        private const val MIN_BITRATE_KBPS = 80L
     }
 
     init {
@@ -316,6 +372,7 @@ class PlayerManager(private val context: Context) {
         streamRefreshAttempts = 0
         streamRefreshInFlight = false
         cancelBufferWatchdog(logResume = false)
+        resetStreamThroughput()
         AppLog.logAction(
             context,
             "player playQueue: ${tracks[index].title} (${tracks.size} en cola)"
@@ -358,6 +415,7 @@ class PlayerManager(private val context: Context) {
         streamRefreshAttempts = 0
         streamRefreshInFlight = false
         cancelBufferWatchdog(logResume = false)
+        resetStreamThroughput()
         AppLog.logAction(
             context,
             "player playStream: $title (${if (isVideo) "video" else "audio"})"
@@ -447,6 +505,9 @@ class PlayerManager(private val context: Context) {
         originalQueue = originalQueue.map { if (it.videoId == videoId) track else it }
         _state.update { it.copy(queue = queue, current = track) }
         streamRefreshInFlight = false
+        // URL nueva = medida nueva: el ancho sostenido se mide desde
+        // este re-resolve, no desde el arranque de la rola.
+        resetStreamThroughput()
         AppLog.logAction(
             context,
             "stream: re-resuelto, reanudando en ${positionMs}ms (${track.title})"
@@ -467,7 +528,6 @@ class PlayerManager(private val context: Context) {
         AppLog.logAction(context, "stream: re-resolve fallido, se salta a la siguiente")
         skipOrStopAfterError()
     }
-
     // Fase 3.3: el re-resolve ya no aplica (la rola cambió mientras se
     // resolvía): solo libera el candado para que la rola nueva pueda
     // reintentarlo si le toca.
@@ -494,6 +554,14 @@ class PlayerManager(private val context: Context) {
     // resolviendo. Máx. 3 intentos por rola y uno en vuelo. Devuelve
     // true si disparó el re-resolve (el llamador no debe hacer nada
     // más); false si no aplica y hay que seguir con el camino viejo.
+    // Fase 3.6 (escalera de itag): el intento 1 pide la URL fresca
+    // con el mismo itag (una URL nueva, otro servidor de googlevideo,
+    // a veces basta); el 2 baja a 140/139 y el 3 a 139/249. Si la
+    // descarga medida ya va por debajo del umbral, el intento 1 baja
+    // directo al itag bajo sin quemar un intento en el 251 que ya se
+    // sabe que no alcanza. La reanudación es en la posición EXACTA
+    // capturada aquí (ver refreshCurrentStream): nunca se salta
+    // adelante.
     private fun maybeRefreshStream(reason: String): Boolean {
         val track = _state.value.current ?: return false
         if (track.videoId.isBlank() || !track.uri.startsWith("http")) return false
@@ -502,20 +570,32 @@ class PlayerManager(private val context: Context) {
             return false
         }
         val position = runCatching { player.currentPosition }.getOrDefault(0L)
+        val kbps = sustainedKbps()
+        val attempt = streamRefreshAttempts + 1
+        val bitrateTier = when {
+            attempt >= MAX_STREAM_REFRESH_ATTEMPTS -> 2
+            kbps in 0L until MIN_BITRATE_KBPS -> 2
+            attempt >= 2 || kbps in 0L until LOW_BITRATE_KBPS -> 1
+            else -> 0
+        }
         streamRefreshAttempts++
         streamRefreshInFlight = true
         AppLog.logAction(
             context,
             "stream: re-resolviendo ${track.videoId} en ${position}ms " +
-                "(intento $streamRefreshAttempts/$MAX_STREAM_REFRESH_ATTEMPTS, $reason)"
+                "(intento $attempt/$MAX_STREAM_REFRESH_ATTEMPTS, $reason, " +
+                "itag tier $bitrateTier, ancho ~${if (kbps < 0) "?" else "$kbps"} kbps)"
         )
-        callback(track.videoId, position, track.isVideo)
+        callback(track.videoId, position, track.isVideo, bitrateTier)
         return true
     }
 
     // Watchdog de rebuffer (fase 3.3): arranca al entrar en BUFFERING
-    // con ganas de sonar. A los 5 s loguea el vacío; a los 20 s
-    // dispara el re-resolve como si fuera un error. Si la música
+    // con ganas de sonar. A los 5 s loguea el vacío (con el ancho
+    // medido, para saber si la descarga no alcanza); a los 6 s
+    // dispara el re-resolve como si fuera un error (fase 3.6: antes
+    // 20 s, que el log del teléfono probó que NUNCA disparaba porque
+    // los trabones se resuelven solos en 6-15 s). Si la música
     // vuelve antes, no pasa nada.
     private fun startBufferWatchdog() {
         if (bufferWatchdogJob?.isActive == true) return
@@ -527,9 +607,11 @@ class PlayerManager(private val context: Context) {
                 return@launch
             }
             val pos = runCatching { player.currentPosition }.getOrDefault(0L)
+            val kbps = sustainedKbps()
             AppLog.logAction(
                 context,
-                "buffer: vacío ${BUFFER_EMPTY_LOG_MS}ms en ${pos}ms ($trackTitle)"
+                "buffer: vacío ${BUFFER_EMPTY_LOG_MS}ms en ${pos}ms " +
+                    "($trackTitle, ancho ~${if (kbps < 0) "?" else "$kbps"} kbps)"
             )
             delay(BUFFER_STUCK_MS - BUFFER_EMPTY_LOG_MS)
             if (player.playbackState != Player.STATE_BUFFERING || !player.playWhenReady) {
@@ -678,6 +760,7 @@ class PlayerManager(private val context: Context) {
         endedAtMs = 0L
         streamRefreshAttempts = 0
         streamRefreshInFlight = false
+        streamStartedAtMs = 0L
         cancelBufferWatchdog(logResume = false)
         stopTicker()
         player.stop()
@@ -773,11 +856,15 @@ class PlayerManager(private val context: Context) {
  * conoce la URI. Solo se usa para http(s); los archivos locales los
  * resuelve DefaultDataSource por otro camino y nunca llegan aquí.
  */
-private class ClientAwareHttpDataSourceFactory : DataSource.Factory {
-    override fun createDataSource(): DataSource = ClientAwareHttpDataSource()
+private class ClientAwareHttpDataSourceFactory(
+    private val onBytesRead: (Int) -> Unit = {},
+) : DataSource.Factory {
+    override fun createDataSource(): DataSource = ClientAwareHttpDataSource(onBytesRead)
 }
 
-private class ClientAwareHttpDataSource : DataSource {
+private class ClientAwareHttpDataSource(
+    private val onBytesRead: (Int) -> Unit = {},
+) : DataSource {
 
     private var delegate: DataSource? = null
     private var openedUri: Uri? = null
@@ -795,8 +882,14 @@ private class ClientAwareHttpDataSource : DataSource {
         return created.open(dataSpec)
     }
 
-    override fun read(buffer: ByteArray, offset: Int, length: Int): Int =
-        delegate?.read(buffer, offset, length) ?: -1
+    override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+        val n = delegate?.read(buffer, offset, length) ?: -1
+        // Fase 3.6: cada byte que baja del stream cuenta para la
+        // velocidad sostenida (ver PlayerManager.sustainedKbps): con
+        // ella el watchdog decide si el re-resolve baja de itag.
+        if (n > 0) onBytesRead(n)
+        return n
+    }
 
     override fun getUri(): Uri? = openedUri
 

@@ -1,7 +1,9 @@
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../core/theme/mornye_motion.dart';
+import '../core/theme/mornye_tokens.dart';
 import 'mornye_chrome.dart';
 
 /// Hoja inferior estilo Mornye (`showAppBottomSheet`).
@@ -38,8 +40,14 @@ Future<T?> showMornyeSheet<T>(
     sheetAnimationStyle: AnimationStyle(
       duration: MornyeMotion.sheetEnter,
       reverseDuration: MornyeMotion.sheetExit,
-      curve: Curves.easeOutCubic,
-      reverseCurve: Curves.easeIn,
+      // Mornye `surfaceEntrance` (`app_motion.dart`): el spring lento
+      // (500 ms / 0) al entrar y el rápido (250 ms / 0) al salir, no
+      // curvas genéricas (`easeOutCubic`/`easeIn` de antes). La
+      // duración de asentamiento de cada spring coincide con los 500 /
+      // 250 ms de arriba; `SpringCurve.of` corre la simulación una
+      // sola vez por apertura.
+      curve: SpringCurve.of(MornyeSprings.slow.description),
+      reverseCurve: SpringCurve.of(MornyeSprings.fast.description),
     ),
     builder: (context) {
       return Padding(
@@ -48,17 +56,21 @@ Future<T?> showMornyeSheet<T>(
         // cuesta por píxel en cada frame. Mornye usa `refracts:
         // false` en sus hojas (`app_bottom_sheet.dart:544`): blur
         // de fondo sin refracción.
-        child: MornyeGlass.navigation(
-          radius: 32,
-          refracts: false,
-          blurEnabled: glassEnabled,
-          child: Material(
-            color: Colors.transparent,
-            child: SafeArea(
-              top: false,
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(8, 8, 8, 8),
-                child: child,
+        // 90 fps: el contenido de la hoja no se vuelve a rasterizar
+        // en cada fotograma de la animación de entrada.
+        child: RepaintBoundary(
+          child: MornyeGlass.navigation(
+            radius: 32,
+            refracts: false,
+            blurEnabled: glassEnabled,
+            child: Material(
+              color: Colors.transparent,
+              child: SafeArea(
+                top: false,
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(8, 8, 8, 8),
+                  child: child,
+                ),
               ),
             ),
           ),
@@ -82,6 +94,70 @@ class MornyeSheetHandle extends StatelessWidget {
           color: Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.3),
           borderRadius: BorderRadius.circular(2),
         ),
+      ),
+    );
+  }
+}
+
+/// Encabezado de página empujada dentro de una hoja (Mornye
+/// `MornyePageSheetHeader`, variante no-raíz: "a pushed page shows a
+/// round glass Back button and its title centered"). Sin cuadro grande
+/// arriba: el `SliverAppBar.large` de Material dejaba un cajón de
+/// ~70 dp en todas las subpáginas de ajustes, Apariencia, Perfil y
+/// Edit Home. Botón redondo 44 dp + título 17 w600 centrado; alto
+/// fijo 16 + 44 + 12 = 72. El botón usa el mismo círculo de la X de
+/// `SettingsSheet` (sin proveedor de vidrio aquí).
+class MornyeSheetPageHeader extends StatelessWidget {
+  const MornyeSheetPageHeader({super.key, required this.title, this.onBack});
+
+  final String title;
+
+  /// Qué hace el botón de volver; null = `Navigator.maybePop`.
+  final VoidCallback? onBack;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 16, 16, 12),
+      child: Row(
+        children: <Widget>[
+          Material(
+            color: Theme.of(context).colorScheme.surfaceContainerHighest,
+            shape: const CircleBorder(),
+            clipBehavior: Clip.antiAlias,
+            child: InkWell(
+              onTap: () {
+                HapticFeedback.selectionClick();
+                if (onBack != null) {
+                  onBack!();
+                } else {
+                  Navigator.maybePop(context);
+                }
+              },
+              child: const Tooltip(
+                message: 'Atrás',
+                child: SizedBox.square(
+                  dimension: 44,
+                  child: Icon(CupertinoIcons.chevron_left, size: 22),
+                ),
+              ),
+            ),
+          ),
+          Expanded(
+            child: Text(
+              title,
+              textAlign: TextAlign.center,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                fontSize: 17,
+                fontWeight: FontWeight.w600,
+                color: Theme.of(context).colorScheme.onSurface,
+              ),
+            ),
+          ),
+          const SizedBox(width: 44),
+        ],
       ),
     );
   }

@@ -2306,7 +2306,8 @@ class YoutubeDlRepository(private val context: Context) {
     private fun resolveViaPlayerClient(
         videoId: String,
         isVideo: Boolean,
-        client: InnerTubeClient
+        client: InnerTubeClient,
+        bitrateTier: Int = 0,
     ): PlayerOutcome {
         val url = URL(
             "https://www.youtube.com/youtubei/v1/player" +
@@ -2372,11 +2373,25 @@ class YoutubeDlRepository(private val context: Context) {
                     it.optString("mimeType").startsWith("audio/") &&
                         it.optString("url").isNotBlank()
                 }
-                // Preferir opus 251, luego 250, luego aac 140, o mayor bitrate.
-                val preferred = intArrayOf(251, 250, 140, 139, 249)
+                // Fase 3.6 (escalera de itag): tier 0 prefiere opus 251,
+                // luego 250, luego aac 140, o mayor bitrate. Tier 1
+                // (red lenta) prefiere 140 AAC 128 kbps y luego 139;
+                // tier 2 (red muy lenta) 139 AAC 48 kbps y luego 249
+                // Opus 50 kbps. En los tiers bajos el respaldo es el
+                // MENOR bitrate (no el mayor: el mayor sería el 251
+                // que ya se sabe que no alcanza).
+                val preferred = when (bitrateTier) {
+                    1 -> intArrayOf(140, 139, 249)
+                    2 -> intArrayOf(139, 249)
+                    else -> intArrayOf(251, 250, 140, 139, 249)
+                }
                 val chosen = preferred.toList().firstNotNullOfOrNull { itag ->
                     audio.firstOrNull { it.optInt("itag") == itag }
-                } ?: audio.maxByOrNull { it.optInt("bitrate") }
+                } ?: if (bitrateTier > 0) {
+                    audio.minByOrNull { it.optInt("bitrate") }
+                } else {
+                    audio.maxByOrNull { it.optInt("bitrate") }
+                }
                 val chosenUrl = chosen?.optString("url")
                 if (!chosenUrl.isNullOrBlank()) {
                     AppLog.logAction(
@@ -2567,17 +2582,33 @@ class YoutubeDlRepository(private val context: Context) {
     // esto devolvería la misma URL muerta de la caché de 10 min y el
     // reintento fallaría igual que la primera vez.
     fun invalidateStreamCache(videoId: String, isVideo: Boolean) {
-        val cacheKey = "$videoId:${if (isVideo) "v" else "a"}"
-        synchronized(streamCache) { streamCache.remove(cacheKey) }
+        // Fase 3.6: la caché va por tier (ver resolveStreamUrl), así
+        // que se borran TODAS las entradas de la rola, no solo la del
+        // tier normal: si no, el re-resolve con itag bajo podría
+        // devolver la URL 251 cacheada del tier 0.
+        val prefix = "$videoId:${if (isVideo) "v" else "a"}:"
+        synchronized(streamCache) {
+            streamCache.keys.removeAll { it.startsWith(prefix) }
+        }
     }
 
     // Resuelve la URL directa de stream de una rola o video, SIN descargar
     // nada. Primero la caché (TTL 10 min); luego la memoria de "no
     // reproducible" (10 min); y si hay que resolver de verdad, COALESCIDO:
     // una sola resolución por videoId aunque varios lo pidan a la vez.
-    suspend fun resolveStreamUrl(media: MediaItem, isVideo: Boolean): Result<String> {
-        val cacheKey = "${media.id}:${if (isVideo) "v" else "a"}"
-        unplayableReason(cacheKey)?.let { reason ->
+    // Fase 3.6: bitrateTier es la escalera de itag del re-resolve a
+    // media rola (0 = normal 251, 1 = bajo 140/139, 2 = mínimo
+    // 139/249). La caché y la coalescencia van por tier (una URL 251
+    // no sirve para un re-resolve que pide 140); la memoria de "no
+    // reproducible" es por rola, sin tier.
+    suspend fun resolveStreamUrl(
+        media: MediaItem,
+        isVideo: Boolean,
+        bitrateTier: Int = 0,
+    ): Result<String> {
+        val baseKey = "${media.id}:${if (isVideo) "v" else "a"}"
+        val cacheKey = "$baseKey:t$bitrateTier"
+        unplayableReason(baseKey)?.let { reason ->
             AppLog.logAction(context, "stream no reproducible (memoria 10 min): $reason")
             // La razón guardada ya lleva el prefijo ("No reproducible:
             // <motivo>"): no volver a ponerlo o saldría duplicado.
@@ -2591,7 +2622,7 @@ class YoutubeDlRepository(private val context: Context) {
             existing
         } else {
             val created = resolveScope.async(start = CoroutineStart.LAZY) {
-                doResolveStreamUrl(media, isVideo)
+                doResolveStreamUrl(media, isVideo, bitrateTier)
             }
             val won = inFlightResolves.putIfAbsent(cacheKey, created) ?: created
             if (won !== created) {
@@ -2649,6 +2680,7 @@ class YoutubeDlRepository(private val context: Context) {
         isVideo: Boolean,
         cacheKey: String,
         now: Long,
+        bitrateTier: Int = 0,
     ): String? {
         // Acepta una URL si pasa el probe; la guarda en caché y la devuelve.
         fun accept(url: String): String? {
@@ -2666,7 +2698,10 @@ class YoutubeDlRepository(private val context: Context) {
         // rotación de siempre. El video no pasa por aquí (el
         // extractor separa video y audio y el reproductor toca
         // una sola URL: el video quedaría sin sonido).
-        if (!isVideo && videoId != null) {
+        // Fase 3.6: con itag bajo se salta InnerTubeX (su extractor
+        // pide siempre AudioQuality.HIGH = el mejor itag) y se va
+        // directo a los clientes player con la preferencia baja.
+        if (!isVideo && videoId != null && bitrateTier == 0) {
             val xOutcome = runCatching {
                 resolveViaInnerTubeX(videoId)
             }.getOrNull()
@@ -2711,7 +2746,7 @@ class YoutubeDlRepository(private val context: Context) {
                 val pending = listOf(visionOsClient, androidVrClient).map { client ->
                     client to async {
                         runCatching {
-                            resolveViaPlayerClient(videoId, isVideo, client)
+                            resolveViaPlayerClient(videoId, isVideo, client, bitrateTier)
                         }.getOrNull()
                     }
                 }.toMutableList()
@@ -2755,7 +2790,11 @@ class YoutubeDlRepository(private val context: Context) {
         return null
     }
 
-    private suspend fun doResolveStreamUrl(media: MediaItem, isVideo: Boolean): Result<String> =
+    private suspend fun doResolveStreamUrl(
+        media: MediaItem,
+        isVideo: Boolean,
+        bitrateTier: Int = 0,
+    ): Result<String> =
         withContext(Dispatchers.IO) {
             // Fase 3.2 (logs): una línea por resolve con su tiempo
             // total y el peldaño que ganó (cache/rápido/yt-dlp),
@@ -2763,7 +2802,7 @@ class YoutubeDlRepository(private val context: Context) {
             val resolveStarted = System.currentTimeMillis()
             fun resolveElapsed() = System.currentTimeMillis() - resolveStarted
             runCatching {
-                val cacheKey = "${media.id}:${if (isVideo) "v" else "a"}"
+                val cacheKey = "${media.id}:${if (isVideo) "v" else "a"}:t$bitrateTier"
                 val now = System.currentTimeMillis()
                 val cached = synchronized(streamCache) {
                     streamCache[cacheKey]?.takeIf { now - it.resolvedAtMs < streamCacheTtlMs }?.url
@@ -2789,7 +2828,7 @@ class YoutubeDlRepository(private val context: Context) {
                 // traga: sale como error inmediato, como antes.
                 val fastUrl = try {
                     withTimeout(25_000L) {
-                        resolveViaFastPath(videoId, isVideo, cacheKey, now)
+                        resolveViaFastPath(videoId, isVideo, cacheKey, now, bitrateTier)
                     }
                 } catch (e: TimeoutCancellationException) {
                     AppLog.logAction(
@@ -2814,10 +2853,16 @@ class YoutubeDlRepository(private val context: Context) {
                 // visible en vez de dejar la rola cargando).
                 LiquidDropApp.awaitEngineReady()
                 val targetUrl = media.webpageUrl
+                // Fase 3.6: con itag bajo, yt-dlp también pide el
+                // formato bajo (140/139) en vez de bestaudio (= 251).
                 val formatSelector = if (isVideo) {
                     "best[height<=720][acodec!=none]/best[acodec!=none]"
                 } else {
-                    "bestaudio/best"
+                    when (bitrateTier) {
+                        1 -> "140/139/bestaudio/best"
+                        2 -> "139/249/bestaudio/best"
+                        else -> "bestaudio/best"
+                    }
                 }
                 var lastError: Throwable? = null
                 for ((attempt, playerClient) in listOf("android", "web").withIndex()) {

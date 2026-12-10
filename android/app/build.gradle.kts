@@ -133,6 +133,15 @@ dependencies {
     // MediaRouter SOLO para el selector de salida del sistema (fase
     // 3.5): teléfono/Bluetooth, sin Cast.
     implementation("androidx.mediarouter:mediarouter:1.7.0")
+    // AppCompat explícito (fase 3.6): el diálogo del selector de
+    // salida (`ThemedChooserFragment`) usa
+    // `Theme_AppCompat_Dialog` y `NormalTheme` desciende de
+    // `Theme.AppCompat.Light.NoActionBar` (styles.xml): el tema
+    // AppCompat COMPLETO con fondo opaco es lo que evita el crash
+    // 3.5 (`IllegalArgumentException: background can not be
+    // translucent: #0`). Misma versión que la que trae mediarouter
+    // 1.7.0.
+    implementation("androidx.appcompat:appcompat:1.7.0")
     implementation("androidx.media3:media3-exoplayer:1.5.1")
     implementation("androidx.media3:media3-session:1.5.1")
     ksp("androidx.room:room-compiler:2.7.0")

@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/models/media.dart';
 import '../../core/providers/providers.dart';
+import '../../widgets/mornye_sheet.dart';
 import 'appearance_screen.dart';
 
 /// Perfil (fase 3.4): nombre + estadísticas REALES.
@@ -77,9 +78,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
     );
     final downloadsAsync = ref.watch(downloadsProvider);
     final downloads = downloadsAsync.value ?? const <DownloadEntity>[];
-    final completed = downloads
-        .where((d) => d.status == 'COMPLETED')
-        .toList();
+    final completed = downloads.where((d) => d.status == 'COMPLETED').toList();
     final inProgress = downloads
         .where((d) => d.status == 'DOWNLOADING' || d.status == 'QUEUED')
         .toList();
@@ -87,9 +86,12 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
     return Scaffold(
       body: CustomScrollView(
         slivers: <Widget>[
-          SliverAppBar.large(
-            // Mornye: el título grande de la página es `titleLarge` (22).
-            title: Text('Perfil', style: theme.textTheme.titleLarge),
+          // Encabezado (fase 3.6): sin el cuadro del top — Mornye no
+          // usa `SliverAppBar.large` en sus páginas de ajustes: la
+          // página dentro de una hoja usa `MornyePageSheetHeader`
+          // (botón redondo de vidrio + título centrado 17 w600).
+          const SliverToBoxAdapter(
+            child: MornyeSheetPageHeader(title: 'Perfil'),
           ),
           SliverToBoxAdapter(
             child: Padding(
@@ -166,7 +168,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                       hintText: 'Tu nombre',
                       border: InputBorder.none,
                       suffixIcon: IconButton(
-                        icon: const Icon(Icons.check),
+                        icon: const Icon(CupertinoIcons.checkmark),
                         tooltip: 'Guardar',
                         onPressed: () {
                           HapticFeedback.selectionClick();
@@ -200,10 +202,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                         value: '${completed.length}',
                         label: 'Descargadas',
                       ),
-                      _StatCell(
-                        value: '$artists',
-                        label: 'Artistas',
-                      ),
+                      _StatCell(value: '$artists', label: 'Artistas'),
                       _StatCell(
                         value: '${inProgress.length}',
                         label: 'En curso',
@@ -345,7 +344,7 @@ class _RecentDownloadRow extends StatelessWidget {
             color: theme.colorScheme.surfaceContainerHigh,
             child: download.thumbnailUrl != null
                 ? Image.network(download.thumbnailUrl!, fit: BoxFit.cover)
-                : const Icon(Icons.music_note),
+                : const Icon(CupertinoIcons.music_note),
           ),
         ),
       ),

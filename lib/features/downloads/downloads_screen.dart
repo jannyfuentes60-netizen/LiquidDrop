@@ -106,11 +106,33 @@ class DownloadsScreen extends ConsumerWidget {
     final downloadsKey = GlobalKey();
     return CustomScrollView(
       slivers: <Widget>[
-        SliverAppBar.large(
-          // Mornye: el título grande de la pestaña es `titleLarge` (22).
-          title: Text(
-            'Biblioteca',
-            style: Theme.of(context).textTheme.titleLarge,
+        // Encabezado (fase 3.6): como el de Inicio (3.5) — el
+        // `SliverAppBar.large` es el cuadro del top que Mornye NO
+        // tiene: su raíz de pestaña (`AppSliverHeader.tabRoot`) es
+        // compacta, título 28 en negrita con 6 de aire bajo la barra
+        // de estado y 16 debajo.
+        SliverToBoxAdapter(
+          child: Padding(
+            padding: EdgeInsets.only(
+              top: MediaQuery.paddingOf(context).top + 6,
+              bottom: 16,
+              left: 20,
+              right: 12,
+            ),
+            child: Semantics(
+              header: true,
+              child: Text(
+                'Biblioteca',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: Theme.of(context).textTheme.titleLarge?.copyWith(
+                  fontSize: 28,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: -0.7,
+                  color: Theme.of(context).colorScheme.onSurface,
+                ),
+              ),
+            ),
           ),
         ),
         SliverToBoxAdapter(

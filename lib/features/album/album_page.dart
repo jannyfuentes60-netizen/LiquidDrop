@@ -71,14 +71,32 @@ class AlbumPageNoArgs extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // Sin `AppBar` de Material (el cuadro del top que Mornye no
+    // tiene, fase 3.6): el mismo encabezado de botones circulares de
+    // vidrio de `AlbumPage` (atrás a la izquierda).
     return Scaffold(
-      appBar: AppBar(
-        leading: IconButton(
-          icon: const Icon(CupertinoIcons.chevron_left),
-          onPressed: () => context.pop(),
-        ),
+      body: Column(
+        children: <Widget>[
+          Padding(
+            padding: EdgeInsets.fromLTRB(
+              20,
+              MediaQuery.paddingOf(context).top + 8,
+              20,
+              0,
+            ),
+            child: Row(
+              children: <Widget>[
+                _CircleButton(
+                  icon: CupertinoIcons.chevron_left,
+                  tooltip: 'Atrás',
+                  onPressed: () => context.pop(),
+                ),
+              ],
+            ),
+          ),
+          const Expanded(child: Center(child: Text('Sin álbum que mostrar.'))),
+        ],
       ),
-      body: const Center(child: Text('Sin álbum que mostrar.')),
     );
   }
 }

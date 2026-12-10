@@ -1,12 +1,16 @@
 package djfaraon.pocoyitube.music
 
+import android.app.Dialog
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
 import android.provider.Settings
 import android.util.Log
 import androidx.core.content.FileProvider
-import androidx.mediarouter.app.MediaRouteDialogFactory
+import androidx.mediarouter.app.MediaRouteChooserDialog
+import androidx.mediarouter.app.MediaRouteChooserDialogFragment
 import djfaraon.pocoyitube.music.data.local.SearchHistoryEntity
 import djfaraon.pocoyitube.music.host.composeHomeSections
 import djfaraon.pocoyitube.music.host.composedSectionToMap
@@ -59,6 +63,67 @@ class MainActivity : FlutterFragmentActivity() {
         const val PLAYER_STATE_CHANNEL = "djfaraon.pocoyitube.music/playerState"
         const val DOWNLOADS_CHANNEL = "djfaraon.pocoyitube.music/downloads"
         const val AUDIO_ROUTE_CHANNEL = "djfaraon.pocoyitube.music/audioRoute"
+
+        /** Tag del diálogo del selector de salida (anti doble-toque). */
+        const val OUTPUT_SWITCHER_TAG = "media_route_chooser"
+    }
+
+    /**
+     * Fragmento del selector de salida con tema AppCompat COMPLETO y
+     * fondo de ventana OPACO (ver `showSystemOutputSwitcher`).
+     *
+     * CAUSA DEL CRASH 3.5 (log del teléfono, 2 veces idéntico:
+     * 17:10:55 y 17:17:05, justo al tocar el botón de salida de audio,
+     * confirmado por `CRASH en hilo main` en action_plain.log):
+     * `IllegalArgumentException: background can not be translucent: #0`.
+     * El diálogo se crea desde la actividad Flutter, cuya ventana es
+     * translúcida, y el fondo de la ventana del diálogo resuelve a
+     * transparente (#0): el diálogo NO acepta fondo translúcido y
+     * tira EN SU CONSTRUCTOR (el stack ofuscado lo muestra en
+     * `xk1.<init>`, llamado desde el `onCreateDialog` del fragmento),
+     * antes de pintar nada. Por eso la app se cerraba al tocar el
+     * botón aunque el `show()` no tirara nada: el tiro ocurre al
+     * ejecutar la transacción del fragmento, fuera del try/catch de
+     * quien muestra.
+     *
+     * ARREGLO (dos capas + red de seguridad):
+     * 1) El diálogo se crea con `Theme_AppCompat_Dialog` (tema
+     *    AppCompat COMPLETO con fondo de ventana OPACO) vía
+     *    `onCreateChooserDialog`, el punto de personalización
+     *    documentado del fragmento.
+     * 2) `onCreateDialog` pone el fondo de la ventana EXPLÍCITO a
+     *    un color opaco: aunque la cadena de temas resolviera a
+     *    transparente en algún equipo, la ventana ya no es
+     *    translúcida.
+     * 3) `NormalTheme` desciende de `Theme.AppCompat.Light.NoActionBar`
+     *    (styles.xml): defensa para diálogos AppCompat futuros.
+     * Si TODO falla, `showSystemOutputSwitcher` devuelve error visible
+     * al Dart (mensaje honesto) en vez de cerrar la app.
+     */
+    class ThemedChooserFragment : MediaRouteChooserDialogFragment() {
+        override fun onCreateChooserDialog(
+            context: Context,
+            savedInstanceState: Bundle?,
+        ): MediaRouteChooserDialog {
+            return MediaRouteChooserDialog(
+                context,
+                androidx.appcompat.R.style.Theme_AppCompat_Dialog,
+            )
+        }
+
+        override fun onCreateDialog(savedInstanceState: Bundle?): Dialog {
+            val dialog = super.onCreateDialog(savedInstanceState)
+            // Fondo opaco EXPLÍCITO (crash 3.5: `background can not be
+            // translucent: #0`): la ventana de la actividad Flutter es
+            // translúcida y el diálogo tira si su fondo resuelve a
+            // transparente. El tema AppCompat de arriba ya trae fondo
+            // opaco; esto lo garantiza aunque la cadena de temas
+            // resolviera distinto en algún equipo.
+            dialog.window?.setBackgroundDrawableResource(
+                android.R.color.background_dark
+            )
+            return dialog
+        }
     }
 
     private val hostScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
@@ -473,16 +538,65 @@ class MainActivity : FlutterFragmentActivity() {
     }
 
     // Selector de salida de audio del sistema (fase 3.5, botón del
-    // reproductor y Ajustes > Reproducción). MediaRouter muestra el
-    // diálogo del sistema con teléfono y Bluetooth. Requiere
-    // androidx.mediarouter:mediarouter (build.gradle.kts) y que la
-    // actividad sea FlutterFragmentActivity (supportFragmentManager).
-    // Sin Cast: el Cast/DLNA/FCast real sigue en fase 5.
+    // reproductor y Ajustes > Reproducción; CRASH 3.5 corregido en
+    // 3.6). MediaRouter muestra el diálogo del sistema con teléfono
+    // y Bluetooth. Requiere androidx.mediarouter:mediarouter
+    // (build.gradle.kts) y que la actividad sea FlutterFragmentActivity
+    // (supportFragmentManager). Sin Cast: el Cast/DLNA/FCast real
+    // sigue en fase 5.
+    //
+    // CAUSA DEL CRASH 3.5 (log del teléfono, NO hipótesis: 2 veces
+    // idéntico, 17:10:55 y 17:17:05, `CRASH en hilo main` en
+    // action_plain.log justo tras tocar el botón):
+    // `IllegalArgumentException: background can not be translucent: #0`.
+    // El diálogo del selector (`MediaRouteChooserDialog`, un
+    // `AppCompatDialog`) se crea desde la actividad Flutter, cuya
+    // ventana es translúcida, y su fondo de ventana resuelve a
+    // transparente (#0): el diálogo no acepta fondo translúcido y
+    // tira EN SU CONSTRUCTOR. El tiro ocurre al ejecutar la
+    // transacción del fragmento, DESPUÉS del `commit()` y FUERA del
+    // try/catch de aquí — por eso la app se cerraba al tocar el botón
+    // aunque el `show()` no tirara nada. La línea que buscar en el
+    // crash.log si vuelve a pasar:
+    // `IllegalArgumentException: background can not be translucent: #0`.
+    // (Nota: el primer diagnóstico — `IllegalStateException` por tema
+    // AppCompat en `createSubDecor()` — era una hipótesis contra el
+    // código de la librería, no lo que pasó: el log muestra otra
+    // excepción. El tema AppCompat se mantiene como defensa, pero el
+    // arreglo real es el fondo opaco.)
+    //
+    // ARREGLO (dos capas, ninguna confía en la otra):
+    // 1) El diálogo se crea con tema AppCompat COMPLETO y fondo opaco
+    // (`Theme_AppCompat_Dialog`) vía `ThemedChooserFragment`
+    // (`onCreateChooserDialog`), y `onCreateDialog` pone el fondo de
+    // la ventana EXPLÍCITO a un color opaco.
+    // 2) `NormalTheme` pasa a descender de
+    // `Theme.AppCompat.Light.NoActionBar` (styles.xml): cualquier
+    // diálogo AppCompat futuro (p. ej. el de Cast en fase 5) hereda
+    // los atributos y no vuelve a caer por lo mismo.
+    // Además: si el fragmento ya está abierto no se vuelve a mostrar
+    // (doble toque), si la actividad se está cerrando no se intenta, y
+    // la transacción usa `commitAllowingStateLoss` (sin "after
+    // onSaveInstanceState"). Si TODO falla, error visible al Dart y
+    // mensaje honesto en vez de cerrar la app.
     private fun showSystemOutputSwitcher(result: MethodChannel.Result) {
         try {
-            MediaRouteDialogFactory.getDefault()
-                .onCreateChooserDialogFragment()
-                .show(supportFragmentManager, "media_route_chooser")
+            if (isFinishing || isDestroyed) {
+                result.error(
+                    "OUTPUT_FAILED",
+                    "La actividad se está cerrando",
+                    null,
+                )
+                return
+            }
+            val fm = supportFragmentManager
+            if (fm.findFragmentByTag(OUTPUT_SWITCHER_TAG) != null) {
+                result.success(true)
+                return
+            }
+            fm.beginTransaction()
+                .add(ThemedChooserFragment(), OUTPUT_SWITCHER_TAG)
+                .commitAllowingStateLoss()
             result.success(true)
         } catch (t: Throwable) {
             result.error(

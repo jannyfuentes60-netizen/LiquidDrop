@@ -71,54 +71,62 @@ class MornyeContextMenu extends StatelessWidget {
     final theme = Theme.of(context);
     final dark = theme.brightness == Brightness.dark;
     final visibleGroups = groups.where((group) => group.isNotEmpty).toList();
-    return MornyeGlassPanel.overlay(
-      radius: 28,
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: <Widget>[
-          if (quickActions.isNotEmpty)
+    // RepaintBoundary (fase 3.6, fluidez): el menú se anima con
+    // escala en cada tick; sin esto cada tick repintaba también la
+    // página de atrás. El panel de vidrio es lo pesado (desenfoque)
+    // y queda aislado en su propia capa.
+    return RepaintBoundary(
+      child: MornyeGlassPanel.overlay(
+        radius: 28,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            if (quickActions.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    for (final action in quickActions)
+                      Expanded(
+                        child: _QuickAction(action: action, dense: dense),
+                      ),
+                  ],
+                ),
+              ),
             Padding(
-              padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
+              padding: const EdgeInsets.symmetric(vertical: 10),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
                 children: <Widget>[
-                  for (final action in quickActions)
-                    Expanded(child: _QuickAction(action: action, dense: dense)),
+                  for (var i = 0; i < visibleGroups.length; i++) ...<Widget>[
+                    if (i > 0 || quickActions.isNotEmpty)
+                      Padding(
+                        padding: EdgeInsets.symmetric(
+                          vertical: i == 0
+                              ? 0
+                              : dense
+                              ? 4
+                              : 8,
+                        ),
+                        child: Divider(
+                          height: 0.5,
+                          thickness: 0.5,
+                          indent: 16,
+                          endIndent: 16,
+                          color: theme.colorScheme.onSurface.withValues(
+                            alpha: dark ? 0.18 : 0.12,
+                          ),
+                        ),
+                      ),
+                    for (final action in visibleGroups[i])
+                      _MenuRow(action: action, dense: dense),
+                  ],
                 ],
               ),
             ),
-          Padding(
-            padding: const EdgeInsets.symmetric(vertical: 10),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: <Widget>[
-                for (var i = 0; i < visibleGroups.length; i++) ...<Widget>[
-                  if (i > 0 || quickActions.isNotEmpty)
-                    Padding(
-                      padding: EdgeInsets.symmetric(
-                        vertical: i == 0
-                            ? 0
-                            : dense
-                            ? 4
-                            : 8,
-                      ),
-                      child: Divider(
-                        height: 0.5,
-                        thickness: 0.5,
-                        indent: 16,
-                        endIndent: 16,
-                        color: theme.colorScheme.onSurface.withValues(
-                          alpha: dark ? 0.18 : 0.12,
-                        ),
-                      ),
-                    ),
-                  for (final action in visibleGroups[i])
-                    _MenuRow(action: action, dense: dense),
-                ],
-              ],
-            ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -282,6 +290,11 @@ class _MenuRow extends StatelessWidget {
 /// reconstruye en cada tick de la animación de entrada.
 final _glassMorphCurve = SpringCurve.of(MornyeSprings.glassMorph.description);
 
+/// Escala de entrada del menú construida una sola vez (fase 3.6,
+/// fluidez): el `transitionsBuilder` se reconstruye en cada tick y
+/// crear el `Tween` ahí era una asignación por frame.
+final _menuScaleTween = Tween<double>(begin: 0.92, end: 1);
+
 /// Abre un [MornyeContextMenu] de vidrio cerca de [anchor] (punto global
 /// donde se tocó: centro del botón o posición del long-press).
 ///
@@ -364,7 +377,7 @@ Future<T?> showMornyeContextMenu<T>(
         return FadeTransition(
           opacity: curved,
           child: ScaleTransition(
-            scale: Tween<double>(begin: 0.92, end: 1).animate(curved),
+            scale: _menuScaleTween.animate(curved),
             alignment: above ? Alignment.bottomCenter : Alignment.topCenter,
             child: child,
           ),

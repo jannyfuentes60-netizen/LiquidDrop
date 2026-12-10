@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/providers/providers.dart';
 import '../../widgets/mornye_chrome.dart';
+import '../../widgets/mornye_sheet.dart';
 
 /// Apariencia (fase 3.4): estilo, colores, transparencia del vidrio,
 /// contornos, modo de vidrio, tema y fuente.
@@ -50,9 +51,12 @@ class AppearanceScreen extends ConsumerWidget {
     return Scaffold(
       body: CustomScrollView(
         slivers: <Widget>[
-          SliverAppBar.large(
-            // Mornye: el título grande de la página es `titleLarge` (22).
-            title: Text('Apariencia', style: theme.textTheme.titleLarge),
+          // Encabezado (fase 3.6): sin el cuadro del top — Mornye no
+          // usa `SliverAppBar.large` en sus páginas de ajustes: la
+          // página dentro de una hoja usa `MornyePageSheetHeader`
+          // (botón redondo de vidrio + título centrado 17 w600).
+          const SliverToBoxAdapter(
+            child: MornyeSheetPageHeader(title: 'Apariencia'),
           ),
           const SliverToBoxAdapter(
             child: _AppearanceSectionHeader(title: 'Estilo de la aplicación'),
@@ -61,7 +65,7 @@ class AppearanceScreen extends ConsumerWidget {
             child: _GroupCard(
               children: <Widget>[
                 _ChoiceRow(
-                  icon: Icons.palette_outlined,
+                  icon: CupertinoIcons.paintbrush,
                   title: 'Material',
                   selected: settings.style == 'material',
                   accent: accent,
@@ -80,7 +84,7 @@ class AppearanceScreen extends ConsumerWidget {
                 ),
                 const _GroupDivider(),
                 _ChoiceRow(
-                  icon: Icons.music_note_outlined,
+                  icon: CupertinoIcons.music_note,
                   title: 'Mornye',
                   badge: const _BetaBadge(),
                   selected: settings.style == 'mornye',
@@ -105,18 +109,14 @@ class AppearanceScreen extends ConsumerWidget {
               selected: settings.accent,
               onSelected: (value) {
                 HapticFeedback.selectionClick();
-                ref
-                    .read(appearanceSettingsProvider.notifier)
-                    .setAccent(value);
+                ref.read(appearanceSettingsProvider.notifier).setAccent(value);
               },
             ),
           ),
           const SliverToBoxAdapter(
             child: _AppearanceSectionHeader(title: 'Transparencia del vidrio'),
           ),
-          SliverToBoxAdapter(
-            child: _GlassClaritySection(settings: settings),
-          ),
+          SliverToBoxAdapter(child: _GlassClaritySection(settings: settings)),
           SliverToBoxAdapter(
             child: _GroupCard(
               children: <Widget>[
@@ -292,10 +292,7 @@ class _GroupCard extends StatelessWidget {
         color: theme.colorScheme.surfaceContainer,
         borderRadius: BorderRadius.circular(16),
         clipBehavior: Clip.antiAlias,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: children,
-        ),
+        child: Column(mainAxisSize: MainAxisSize.min, children: children),
       ),
     );
   }
@@ -384,7 +381,7 @@ class _ChoiceRow extends StatelessWidget {
                 ),
               ),
               if (selected)
-                Icon(Icons.check_circle, color: accent, size: 24)
+                Icon(CupertinoIcons.checkmark_circle, color: accent, size: 24)
               else
                 const SizedBox(width: 24),
             ],
@@ -501,10 +498,7 @@ class _LibraryPreview extends StatelessWidget {
                   const SizedBox(height: 16),
                   Row(
                     children: <Widget>[
-                      Icon(
-                        Icons.library_music_outlined,
-                        color: scheme.primary,
-                      ),
+                      Icon(CupertinoIcons.music_albums, color: scheme.primary),
                       const SizedBox(width: 16),
                       Text('Mornye', style: theme.textTheme.bodyLarge),
                     ],
@@ -641,7 +635,7 @@ class _AccentSwatches extends StatelessWidget {
                       ),
                       child: selected == accent
                           ? Icon(
-                              Icons.check,
+                              CupertinoIcons.checkmark,
                               color: Colors.white,
                               size: size < 40 ? 18 : 24,
                             )
@@ -679,16 +673,17 @@ class _GlassClaritySection extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final theme = Theme.of(context);
     final clarity = settings.glassClarity;
-    final gradientColors = <Color>[
-      theme.colorScheme.primary,
-      const Color(0xff277f94),
-      const Color(0xffc69756),
-    ].map((color) {
-      // Preview con vidrio claro sobre fondo claro, como en Mornye.
-      return theme.brightness == Brightness.light
-          ? Color.lerp(Colors.white, color, 0.4)!
-          : color;
-    }).toList();
+    final gradientColors =
+        <Color>[
+          theme.colorScheme.primary,
+          const Color(0xff277f94),
+          const Color(0xffc69756),
+        ].map((color) {
+          // Preview con vidrio claro sobre fondo claro, como en Mornye.
+          return theme.brightness == Brightness.light
+              ? Color.lerp(Colors.white, color, 0.4)!
+              : color;
+        }).toList();
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 20),
       child: Column(
@@ -719,7 +714,7 @@ class _GlassClaritySection extends ConsumerWidget {
                       ),
                       child: Row(
                         children: <Widget>[
-                          const Icon(Icons.music_note),
+                          const Icon(CupertinoIcons.music_note),
                           const SizedBox(width: 12),
                           Expanded(
                             child: Text(
@@ -727,7 +722,7 @@ class _GlassClaritySection extends ConsumerWidget {
                               style: theme.textTheme.titleMedium,
                             ),
                           ),
-                          const Icon(Icons.play_arrow),
+                          const Icon(CupertinoIcons.play_fill),
                         ],
                       ),
                     ),

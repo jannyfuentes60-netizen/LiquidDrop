@@ -118,7 +118,19 @@ class LiquidDropApp : FlutterApplication() {
                         _engineState.value = EngineInitState.Error(
                             error.message ?: "No se pudo inicializar yt-dlp"
                         )
-                        AppLog.logAction(app, "motor yt-dlp: ERROR ${error.message}")
+                        // Fase 3.6: el log decía solo "ERROR null" (el
+                        // mensaje de la excepción es null) en CADA
+                        // arranque, sin decir QUÉ falló: sin la clase
+                        // ni el stack no se puede arreglar el motor.
+                        // El motor roto no afecta la reproducción (la
+                        // ruta rápida nunca lo usa), pero es el plan B
+                        // del resolve y lo usan buscar/descargar.
+                        AppLog.logAction(
+                            app,
+                            "motor yt-dlp: ERROR " +
+                                "${error::class.java.simpleName}: ${error.message}\n" +
+                                Log.getStackTraceString(error)
+                        )
                         initDeferred.completeExceptionally(error)
                     }
                 }

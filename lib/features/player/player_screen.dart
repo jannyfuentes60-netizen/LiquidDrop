@@ -280,9 +280,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
               children: <Widget>[
                 Positioned.fill(
                   child: RepaintBoundary(
-                    child: MornyePlayerBackground(
-                      sourceColor: _sourceColor,
-                    ),
+                    child: MornyePlayerBackground(sourceColor: _sourceColor),
                   ),
                 ),
                 SafeArea(
@@ -297,7 +295,33 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                                 lyrics: lyrics,
                               ),
                       ),
-                      _buildBottomCluster(player: player),
+                      // Al ocultarse los controles en letra/cola, el
+                      // cluster TAMBIÉN deja de ocupar su sitio: la
+                      // letra se expande y llena ese espacio (Mornye:
+                      // la letra ocupa lo rojo y la franja de abajo es
+                      // la zona de toque para regresar los controles —
+                      // cualquier toque ya los regresa vía
+                      // `_resetIdleTimer` del Listener de arriba). En
+                      // portada nunca se colapsa (ahí los controles no
+                      // se ocultan). `AnimatedSize` anima el alto; el
+                      // `ClipRect` recorta el desborde mientras se
+                      // encoge y el fade/slide interno del cluster
+                      // sigue corriendo.
+                      AnimatedSize(
+                        duration: _panelMotion.duration,
+                        curve: _panelMotion.curve,
+                        alignment: Alignment.bottomCenter,
+                        child: ConstrainedBox(
+                          constraints: BoxConstraints(
+                            maxHeight: _page >= 0.5 && !_controlsVisible
+                                ? 0
+                                : double.infinity,
+                          ),
+                          child: ClipRect(
+                            child: _buildBottomCluster(player: player),
+                          ),
+                        ),
+                      ),
                     ],
                   ),
                 ),
@@ -485,6 +509,15 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                 Positioned.fromRect(
                   rect: coverRect,
                   child: GestureDetector(
+                    // En letra/cola, tocar la carátula chiquita regresa
+                    // a la portada en grande con el morph (Mornye):
+                    // `_goToPage` anima el `PageView` y la portada
+                    // vuelve a su tamaño. En portada no hace nada.
+                    onTap: () {
+                      if (progress >= 0.5) {
+                        _goToPage(PlayerPanel.cover);
+                      }
+                    },
                     onVerticalDragUpdate: (details) {
                       _dragAnim.value = (_dragAnim.value + details.delta.dy)
                           .clamp(0.0, 600.0);
@@ -687,9 +720,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     final compact = p >= 0.999;
     final titleSize = compact ? 18.0 : MornyePlayer.titleFontSize;
     final artistSize = compact ? 16.0 : MornyePlayer.artistFontSize;
-    final iconSize = compact
-        ? MornyePlayer.compactIconSize
-        : 24.0;
+    final iconSize = compact ? MornyePlayer.compactIconSize : 24.0;
     final textScale = transitioning ? (20 - 2 * p) / 20 : 1.0;
     final iconScale = transitioning ? (24 + 4 * p) / 24 : 1.0;
     final channel = player.channel ?? '';
@@ -717,20 +748,30 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                   crossAxisAlignment: CrossAxisAlignment.start,
                   mainAxisSize: MainAxisSize.min,
                   children: <Widget>[
-                    _MarqueeText(
-                      player.title ?? 'Sin pista',
-                      style: Theme.of(context).textTheme.titleLarge?.copyWith(
-                        fontSize: titleSize,
-                        height: MornyePlayer.headerLineHeight,
-                        fontWeight: FontWeight.w600,
-                        color: Colors.white,
+                    // Tocar el nombre de la rola en el encabezado
+                    // compacto (letra/cola) regresa a la portada en
+                    // grande con el morph (Mornye), igual que la
+                    // carátula. En portada no hace nada; la estrella
+                    // y el ⋯ son botones aparte y no se ven afectados.
+                    GestureDetector(
+                      onTap: p >= 0.5
+                          ? () => _goToPage(PlayerPanel.cover)
+                          : null,
+                      child: _MarqueeText(
+                        player.title ?? 'Sin pista',
+                        style: Theme.of(context).textTheme.titleLarge?.copyWith(
+                          fontSize: titleSize,
+                          height: MornyePlayer.headerLineHeight,
+                          fontWeight: FontWeight.w600,
+                          color: Colors.white,
+                        ),
+                        // TODO(integración): el host aún no manda el flag
+                        // explícito en el JSON del estado; cuando
+                        // `PlayerState` lo tenga (`explicit`), pásalo aquí
+                        // y el badge E se enciende solo.
+                        explicit: false,
+                        playing: player.isPlaying,
                       ),
-                      // TODO(integración): el host aún no manda el flag
-                      // explícito en el JSON del estado; cuando
-                      // `PlayerState` lo tenga (`explicit`), pásalo aquí
-                      // y el badge E se enciende solo.
-                      explicit: false,
-                      playing: player.isPlaying,
                     ),
                     const SizedBox(height: 2),
                     GestureDetector(
@@ -745,14 +786,13 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                         overflow: _artistsExpanded
                             ? TextOverflow.visible
                             : TextOverflow.ellipsis,
-                        style: Theme.of(context).textTheme.bodyMedium
-                            ?.copyWith(
-                              fontSize: artistSize,
-                              height: MornyePlayer.headerLineHeight,
-                              color: Colors.white.withValues(
-                                alpha: MornyePlayer.artistAlpha,
-                              ),
-                            ),
+                        style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                          fontSize: artistSize,
+                          height: MornyePlayer.headerLineHeight,
+                          color: Colors.white.withValues(
+                            alpha: MornyePlayer.artistAlpha,
+                          ),
+                        ),
                       ),
                     ),
                     if (multiArtist)
@@ -766,9 +806,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                             _artistsExpanded ? 'Ver menos' : 'Ver más',
                             style: Theme.of(context).textTheme.bodySmall
                                 ?.copyWith(
-                                  color: Theme.of(
-                                    context,
-                                  ).colorScheme.primary,
+                                  color: Theme.of(context).colorScheme.primary,
                                 ),
                           ),
                         ),
@@ -814,8 +852,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                       color: Colors.white,
                       tooltip: 'Más opciones',
                       icon: const Icon(CupertinoIcons.ellipsis),
-                      onPressed: () =>
-                          _showActionsSheet(buttonContext, player),
+                      onPressed: () => _showActionsSheet(buttonContext, player),
                     ),
                   ),
                 ),
@@ -1069,9 +1106,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                       if (!ok) {
                         ScaffoldMessenger.of(context).showSnackBar(
                           const SnackBar(
-                            content: Text(
-                              'La salida de audio llega en fase 5',
-                            ),
+                            content: Text('La salida de audio llega en fase 5'),
                           ),
                         );
                       }
@@ -1154,9 +1189,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       dense: true,
       quickActions: <MornyeMenuAction>[
         MornyeMenuAction(
-          icon: player.isLiked
-              ? CupertinoIcons.star_fill
-              : CupertinoIcons.star,
+          icon: player.isLiked ? CupertinoIcons.star_fill : CupertinoIcons.star,
           label: 'Favorito',
           selected: player.isLiked,
           onPressed: () => host.toggleLike(),
@@ -1713,8 +1746,7 @@ class _PlayPauseButtonState extends State<_PlayPauseButton> {
                   switchInCurve: _replaceCurve,
                   switchOutCurve: Curves.easeOut,
                   transitionBuilder: (child, animation) {
-                    final leaving =
-                        animation.status == AnimationStatus.reverse;
+                    final leaving = animation.status == AnimationStatus.reverse;
                     final scale = leaving
                         ? animation.value
                         : _replaceCurve.transform(animation.value);
@@ -1903,4 +1935,3 @@ class _MenuReturnState extends State<_MenuReturn>
   Widget build(BuildContext context) =>
       ScaleTransition(scale: _scale, child: widget.child);
 }
-
