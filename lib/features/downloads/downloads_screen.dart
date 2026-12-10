@@ -720,6 +720,10 @@ class _DownloadRowState extends ConsumerState<_DownloadRow> {
 
   Future<void> _stop() async {
     await ref.read(hostChannelProvider).cancelDownload(_item.id);
+    // 4.4: re-leer Room para que la fila pase a cancelada en vivo:
+    // antes solo dependía del EventChannel y si este estaba atascado
+    // la fila se quedaba como "Descargando" hasta reiniciar.
+    ref.read(downloadsRefreshProvider.notifier).bump();
     if (!mounted) return;
     ScaffoldMessenger.of(context)
         .showSnackBar(const SnackBar(content: Text('Descarga cancelada')));
@@ -727,6 +731,10 @@ class _DownloadRowState extends ConsumerState<_DownloadRow> {
 
   Future<void> _delete() async {
     await ref.read(hostChannelProvider).deleteDownload(_item.id);
+    // 4.4: re-leer Room para que la fila desaparezca en vivo: antes
+    // solo dependía del EventChannel y si este estaba atascado la fila
+    // borrada se quedaba visible hasta reiniciar.
+    ref.read(downloadsRefreshProvider.notifier).bump();
     if (!mounted) return;
     ScaffoldMessenger.of(context)
         .showSnackBar(const SnackBar(content: Text('Descarga borrada')));
@@ -735,6 +743,10 @@ class _DownloadRowState extends ConsumerState<_DownloadRow> {
   Future<void> _retry() async {
     final newId =
         await ref.read(hostChannelProvider).retryDownload(_item.id);
+    if (newId != null) {
+      // 4.4: la descarga reintentada aparece en vivo con su fila nueva.
+      ref.read(downloadsRefreshProvider.notifier).bump();
+    }
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(

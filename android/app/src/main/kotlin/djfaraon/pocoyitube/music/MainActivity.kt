@@ -56,8 +56,14 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.shareIn
 import kotlinx.coroutines.launch
 
 import java.io.File
@@ -1618,6 +1624,41 @@ class MainActivity : FlutterFragmentActivity() {
         "lists" to emptyList<Any>()
     )
 
+    // 4.4: la lista de descargas se colecciona de Room UNA sola vez
+    // en un SharedFlow con replay=1. Antes cada onListen del
+    // EventChannel arrancaba su propia colección del Flow de Room y
+    // cada onCancel la mataba: con los re-suscribes de Dart (bump al
+    // abrir la pantalla, al encolar, y los 3 bumps de las secciones al
+    // montar) el alta/baja del canal dejaba el job muerto y la UI se
+    // quedaba con la lista vieja hasta reiniciar — la descarga sí
+    // bajaba y el borrado sí borraba en Room, pero nada lo publicaba
+    // (por eso el registro de la 4.3 no muestra ni "completada" ni
+    // "FALLO" para dl_22af7604: Room sí la tenía, el canal no la
+    // emitió). Ahora la colección vive mientras viva la actividad
+    // (SharingStarted.Eagerly: no depende de que haya suscriptores) y
+    // cada suscripción recibe la última lista al instante; el onCancel
+    // solo mata el reenvío, nunca la colección.
+    private val downloadsSharedFlow: SharedFlow<List<Map<String, Any?>>> by lazy {
+        flow {
+            while (true) {
+                try {
+                    emitAll(
+                        container().database.downloadDao().observeAllDownloads()
+                            .map { list -> list.map { downloadEntityToMap(it) } }
+                    )
+                } catch (t: kotlinx.coroutines.CancellationException) {
+                    throw t
+                } catch (t: Throwable) {
+                    AppLog.logAction(
+                        this@MainActivity,
+                        "descargas: canal FALLO (${t.message}), reintentando en 1 s"
+                    )
+                    delay(1_000)
+                }
+            }
+        }.shareIn(hostScope, SharingStarted.Eagerly, replay = 1)
+    }
+
     // Descargas: emite la lista actual de Room al suscribirse y cada
     // cambio después. Sin esto Dart se queda en "cargando" para siempre
     // (el canal vacío no emitía nada). La fase 4 lo amplía con las
@@ -1629,39 +1670,17 @@ class MainActivity : FlutterFragmentActivity() {
         ).setStreamHandler(object : EventChannel.StreamHandler {
             private var job: Job? = null
 
-            // 4.2: si ya había un job (un segundo onListen sin
-            // onCancel previo), se cancela antes de arrancar otro:
-            // dos jobs emitiendo al mismo sink duplicaban eventos y
-            // el viejo podía escribir en un sink ya muerto. (Dart ya
-            // usa UN solo stream compartido, así que en la práctica
-            // solo hay un job; esto es defensa por si acaso.)
+            // 4.4: aquí solo se REENVÍA `downloadsSharedFlow` (la
+            // colección de Room vive aparte y nunca muere por el
+            // alta/baja del canal). El SharedFlow reemite la última
+            // lista al suscribirse, así que Dart la recibe al instante
+            // aunque se haya suscrito tarde: la descarga completada y
+            // el borrado aparecen en vivo, sin reiniciar.
             override fun onListen(arguments: Any?, events: EventChannel.EventSink) {
                 job?.cancel()
                 job = hostScope.launch {
-                    // 4.3 (Bug C): si el Flow truena una vez, el job
-                    // moría en silencio y Dart se quedaba con la lista
-                    // vieja para siempre (la descarga encolada nunca
-                    // aparecía aunque Room sí la tenía). Ahora se
-                    // reintenta cada 1 s; la cancelación (onCancel o
-                    // nuevo onListen) NO se traga: sale sin reintentar.
-                    while (true) {
-                        try {
-                            container().database.downloadDao().observeAllDownloads()
-                                .collect { list ->
-                                    runCatching {
-                                        events.success(list.map { downloadEntityToMap(it) })
-                                    }
-                                }
-                            break
-                        } catch (t: kotlinx.coroutines.CancellationException) {
-                            throw t
-                        } catch (t: Throwable) {
-                            AppLog.logAction(
-                                this@MainActivity,
-                                "descargas: canal FALLO (${t.message}), reintentando en 1 s"
-                            )
-                            delay(1_000)
-                        }
+                    downloadsSharedFlow.collect { list ->
+                        runCatching { events.success(list) }
                     }
                 }
             }

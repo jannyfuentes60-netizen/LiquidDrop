@@ -16,6 +16,7 @@ import djfaraon.pocoyitube.music.model.VideoFormatOption
 import djfaraon.pocoyitube.music.model.defaultAudioQualities
 import djfaraon.pocoyitube.music.model.defaultVideoQualities
 import djfaraon.pocoyitube.music.service.DownloadForegroundService
+import djfaraon.pocoyitube.music.util.AppLog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -114,6 +115,15 @@ class DownloadManager(
 
             result.fold(
                 onSuccess = { saved ->
+                    // 4.4: el término SÍ se loguea (antes solo se
+                    // logueaban los fallos de yt-dlp: la descarga
+                    // completada no dejaba ninguna línea y el registro
+                    // no mostraba si terminó o no). El markCompleted
+                    // dispara el Flow de Room y el canal lo publica.
+                    AppLog.logAction(
+                        context,
+                        "descarga: completada $downloadId (${config.media.title}) -> ${saved.fileName}"
+                    )
                     downloadDao.markCompleted(
                         id = downloadId,
                         status = DownloadStatus.COMPLETED.value,
@@ -124,6 +134,14 @@ class DownloadManager(
                     )
                 },
                 onFailure = { error ->
+                    // 4.4: el fallo también se loguea con su id y su
+                    // motivo real (además del "yt-dlp descargar FALLO"
+                    // del repositorio): el término queda en el registro
+                    // y el markFailed lo publica por el canal.
+                    AppLog.logAction(
+                        context,
+                        "descarga: FALLO $downloadId (${config.media.title}): ${error.message ?: "Error desconocido de yt-dlp"}"
+                    )
                     if (error is CancellationException || error is InterruptedException) {
                         downloadDao.markFailed(
                             id = downloadId,
