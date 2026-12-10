@@ -7,6 +7,7 @@ import 'package:go_router/go_router.dart';
 import '../../core/providers/providers.dart';
 import '../../core/theme/mornye_theme.dart';
 import '../../core/theme/mornye_tokens.dart';
+import '../../widgets/cover_image.dart';
 import '../../widgets/mornye_chrome.dart';
 import '../../widgets/mornye_glass_press.dart';
 
@@ -64,6 +65,9 @@ class _MiniPlayerState extends ConsumerState<MiniPlayer> {
     final thumbnailUrl = ref.watch(
       playerStateProvider.select((state) => state.thumbnailUrl),
     );
+    final videoId = ref.watch(
+      playerStateProvider.select((state) => state.videoId),
+    );
     final isPlaying = ref.watch(
       playerStateProvider.select((state) => state.isPlaying),
     );
@@ -106,16 +110,12 @@ class _MiniPlayerState extends ConsumerState<MiniPlayer> {
             RepaintBoundary(
               child: Hero(
                 tag: 'now-playing-artwork',
-                child: ClipRRect(
+                child: CoverImage(
+                  url: thumbnailUrl,
+                  videoId: videoId,
+                  width: MornyeBarSizes.miniCover,
+                  height: MornyeBarSizes.miniCover,
                   borderRadius: BorderRadius.circular(6),
-                  child: Container(
-                    width: MornyeBarSizes.miniCover,
-                    height: MornyeBarSizes.miniCover,
-                    color: theme.colorScheme.surfaceContainerHigh,
-                    child: thumbnailUrl != null
-                        ? Image.network(thumbnailUrl, fit: BoxFit.cover)
-                        : const Icon(CupertinoIcons.music_note),
-                  ),
                 ),
               ),
             ),

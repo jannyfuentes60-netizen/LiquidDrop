@@ -262,6 +262,13 @@ class _ShellState extends ConsumerState<_Shell>
   Widget build(BuildContext context) {
     final glassEnabled = ref.watch(glassActuallyEnabledProvider);
     final collapsed = ref.watch(chromeCollapsedProvider);
+    // 4.1: el despeje inferior sigue al cromo REAL (plegada 52,
+    // desplegada sin rola 64, con rola 120) en vez del fijo de 152
+    // de la 4.0, que dejaba un hueco negro enorme abajo cuando no
+    // sonaba nada o la barra estaba plegada.
+    final hasPlayer = ref.watch(
+      playerStateProvider.select((state) => state.hasTrack),
+    );
     // Vidrio seguro en primer frame: arranca apagado (flat) y se arma
     // tras el primer frame, UNA sola vez. El vidrio del primer frame
     // tumbaba el A07 en la v1.12.0 Kotlin.
@@ -299,16 +306,21 @@ class _ShellState extends ConsumerState<_Shell>
       extendBody: true,
       body: NotificationListener<ScrollNotification>(
         onNotification: _chrome.handleScroll,
-        // Fase 4.0 (inset compartido, frente D): la pastilla del
+        // Fase 4.1 (inset dinámico, frente 4.1): la pastilla del
         // mini-reproductor + la barra flotan sobre el contenido
         // (`extendBody: true`): el contenido de CADA pestaña termina
-        // 152 (barra) + inset del sistema arriba de la pastilla, así
-        // que el último contenido nunca queda tapado por ella. El pie
-        // de Inicio ya no suma su propio despeje (no se duplica).
+        // justo encima del cromo que de verdad se ve (plegada 52,
+        // sin rola 64, con rola 120) + inset del sistema + 8 de aire,
+        // así que el último contenido nunca queda tapado y no sobra
+        // un hueco negro enorme abajo. El pie de Inicio ya no suma
+        // su propio despeje (no se duplica).
         child: Padding(
           padding: EdgeInsets.only(
-            bottom: MediaQuery.paddingOf(context).bottom +
-                MornyeBarSizes.tabContentBottomInset,
+            bottom: MornyeBarSizes.contentBottomInset(
+              collapsed: collapsed,
+              hasPlayer: hasPlayer,
+              systemBottomInset: MediaQuery.paddingOf(context).bottom,
+            ),
           ),
           child: widget.navigationShell,
         ),
@@ -331,7 +343,10 @@ class _ShellState extends ConsumerState<_Shell>
         },
         child: SafeArea(
           top: false,
-          minimum: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+          // 4.1: la barra va pegada hasta abajo (sin el margen
+          // flotante de 8 dp de la 4.0): el usuario pidió extender
+          // la navegación hasta el borde inferior, no recortar nada.
+          minimum: const EdgeInsets.fromLTRB(20, 0, 20, 0),
           child: MornyeBottomBar(
             collapsed: collapsed,
             destinations: _Shell._tabs,

@@ -9,8 +9,10 @@ import '../../core/models/media.dart';
 import '../../core/providers/providers.dart';
 import '../../core/theme/mornye_motion.dart';
 import '../../core/theme/mornye_tokens.dart';
+import '../../widgets/cover_image.dart';
 import '../../widgets/mornye_menu.dart';
 import '../../widgets/mornye_sheet.dart';
+import '../downloads/download_sheet.dart';
 import 'artwork_mesh.dart';
 import 'audio_info_sheet.dart';
 import 'audio_output_sheet.dart';
@@ -558,12 +560,11 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                               ),
                               child: Container(
                                 color: PocoyiColors.darkSurfaceVariant,
-                                child: player.thumbnailUrl != null
-                                    ? Image.network(
-                                        player.thumbnailUrl!,
-                                        fit: BoxFit.cover,
-                                      )
-                                    : const Icon(Icons.music_note, size: 96),
+                                child: CoverImage(
+    url: player.thumbnailUrl,
+    videoId: player.videoId,
+    iconSize: 96,
+  ),
                               ),
                             ),
                           ),
@@ -642,12 +643,11 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                           ),
                           child: Container(
                             color: PocoyiColors.darkSurfaceVariant,
-                            child: player.thumbnailUrl != null
-                                ? Image.network(
-                                    player.thumbnailUrl!,
-                                    fit: BoxFit.cover,
-                                  )
-                                : const Icon(Icons.music_note, size: 96),
+                            child: CoverImage(
+    url: player.thumbnailUrl,
+    videoId: player.videoId,
+    iconSize: 96,
+  ),
                           ),
                         ),
                       ),
@@ -839,6 +839,40 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                 ),
               ),
             ),
+            // Descargar (4.1): botón VISIBLE en el reproductor, abre la
+            // hoja directo. Solo para rolas de streaming (videoId real
+            // de YouTube); un archivo local ya está descargado.
+            if (looksLikeYoutubeVideoId(player.videoId))
+              Transform.scale(
+                scale: iconScale,
+                filterQuality: transitioning ? FilterQuality.low : null,
+                child: SizedBox.square(
+                  dimension: MornyePlayer.headerButtonSize,
+                  child: IconButton(
+                    iconSize: iconSize,
+                    color: Colors.white,
+                    tooltip: 'Descargar',
+                    icon: const Icon(CupertinoIcons.arrow_down_circle),
+                    onPressed: () {
+                      HapticFeedback.lightImpact();
+                      showDownloadSheet(
+                        context,
+                        ref,
+                        track: MediaItem(
+                          id: player.videoId,
+                          title: player.title ?? '',
+                          channel: player.channel ?? '',
+                          thumbnailUrl: player.thumbnailUrl,
+                          webpageUrl:
+                              'https://music.youtube.com/watch?v=${player.videoId}',
+                          durationMs: player.durationMs,
+                          isVideo: player.isVideo,
+                        ),
+                      );
+                    },
+                  ),
+                ),
+              ),
             // ⋯ más acciones (Mornye `MornyeMenuReturn` + menú anclado).
             Transform.scale(
               scale: iconScale,

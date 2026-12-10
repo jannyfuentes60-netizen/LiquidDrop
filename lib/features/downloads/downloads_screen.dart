@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/models/media.dart';
 import '../../core/providers/providers.dart';
+import '../../widgets/cover_image.dart';
 import '../../widgets/mornye_menu.dart';
 
 /// Descargas (= Biblioteca): vista general de Mornye + lista de descargas.
@@ -482,25 +483,12 @@ class _RecentlyAddedTile extends StatelessWidget {
           children: <Widget>[
             Expanded(
               child: RepaintBoundary(
-                child: ClipRRect(
+                // 4.1: portada con caché + archivo local (las
+                // importadas guardan la carátula incrustada como
+                // archivo). Sin tamaño: llena la tarjeta.
+                child: CoverImage(
+                  url: item.thumbnailUrl,
                   borderRadius: BorderRadius.circular(12),
-                  child: Container(
-                    width: double.infinity,
-                    color: theme.colorScheme.surfaceContainerHigh,
-                    child: item.thumbnailUrl != null
-                        ? Image.network(
-                            item.thumbnailUrl!,
-                            fit: BoxFit.cover,
-                            errorBuilder: (_, _, _) => Icon(
-                              Icons.music_note,
-                              color: theme.colorScheme.onSurfaceVariant,
-                            ),
-                          )
-                        : Icon(
-                            Icons.music_note,
-                            color: theme.colorScheme.onSurfaceVariant,
-                          ),
-                  ),
                 ),
               ),
             ),
@@ -828,16 +816,11 @@ class _DownloadRowState extends ConsumerState<_DownloadRow> {
                       child: Stack(
                         fit: StackFit.expand,
                         children: <Widget>[
-                          Container(
-                            color: theme.colorScheme.surfaceContainerHigh,
-                            child: _item.thumbnailUrl != null
-                                ? Image.network(
-                                    _item.thumbnailUrl!,
-                                    fit: BoxFit.cover,
-                                    errorBuilder: (_, _, _) =>
-                                        const Icon(Icons.music_note),
-                                  )
-                                : const Icon(Icons.music_note),
+                          // 4.1: portada con caché + archivo local.
+                          CoverImage(
+                            url: _item.thumbnailUrl,
+                            width: 48,
+                            height: 48,
                           ),
                           if (_active && _item.status == 'DOWNLOADING')
                             Container(

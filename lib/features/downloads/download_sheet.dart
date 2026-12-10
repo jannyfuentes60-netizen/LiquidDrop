@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/models/media.dart';
 import '../../core/providers/providers.dart';
+import '../../widgets/cover_image.dart';
 import '../../widgets/mornye_sheet.dart';
 
 /// Hoja de descarga estilo Mornye (`DownloadServicePicker`,
@@ -208,6 +209,7 @@ class _DownloadSheetState extends ConsumerState<_DownloadSheet> {
               title: widget.title,
               artistName: first.channel,
               coverUrl: first.thumbnailUrl,
+              videoId: first.id,
             ),
             Divider(
               height: 1,
@@ -491,12 +493,16 @@ class _TrackInfoHeader extends StatelessWidget {
     required this.title,
     required this.artistName,
     required this.coverUrl,
+    this.videoId,
   });
 
   final String countLabel;
   final String title;
   final String artistName;
   final String? coverUrl;
+
+  /// VideoId para el fallback de portada de YouTube (4.1).
+  final String? videoId;
 
   @override
   Widget build(BuildContext context) {
@@ -506,32 +512,13 @@ class _TrackInfoHeader extends StatelessWidget {
       child: Row(
         children: <Widget>[
           RepaintBoundary(
-            child: ClipRRect(
+            // 4.1: portada con caché + fallback de YouTube.
+            child: CoverImage(
+              url: coverUrl,
+              videoId: videoId,
+              width: 56,
+              height: 56,
               borderRadius: BorderRadius.circular(8),
-              child: Container(
-                width: 56,
-                height: 56,
-                color: theme.colorScheme.surfaceContainerHigh,
-                child: coverUrl != null
-                    ? Image.network(
-                        coverUrl!,
-                        fit: BoxFit.cover,
-                        cacheWidth:
-                            (56 * MediaQuery.devicePixelRatioOf(context))
-                                .ceil(),
-                        cacheHeight:
-                            (56 * MediaQuery.devicePixelRatioOf(context))
-                                .ceil(),
-                        errorBuilder: (_, _, _) => Icon(
-                          Icons.music_note,
-                          color: theme.colorScheme.onSurfaceVariant,
-                        ),
-                      )
-                    : Icon(
-                        Icons.music_note,
-                        color: theme.colorScheme.onSurfaceVariant,
-                      ),
-              ),
             ),
           ),
           const SizedBox(width: 12),

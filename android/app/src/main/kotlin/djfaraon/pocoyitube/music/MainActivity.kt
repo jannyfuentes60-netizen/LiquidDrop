@@ -7,6 +7,9 @@ import android.content.ContentUris
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -58,6 +61,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 import java.io.File
+import java.io.FileOutputStream
 import java.io.RandomAccessFile
 
 /**
@@ -1191,6 +1195,30 @@ class MainActivity : FlutterFragmentActivity() {
     // lo pide y el import corre al concederlo (onRequestPermissionsResult).
     private suspend fun importKotlinDownloadsInternal(): Map<String, Any?> {
         val prefs = container().preferencesRepository
+        // 4.1: rellenar las portadas que faltan a las descargas ya
+        // importadas (la 4.0 las dejó con `thumbnailUrl` vacío, así que
+        // en Quick play salían con el ♪). Una sola vez, solo si ya se
+        // puede leer el audio; sin permiso todavía no se marca y se
+        // reintenta al abrir de nuevo.
+        if (!prefs.isThumbnailsBackfilled()) {
+            val canRead = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+                ContextCompat.checkSelfPermission(
+                    this,
+                    Manifest.permission.READ_MEDIA_AUDIO
+                ) == PackageManager.PERMISSION_GRANTED
+            if (canRead) {
+                LiquidDropApp.awaitEngineReady()
+                val dao = container().database.downloadDao()
+                val fixed = backfillMissingThumbnails(dao)
+                prefs.setThumbnailsBackfilled()
+                if (fixed > 0) {
+                    AppLog.logAction(
+                        this,
+                        "import: $fixed portadas recuperadas de archivos importados"
+                    )
+                }
+            }
+        }
         if (prefs.isKotlinImportDone()) {
             return mapOf("imported" to 0, "already" to true)
         }
@@ -1256,13 +1284,19 @@ class MainActivity : FlutterFragmentActivity() {
                     val path = cursor.getString(dataCol).orEmpty()
                     val ext = displayName.substringAfterLast('.', "")
                         .uppercase().ifBlank { "MP3" }
+                    // 4.1: la carátula incrustada del archivo (los de
+                    // yt-dlp la llevan). Sin ella la tarjeta queda con
+                    // el ♪; con ella Dart la muestra con Image.file.
+                    val downloadId = "restored_$mediaId"
+                    val thumbnailUrl = extractEmbeddedArt(path, downloadId)
+                        ?: ""
                     dao.upsert(
                         DownloadEntity(
-                            id = "restored_$mediaId",
+                            id = downloadId,
                             videoId = "",
                             title = title,
                             channel = artist,
-                            thumbnailUrl = "",
+                            thumbnailUrl = thumbnailUrl,
                             sourceUrl = "",
                             mode = DownloadMode.AUDIO.name,
                             formatExt = ext,
@@ -1280,6 +1314,66 @@ class MainActivity : FlutterFragmentActivity() {
             }
         }
         return count
+    }
+
+    // 4.1: carátula incrustada de un archivo de audio. Los archivos
+    // que baja yt-dlp llevan la miniatura incrustada; se extrae y se
+    // guarda como JPEG (máx. 512 px de lado) en files/covers, y esa
+    // ruta es la `thumbnailUrl` que Dart muestra con Image.file.
+    // Si el archivo no trae arte (o no se puede leer), null: la
+    // tarjeta se queda con el ♪. Nunca tumba el import.
+    private fun extractEmbeddedArt(filePath: String, downloadId: String): String? {
+        if (filePath.isBlank()) return null
+        if (!File(filePath).exists()) return null
+        return runCatching {
+            val retriever = MediaMetadataRetriever()
+            try {
+                retriever.setDataSource(filePath)
+                val bytes = retriever.embeddedPicture ?: return null
+                val bounds = BitmapFactory.Options()
+                    .apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+                val maxSide = maxOf(bounds.outWidth, bounds.outHeight)
+                var sample = 1
+                while (maxSide / sample > 512) sample *= 2
+                val opts = BitmapFactory.Options()
+                    .apply { inSampleSize = sample }
+                val bitmap =
+                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+                        ?: return null
+                val coversDir = File(filesDir, "covers")
+                    .apply { if (!exists()) mkdirs() }
+                val outFile = File(coversDir, "$downloadId.jpg")
+                FileOutputStream(outFile).use { out ->
+                    bitmap.compress(Bitmap.CompressFormat.JPEG, 85, out)
+                }
+                if (!bitmap.isRecycled) bitmap.recycle()
+                outFile.absolutePath
+            } finally {
+                runCatching { retriever.release() }
+            }
+        }.getOrNull()
+    }
+
+    // 4.1: rellenar la portada de las descargas completadas que la
+    // importaron vacía (la 4.0 dejó `thumbnailUrl = ""` en las de la
+    // Kotlin). Extrae la carátula incrustada del archivo y la guarda.
+    // Devuelve cuántas se rellenaron.
+    private suspend fun backfillMissingThumbnails(dao: DownloadDao): Int {
+        var fixed = 0
+        runCatching {
+            val all = dao.observeAllDownloads().first()
+            for (entity in all) {
+                if (entity.status != DownloadStatus.COMPLETED.value) continue
+                if (!entity.thumbnailUrl.isNullOrBlank()) continue
+                val path = entity.filePath.orEmpty()
+                if (path.isBlank()) continue
+                val art = extractEmbeddedArt(path, entity.id) ?: continue
+                dao.upsert(entity.copy(thumbnailUrl = art))
+                fixed++
+            }
+        }
+        return fixed
     }
 
     // ---- Registro desde Dart (fase 4) ----

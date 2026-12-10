@@ -11,10 +11,12 @@ import '../../core/models/media.dart';
 import '../../core/providers/providers.dart';
 import '../../core/theme/mornye_motion.dart';
 import '../../core/theme/mornye_tokens.dart';
+import '../../widgets/cover_image.dart';
 import '../../widgets/mornye_chrome.dart';
 import '../../widgets/mornye_glass_press.dart';
 import '../../widgets/mornye_menu.dart';
 import '../../widgets/mornye_sheet.dart';
+import '../../widgets/song_download_button.dart';
 import '../downloads/download_sheet.dart';
 import '../settings/settings_screen.dart';
 import 'visible_songs.dart';
@@ -35,9 +37,26 @@ import 'visible_songs.dart';
 ///   ("Show all") el título lleva chevron 15 `onSurfaceVariant`, gap 4.
 ///   Nuestras secciones aún no tienen página de destino (fase 6), así que
 ///   el encabezado es texto plano, sin chevron.
-/// - Separación entre secciones: primera `top: 8`, resto `top: 28`;
-///   pie: `SizedBox(height: 28)` + botón Edit Home + `bottom: 24`
-///   (home_tab_intro.dart:846-905).
+/// - Separación entre secciones: primera `top: 8`, resto `top: 16`
+///   (4.1: antes 28, que junto con la re-derivación duplicada dejaba
+///   huecos negros grandes entre secciones); pie: `SizedBox(height: 16)`
+///   + botón Edit Home + `bottom: 16`.
+///
+/// 4.1 — composición del host: el host YA compone las secciones
+/// (`HomeComposer` en Kotlin: topPicks / quickPlay / recentlyPlayed /
+/// recentlyAdded / recommended / ytmShelf / ytmList, en el orden de
+/// Edit Home). Dart solo las RENDERIZA por `kind`. Antes Dart
+/// re-derivaba Top Picks y Quick play de `nonList.first` (la primera
+/// sección no-lista, que NO era Quick play) y luego volvía a añadir
+/// TODAS las secciones compuestas abajo: Quick play mostraba las
+/// rolas equivocadas (las de Top Picks) y las secciones salían
+/// duplicadas, con huecos entre ellas. Eso también explica que las
+/// tarjetas de Quick play mostraran el ♪: no eran las rolas
+/// recuperadas. Ahora Quick play ES la sección compuesta del host
+/// (descargas + YTM) y cada sección sale una sola vez, en su orden,
+/// y las vacías no ocupan nada (ni el margen).
+/// - Recently Played SÍ existe ahora: el host la compone del
+///   historial (`recentlyPlayedRaw`) y se renderiza como estantería.
 /// - Las secciones cambian de tamaño con `AnimatedSize` + spring standard
 ///   350 ms / 0 (`sectionMotion`, home_tab.dart:1070, 1545).
 /// - Estantería (`_HomeShelf`/`_HomeShelfTile`, home_tab_intro.dart:1517):
@@ -71,20 +90,19 @@ import 'visible_songs.dart';
 ///
 /// Qué de la fusión quedó y qué no (datos reales actuales):
 /// - Top Picks, Quick play, Añadidos recientemente y Recommended SÍ:
-///   salen de las secciones del host y de las descargas completadas.
-/// - Recently Played NO: en Flutter aún no hay historial de
-///   reproducción (no hay provider ni canal del host que lo traiga);
-///   la sección se salta en silencio hasta que exista, no se inventa
-///   con datos falsos. Pendiente: exponer el historial del host
-///   (fase 4 o cuando el motor lo emita).
+///   salen de las secciones compuestas del host (4.1: ya no se
+///   re-derivan en Dart) y de las descargas completadas.
+/// - Recently Played SÍ (4.1): el host la compone del historial y se
+///   renderiza como estantería, como las demás secciones de YT Music.
 /// - La sección de mixes que alimenta Top Picks no se repite abajo en
-///   las secciones de YT Music (como en Kotlin).
+///   las secciones de YT Music (como en Kotlin): cada sección
+///   compuesta se renderiza UNA sola vez (4.1).
 ///
 /// 90 fps (fase 3.4): cada sección lleva su propio margen superior y
 /// su `AnimatedSize` con el spring standard de Mornye (primera
-/// `top: 8`, resto `top: 28`), y tiene `ValueKey` estable, así que al
-/// llegar datos solo se reconstruye la sección que cambió. En
-/// particular "Añadidos recientemente" es SU PROPIO widget
+/// `top: 8`, resto `top: 16` desde la 4.1, antes 28), y tiene `ValueKey`
+/// estable, así que al llegar datos solo se reconstruye la sección que
+/// cambió. En particular "Añadidos recientemente" es SU PROPIO widget
 /// (`_RecentlyAddedSection`) que observa `downloadsProvider`: cuando
 /// avanza una descarga solo se reconstruye esa sección, no todo el
 /// inicio — y si no hay descargas no ocupa nada, ni el margen. El
@@ -115,11 +133,11 @@ class HomeScreen extends ConsumerWidget {
     'recommended',
   ];
 
+  // 4.1: solo "Añadidos recientemente" se titula en Dart (su widget
+  // en vivo). Los demás títulos vienen del host con cada sección
+  // compuesta (topPicks / quickPlay / recommended / ...).
   static const Map<String, String> _curatedTitles = <String, String>{
-    'topPicks': 'Top Picks for You',
-    'quickPlay': 'Quick play',
     'recentlyAdded': 'Añadidos recientemente',
-    'recommended': 'Recommended for you',
   };
 
   @override
@@ -248,13 +266,13 @@ class HomeScreen extends ConsumerWidget {
             return SliverList(
               delegate: SliverChildBuilderDelegate((context, index) {
                 if (index == widgets.length) {
-                  // Pie: gap 28 sobre el botón (Mornye) + 24 de respiro
-                  // debajo. El despeje de la pastilla/barra ya lo pone
-                  // el shell de app.dart (padding inferior compartido,
-                  // fase 4.0): aquí NO se duplica, o el botón quedaría
-                  // flotando muy arriba.
+                  // Pie: gap 16 sobre el botón (4.1: antes 28) + 16 de
+                  // respiro debajo (antes 24). El despeje de la
+                  // pastilla/barra ya lo pone el shell de app.dart
+                  // (padding inferior compartido, fase 4.0): aquí NO se
+                  // duplica, o el botón quedaría flotando muy arriba.
                   return const Padding(
-                    padding: EdgeInsets.only(top: 28, bottom: 24),
+                    padding: EdgeInsets.only(top: 16, bottom: 16),
                     child: _EditHomeButton(),
                   );
                 }
@@ -280,148 +298,61 @@ class HomeScreen extends ConsumerWidget {
   static List<({String id, bool visible})> get _factoryLayout =>
       _factoryOrder.map((id) => (id: id, visible: true)).toList();
 
-  /// Secciones curadas (BitChord) en el orden de Edit Home + resto de
-  /// secciones reales de YT Music en el orden del servidor.
+  /// Secciones compuestas del host, renderizadas por `kind` en el
+  /// orden del servidor (4.1).
   ///
-  /// Cada sección lleva su `top` (8 la primera, 28 el resto) y su
-  /// `ValueKey` estable: al llegar datos solo se reconstruye la que
-  /// cambió.
+  /// El host YA compone topPicks / quickPlay / recentlyPlayed /
+  /// recentlyAdded / recommended / ytmShelf / ytmList (HomeComposer en
+  /// Kotlin, en el orden de Edit Home). Dart NO re-deriva nada: cada
+  /// sección se renderiza UNA sola vez, por su `kind`, con su propio
+  /// título. Las vacías se saltan (no ocupan nada, ni el margen) y las
+  /// curadas ocultas en Edit Home también se saltan. "Añadidos
+  /// recientemente" es su propio widget en vivo (`_RecentlyAddedSection`,
+  /// con `downloadsProvider`), no el snapshot del host.
+  ///
+  /// Cada sección lleva su `top` (8 la primera, 16 el resto, 4.1: antes
+  /// 28) y su `ValueKey` estable: al llegar datos solo se reconstruye
+  /// la que cambió.
   List<Widget> _buildHomeWidgets(
     BuildContext context,
     WidgetRef ref,
     List<HomeSection> sections,
     List<({String id, bool visible})> layout,
   ) {
-    // Top Picks: la sección de mixes de YT Music (Kotlin DiscoverScreen:
-    // primera sección no-lista con "mix" en el título, si no la primera
-    // no-lista). Quick play: 9 rolas de la primera sección no-lista.
-    final nonList = sections.where((s) => !s.isList).toList();
-    HomeSection? mixes;
-    for (final section in nonList) {
-      if (section.title.toLowerCase().contains('mix')) {
-        mixes = section;
-        break;
-      }
-    }
-    mixes ??= nonList.isEmpty ? null : nonList.first;
-    final quickPlayItems = nonList.isEmpty
-        ? const <MediaItem>[]
-        : nonList.first.items.take(9).toList();
-    // Recommended: resto de secciones de YT Music (sin la de mixes y
-    // sin video), en el orden del servidor.
-    final recommended = sections
-        .where((s) => s != mixes && !s.isList && !_isVideoSection(s.title))
-        .expand((s) => s.items)
-        .take(12)
-        .toList();
-
     final widgets = <Widget>[];
     // Margen superior de la siguiente sección que se añada.
-    double topForNext() => widgets.isEmpty ? 8 : 28;
-    for (final entry in layout) {
-      if (!entry.visible) continue;
-      switch (entry.id) {
-        case 'topPicks':
-          if (mixes != null && mixes.items.isNotEmpty) {
-            widgets.add(
-              _CuratedSection(
-                key: const ValueKey<String>('curated:topPicks'),
-                top: topForNext(),
-                title: _curatedTitles['topPicks']!,
-                child: _TopPicksRow(
-                  items: mixes.items,
-                  onTap: (item) => _play(context, ref, item, mixes!.items),
-                  onLongPress: (item, anchor) => showSongContextMenu(
-                    context,
-                    ref,
-                    item,
-                    anchor: anchor,
-                    queue: mixes!.items,
-                    onDownload: (downloadItem) => showDownloadSheet(
-                      context,
-                      ref,
-                      track: downloadItem,
-                    ),
-                  ),
-                ),
-              ),
-            );
-          }
-        case 'recentlyPlayed':
-          // Sin historial de reproducción en Flutter todavía: no hay
-          // provider ni canal del host que lo traiga. Se salta, no se
-          // inventa. Pendiente fase 4 / motor.
-          break;
-        case 'quickPlay':
-          if (quickPlayItems.isNotEmpty) {
-            widgets.add(
-              _CuratedSection(
-                key: const ValueKey<String>('curated:quickPlay'),
-                top: topForNext(),
-                title: _curatedTitles['quickPlay']!,
-                child: _QuickPlayGrid(
-                  items: quickPlayItems,
-                  onTap: (item) => _play(context, ref, item, quickPlayItems),
-                  onLongPress: (item, anchor) => showSongContextMenu(
-                    context,
-                    ref,
-                    item,
-                    anchor: anchor,
-                    queue: quickPlayItems,
-                    onDownload: (downloadItem) => showDownloadSheet(
-                      context,
-                      ref,
-                      track: downloadItem,
-                    ),
-                  ),
-                ),
-              ),
-            );
-          }
-        case 'recentlyAdded':
-          // Widget aparte con su propio provider (ver su doc): si no
-          // hay descargas no ocupa nada, ni el margen.
-          widgets.add(
-            _RecentlyAddedSection(
-              key: const ValueKey<String>('curated:recentlyAdded'),
-              top: topForNext(),
-            ),
-          );
-        case 'recommended':
-          if (recommended.isNotEmpty) {
-            widgets.add(
-              _CuratedSection(
-                key: const ValueKey<String>('curated:recommended'),
-                top: topForNext(),
-                title: _curatedTitles['recommended']!,
-                child: _ShelfRow(
-                  items: recommended,
-                  onTap: (item) => _play(context, ref, item, recommended),
-                  onLongPress: (item, anchor) => showSongContextMenu(
-                    context,
-                    ref,
-                    item,
-                    anchor: anchor,
-                    queue: recommended,
-                    onDownload: (downloadItem) => showDownloadSheet(
-                      context,
-                      ref,
-                      track: downloadItem,
-                    ),
-                  ),
-                ),
-              ),
-            );
-          }
-      }
-    }
-    // Resto de secciones REALES de YouTube Music en el orden del
-    // servidor; la de mixes ya vive en Top Picks y no se repite.
+    double topForNext() => widgets.isEmpty ? 8 : 16;
+    // Solo las secciones curadas que Edit Home deja visibles. Las de
+    // YTM (ytmShelf/ytmList y kinds desconocidos) no tienen entrada en
+    // el layout: siempre se muestran, en el orden del servidor.
+    final visibleKinds = <String>{
+      for (final entry in layout) if (entry.visible) entry.id,
+    };
+    bool isCuratedKind(String kind) =>
+        kind == 'topPicks' ||
+        kind == 'quickPlay' ||
+        kind == 'recentlyPlayed' ||
+        kind == 'recentlyAdded' ||
+        kind == 'recommended';
     for (final section in sections) {
-      if (section == mixes) continue;
+      if (section.items.isEmpty) continue;
+      if (isCuratedKind(section.kind) &&
+          !visibleKinds.contains(section.kind)) {
+        continue;
+      }
+      if (section.kind == 'recentlyAdded') {
+        // En vivo con downloadsProvider (no el snapshot del host).
+        widgets.add(
+          _RecentlyAddedSection(
+            key: const ValueKey<String>('curated:recentlyAdded'),
+            top: topForNext(),
+          ),
+        );
+        continue;
+      }
       widgets.add(
         _HomeSectionView(
-          key: ValueKey<String>('ytm:${section.source}:${section.title}'),
+          key: ValueKey<String>('home:${section.kind}:${section.title}'),
           section: section,
           top: topForNext(),
         ),
@@ -429,9 +360,6 @@ class HomeScreen extends ConsumerWidget {
     }
     return widgets;
   }
-
-  static bool _isVideoSection(String title) =>
-      title.toLowerCase().contains('video');
 
   static void _play(
     BuildContext context,
@@ -483,22 +411,23 @@ class HomeScreen extends ConsumerWidget {
 }
 
 /// Sección curada con su encabezado Mornye (`titleMedium` w600,
-/// padding `fromLTRB(20, 0, 20, 12)`).
+/// padding `fromLTRB(20, 0, 20, 8)` — 4.1: antes 12, para que no
+/// queden huecos grandes entre el título y las tarjetas).
 ///
-/// Lleva su propio margen superior ([top]: 8 la primera, 28 el resto)
-/// y anima su altura con el spring standard de Mornye (350 ms / 0).
+/// Lleva su propio margen superior ([top]: 8 la primera, 16 el resto
+/// — 4.1: antes 28) y anima su altura con el spring standard de
+/// Mornye (350 ms / 0).
 class _CuratedSection extends StatelessWidget {
   const _CuratedSection({
-    super.key,
     required this.title,
     required this.child,
-    this.top = 28,
+    this.top = 16,
   });
 
   final String title;
   final Widget child;
 
-  /// Margen superior (8 la primera sección, 28 el resto).
+  /// Margen superior (8 la primera sección, 16 el resto).
   final double top;
 
   @override
@@ -514,7 +443,7 @@ class _CuratedSection extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
             Padding(
-              padding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
+              padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
               child: Semantics(
                 header: true,
                 child: Text(
@@ -541,9 +470,9 @@ class _CuratedSection extends StatelessWidget {
 /// (rebuild acotado). Si no hay descargas no ocupa nada, ni el margen
 /// superior.
 class _RecentlyAddedSection extends ConsumerWidget {
-  const _RecentlyAddedSection({super.key, this.top = 28});
+  const _RecentlyAddedSection({super.key, this.top = 16});
 
-  /// Margen superior (8 si es la primera sección, 28 si no).
+  /// Margen superior (8 si es la primera sección, 16 si no).
   final double top;
 
   @override
@@ -648,11 +577,11 @@ class _EditHomeButton extends StatelessWidget {
 }
 
 class _HomeSectionView extends ConsumerWidget {
-  const _HomeSectionView({super.key, required this.section, this.top = 28});
+  const _HomeSectionView({super.key, required this.section, this.top = 16});
 
   final HomeSection section;
 
-  /// Margen superior (8 la primera sección, 28 el resto).
+  /// Margen superior (8 la primera sección, 16 el resto — 4.1).
   final double top;
 
   @override
@@ -668,7 +597,7 @@ class _HomeSectionView extends ConsumerWidget {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
             Padding(
-              padding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
+              padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
               child: Semantics(
                 header: true,
                 child: Text(
@@ -789,29 +718,27 @@ class _HomeSectionView extends ConsumerWidget {
 }
 
 /// Portada cuadrada con título y artista debajo.
+///
+/// 4.1: usa [CoverImage] (caché + fallback de YouTube + archivo local),
+/// así las recuperadas muestran su portada real en vez del ♪.
 Widget _coverImage(
-  BuildContext context,
   MediaItem item, {
   required double width,
   required double height,
   required double radius,
 }) {
-  final theme = Theme.of(context);
   // RepaintBoundary: el scroll no repinta la portada con cada frame.
   return RepaintBoundary(
-    child: ClipRRect(
+    child: CoverImage.forItem(
+      item,
+      width: width,
+      height: height,
       borderRadius: BorderRadius.circular(radius),
-      child: Container(
-        width: width,
-        height: height,
-        color: theme.colorScheme.surfaceContainerHigh,
-        child: item.thumbnailUrl != null
-            ? Image.network(item.thumbnailUrl!, fit: BoxFit.cover)
-            : const Icon(Icons.music_note, size: 40),
-      ),
+      iconSize: 40,
     ),
   );
 }
+
 
 /// Título bajo una portada de estantería: `labelLarge` 13 w400 `onSurface`
 /// (Mornye `_HomeShelfTile`, home_tab_intro.dart:1608).
@@ -927,26 +854,14 @@ class _TopPicksRow extends StatelessWidget {
                             ),
                           ),
                         ),
-                        if (item.thumbnailUrl != null)
-                          Image.network(
-                            item.thumbnailUrl!,
-                            fit: BoxFit.cover,
-                            errorBuilder: (context, _, _) => Center(
-                              child: Icon(
-                                Icons.music_note,
-                                size: 40,
-                                color: theme.colorScheme.onSurfaceVariant,
-                              ),
-                            ),
-                          )
-                        else
-                          Center(
-                            child: Icon(
-                              Icons.music_note,
-                              size: 40,
-                              color: theme.colorScheme.onSurfaceVariant,
-                            ),
-                          ),
+                        // 4.1: portada con caché + fallback de YouTube
+                        // (las recuperadas ya no caen al ♪).
+                        CoverImage.forItem(
+                          item,
+                          width: cardWidth,
+                          height: cardHeight,
+                          iconSize: 40,
+                        ),
                       Container(
                         decoration: BoxDecoration(
                           gradient: const LinearGradient(
@@ -969,6 +884,14 @@ class _TopPicksRow extends StatelessWidget {
                           borderRadius: BorderRadius.circular(12),
                         ),
                       ),
+                      // Botón de descarga VISIBLE arriba a la derecha
+                      // (4.1): abre la hoja directo.
+                      if (item.isDownloadable)
+                        Positioned(
+                          top: 12,
+                          right: 12,
+                          child: SongDownloadButton(item: item),
+                        ),
                       PositionedDirectional(
                         start: 16,
                         end: 16,
@@ -1065,12 +988,23 @@ class _ShelfRow extends StatelessWidget {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: <Widget>[
-                    _coverImage(
-                      context,
-                      item,
-                      width: 120,
-                      height: 120,
-                      radius: 10,
+                    // Portada con el botón de descarga VISIBLE arriba a
+                    // la derecha (4.1): abre la hoja directo.
+                    Stack(
+                      children: <Widget>[
+                        _coverImage(
+                          item,
+                          width: 120,
+                          height: 120,
+                          radius: 10,
+                        ),
+                        if (item.isDownloadable)
+                          Positioned(
+                            top: 6,
+                            right: 6,
+                            child: SongDownloadButton(item: item),
+                          ),
+                      ],
                     ),
                     const SizedBox(height: 8),
                     _titleText(context, item.title),
@@ -1134,30 +1068,10 @@ class _QuickPlayGrid extends StatelessWidget {
                             context,
                           ).colorScheme.surfaceContainerHigh,
                         ),
-                        if (item.thumbnailUrl != null)
-                          Image.network(
-                            item.thumbnailUrl!,
-                            fit: BoxFit.cover,
-                            errorBuilder: (context, _, _) => Center(
-                              child: Icon(
-                                Icons.music_note,
-                                size: 40,
-                                color: Theme.of(
-                                  context,
-                                ).colorScheme.onSurfaceVariant,
-                              ),
-                            ),
-                          )
-                        else
-                          Center(
-                            child: Icon(
-                              Icons.music_note,
-                              size: 40,
-                              color: Theme.of(
-                                context,
-                              ).colorScheme.onSurfaceVariant,
-                            ),
-                          ),
+                        // 4.1: portada con caché + fallback de YouTube
+                        // (las recuperadas ya no caen al ♪). Sin tamaño:
+                        // llena la celda del grid.
+                        CoverImage.forItem(item, iconSize: 40),
                         Container(
                           decoration: BoxDecoration(
                             gradient: const LinearGradient(
@@ -1177,6 +1091,14 @@ class _QuickPlayGrid extends StatelessWidget {
                             borderRadius: BorderRadius.circular(10),
                           ),
                         ),
+                        // Botón de descarga VISIBLE arriba a la derecha
+                        // (4.1): abre la hoja directo.
+                        if (item.isDownloadable)
+                          Positioned(
+                            top: 6,
+                            right: 6,
+                            child: SongDownloadButton(item: item),
+                          ),
                         Align(
                           alignment: Alignment.bottomLeft,
                           child: Padding(
@@ -1239,16 +1161,11 @@ class _YtmList extends StatelessWidget {
                 vertical: 4,
               ),
               leading: RepaintBoundary(
-                child: ClipRRect(
+                child: CoverImage.forItem(
+                  item,
+                  width: 48,
+                  height: 48,
                   borderRadius: BorderRadius.circular(8),
-                  child: Container(
-                    width: 48,
-                    height: 48,
-                    color: theme.colorScheme.surfaceContainerHigh,
-                    child: item.thumbnailUrl != null
-                        ? Image.network(item.thumbnailUrl!, fit: BoxFit.cover)
-                        : const Icon(Icons.music_note),
-                  ),
                 ),
               ),
               title: Text(
@@ -1266,6 +1183,11 @@ class _YtmList extends StatelessWidget {
                   color: theme.colorScheme.onSurfaceVariant,
                 ),
               ),
+              // Botón de descarga VISIBLE en la fila (4.1): abre la
+              // hoja directo, sin long-press ni menú "•••".
+              trailing: item.isDownloadable
+                  ? SongDownloadButton(item: item)
+                  : null,
               onTap: () => onTap(item),
             ),
           ),

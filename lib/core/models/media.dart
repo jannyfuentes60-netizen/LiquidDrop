@@ -52,7 +52,21 @@ class MediaItem {
   final int? durationMs;
   final bool isVideo;
   final bool isLocal;
+
+  /// La rola se puede descargar cuando es de streaming: no es una
+  /// lista/colección (`browseId`) ni un archivo ya local. Esas son las
+  /// que llevan el botón de descarga VISIBLE (4.1).
+  bool get isDownloadable => browseId == null && !isLocal;
 }
+
+/// Un id de video de YouTube (11 caracteres, letras/dígitos/`-`/`_`).
+/// Sirve para saber si una rola que suena es de streaming (descargable)
+/// o un archivo local (cuyo videoId no es un id de YouTube), y para el
+/// fallback de portada de `CoverImage`.
+bool looksLikeYoutubeVideoId(String id) =>
+    _youtubeVideoIdPattern.hasMatch(id);
+
+final _youtubeVideoIdPattern = RegExp(r'^[A-Za-z0-9_-]{11}$');
 
 /// Una sección del inicio (fila de YT Music: FEmusic_home / FEmusic_charts).
 class HomeSection {

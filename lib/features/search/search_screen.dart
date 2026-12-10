@@ -7,8 +7,10 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/models/media.dart';
 import '../../core/providers/providers.dart';
+import '../../widgets/cover_image.dart';
 import '../../widgets/mornye_chrome.dart';
 import '../../widgets/mornye_menu.dart';
+import '../../widgets/song_download_button.dart';
 import '../downloads/deezer_client.dart';
 import '../downloads/download_sheet.dart';
 
@@ -714,8 +716,10 @@ class _SearchSkeleton extends StatelessWidget {
 
 /// Una fila de resultado: portada 48 radio 8, título 16, subtítulo 14
 /// `onSurfaceVariant`, alineada al margen de página 20. Las rolas
-/// llevan menú contextual (long-press o "•••"); las colecciones llevan
-/// chevron y se abren en su pantalla (fase 6).
+/// llevan el botón de descarga VISIBLE a la derecha (4.1: antes solo
+/// el "•••" que escondía Descargar en un menú, y el usuario no lo
+/// encontraba); el long-press sigue abriendo el menú contextual. Las
+/// colecciones llevan chevron y se abren en su pantalla (fase 6).
 class _SearchRow extends StatelessWidget {
   const _SearchRow({
     required this.item,
@@ -735,16 +739,11 @@ class _SearchRow extends StatelessWidget {
     final tile = ListTile(
       contentPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 4),
       leading: RepaintBoundary(
-        child: ClipRRect(
+        child: CoverImage.forItem(
+          item,
+          width: 48,
+          height: 48,
           borderRadius: BorderRadius.circular(8),
-          child: Container(
-            width: 48,
-            height: 48,
-            color: theme.colorScheme.surfaceContainerHigh,
-            child: item.thumbnailUrl != null
-                ? Image.network(item.thumbnailUrl!, fit: BoxFit.cover)
-                : const Icon(Icons.music_note),
-          ),
         ),
       ),
       title: Text(
@@ -762,25 +761,18 @@ class _SearchRow extends StatelessWidget {
           color: theme.colorScheme.onSurfaceVariant,
         ),
       ),
+      // 4.1: la descarga se ve en la fila misma (botón directo a la
+      // hoja), no escondida en el "•••" ni en long-press. Las
+      // colecciones siguen con chevron.
       trailing: isCollection
           ? Icon(
               CupertinoIcons.chevron_right,
               size: 18,
               color: theme.colorScheme.onSurfaceVariant.withValues(alpha: 0.6),
             )
-          : IconButton(
-              icon: const Icon(CupertinoIcons.ellipsis, size: 22),
-              tooltip: 'Opciones',
-              onPressed: () {
-                final box = context.findRenderObject();
-                final anchor = box is RenderBox
-                    ? box.localToGlobal(
-                        Offset(box.size.width - 24, box.size.height / 2),
-                      )
-                    : Offset(MediaQuery.sizeOf(context).width - 32, 100);
-                onLongPress?.call(anchor);
-              },
-            ),
+          : item.isDownloadable
+              ? SongDownloadButton(item: item)
+              : null,
       onTap: onTap,
     );
     if (isCollection || onLongPress == null) return tile;

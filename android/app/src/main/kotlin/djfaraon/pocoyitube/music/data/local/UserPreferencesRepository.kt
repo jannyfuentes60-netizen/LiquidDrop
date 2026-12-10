@@ -53,6 +53,10 @@ class UserPreferencesRepository(private val context: Context) {
         // Importar las descargas de la versión Kotlin (fase 4): una
         // sola vez, al abrir la app por primera vez con la 4.0.
         val KOTLIN_IMPORT_DONE = booleanPreferencesKey("kotlin_import_done")
+        // Rellenar las portadas de las descargas ya importadas (4.1):
+        // la 4.0 las dejó con `thumbnailUrl` vacío. Una sola vez.
+        val THUMBNAILS_BACKFILLED =
+            booleanPreferencesKey("thumbnails_backfilled_v1")
     }
 
     val preferencesFlow: Flow<UserDownloadPreferences> = context.dataStore.data.map { prefs ->
@@ -124,5 +128,14 @@ class UserPreferencesRepository(private val context: Context) {
 
     suspend fun setKotlinImportDone() {
         context.dataStore.edit { it[Keys.KOTLIN_IMPORT_DONE] = true }
+    }
+
+    suspend fun isThumbnailsBackfilled(): Boolean {
+        return context.dataStore.data.first()[Keys.THUMBNAILS_BACKFILLED]
+            ?: false
+    }
+
+    suspend fun setThumbnailsBackfilled() {
+        context.dataStore.edit { it[Keys.THUMBNAILS_BACKFILLED] = true }
     }
 }
