@@ -4,6 +4,7 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -67,12 +68,28 @@ import '../../widgets/mornye_sheet.dart';
 ///   posición > 0.
 /// * **Un solo timer**: `_lineBoundaryTimer` vive en el estado, se
 ///   crea solo en `_scheduleNextLine`, se cancela al rearmar y en
-///   `dispose`; nunca se crea en `build`. El reloj de 50 ms solo
-///   alimenta el barrido por palabra (un `ValueNotifier`), no la
-///   línea activa.
-/// * **Barrido por palabra con clip** (no máscara de gradiente): dos
-///   TextPainters, uno atenuado y uno resaltado recortado a las
-///   palabras cuyo tiempo ya pasó. Envolventes de Mornye
+///   `dispose`; nunca se crea en `build`. El barrido por palabra lo
+///   alimenta un `Ticker` a vsync (un `ValueNotifier`), no la línea
+///   activa: el barrido corre a la frecuencia del display (hasta
+///   120 Hz), no a 20 fps de un timer de 50 ms.
+/// * **Barrido por palabra con clip** (no máscara de gradiente): UNA
+///   sola maquetación de la línea (el mismo `TextPainter` que el texto
+///   base, con el estilo brillante) pintada por encima, recortada a las
+///   cajas de las palabras cuyo tiempo ya pasó. Nada de pintores por
+///   palabra: cada palabra pintada suelta con su propio `TextPainter`
+///   se desalineaba del texto base cuando la palabra se partía entre
+///   dos renglones visuales (el coro de "La Matraca": la palabra
+///   compuesta "matraca-traca-traca," abarca 3 renglones y su rectángulo
+///   unión empezaba en x=0 con el ancho de toda la fila, así que el
+///   barrido pintaba "traca" encimada al inicio de la línea — bug de
+///   la 3.6). Con una sola capa, el barrido no se puede desalinear por
+///   construcción: los glifos brillantes son los mismos glifos del
+///   texto base, en la misma posición. La palabra en curso se recorta
+///   a la fracción cantada, avanzando caja por caja si se parte entre
+///   renglones. Los rangos de palabra son por OFFSET de carácter
+///   (line.text es words.join(' ') en las fuentes con tiempos por
+///   palabra), nunca por búsqueda de texto: "traca" repetida 4 veces
+///   no se casa con la ocurrencia equivocada. Envolventes de Mornye
 ///   (`syncedLyricSegmentLift` / `syncedLyricSegmentGlow`): lift base
 ///   **fontSize × 0.05** (1.7 px a 34 sp) con subida suave (empieza
 ///   180 ms antes, completa a los 540 ms) y empuje extra en palabras
@@ -116,13 +133,18 @@ class SyncedLyricsView extends ConsumerStatefulWidget {
   ConsumerState<SyncedLyricsView> createState() => _SyncedLyricsViewState();
 }
 
-class _SyncedLyricsViewState extends ConsumerState<SyncedLyricsView> {
+class _SyncedLyricsViewState extends ConsumerState<SyncedLyricsView>
+    with SingleTickerProviderStateMixin {
   final ScrollController _scrollController = ScrollController();
 
-  /// Reloj del barrido por palabra (50 ms): un ValueNotifier, no un
-  /// setState por frame. La línea activa NO depende de este reloj.
+  /// Reloj del barrido por palabra a vsync: un `Ticker` (hasta 120 Hz
+  /// según el display; el A07 es 90 Hz) que escribe la posición en un
+  /// ValueNotifier, no un setState por frame. La línea activa NO
+  /// depende de este reloj. Antes era un Timer de 50 ms (20 fps) y el
+  /// barrido se veía a tirones; el ticker corre al ritmo del display
+  /// y solo repinta la línea activa (su `ValueListenableBuilder`).
   final ValueNotifier<int> _clock = ValueNotifier<int>(0);
-  Timer? _clockTimer;
+  late final Ticker _sweepTicker;
 
   /// El ÚNICO timer de límite de línea (Mornye `_lineBoundaryTimer`).
   Timer? _lineBoundaryTimer;
@@ -147,13 +169,18 @@ class _SyncedLyricsViewState extends ConsumerState<SyncedLyricsView> {
   @override
   void initState() {
     super.initState();
-    _clockTimer = Timer.periodic(const Duration(milliseconds: 50), (_) {
-      if (!_anchorPlaying) return;
-      final elapsed = DateTime.now().difference(_anchorTime).inMilliseconds;
-      final next = _anchorMs + (elapsed * _anchorSpeed).round();
-      if (next != _clock.value) _clock.value = next;
-    });
+    _sweepTicker = createTicker(_onSweepTick);
     _armOptionsTimer();
+  }
+
+  /// Un tick de vsync: la posición viva desde el ancla (misma cuenta
+  /// que el timer de 50 ms de antes, solo que a ritmo de display). Si
+  /// no cambió el milisegundo, no se notifica a nadie.
+  void _onSweepTick(Duration _) {
+    if (!_anchorPlaying) return;
+    final elapsed = DateTime.now().difference(_anchorTime).inMilliseconds;
+    final next = _anchorMs + (elapsed * _anchorSpeed).round();
+    if (next != _clock.value) _clock.value = next;
   }
 
   @override
@@ -168,7 +195,7 @@ class _SyncedLyricsViewState extends ConsumerState<SyncedLyricsView> {
 
   @override
   void dispose() {
-    _clockTimer?.cancel();
+    _sweepTicker.dispose();
     _lineBoundaryTimer?.cancel();
     _resumeScrollTimer?.cancel();
     _optionsTimer?.cancel();
@@ -205,6 +232,13 @@ class _SyncedLyricsViewState extends ConsumerState<SyncedLyricsView> {
     // guarda una división por cero tumbaría el timer de líneas.
     _anchorSpeed = speed <= 0 ? 1.0 : speed;
     _clock.value = positionMs;
+    // El ticker del barrido solo corre mientras suena: en pausa no
+    // hay nada que barrer y no se gasta CPU a 120 Hz en vano.
+    if (playing) {
+      if (!_sweepTicker.isActive) _sweepTicker.start();
+    } else {
+      if (_sweepTicker.isActive) _sweepTicker.stop();
+    }
   }
 
   /// ¿La letra trae tiempos? (alguna línea con startMs > 0). Sin
@@ -442,7 +476,7 @@ class _SyncedLyricsViewState extends ConsumerState<SyncedLyricsView> {
         // Rebuild acotado: el ticker del reproductor (~250 ms) solo
         // reconstruye la letra cuando cambia uno de estos tres
         // booleanos (cargando / buffering / empezó a sonar). La
-        // posición viva la lleva el reloj de 50 ms (`_clock`) y el
+        // posición viva la lleva el ticker a vsync (`_clock`) y el
         // timer de límite de línea, no este watch: antes el watch
         // entero reconstruía toda la lista en cada reporte.
         final (isLoadingStream, isBuffering, hasPosition) = ref.watch(
@@ -834,15 +868,30 @@ double _wordGlowStrength(int elapsedMs, int durationMs) {
 }
 
 /// Pinta las palabras ya cantadas con el estilo brillante, recortadas
-/// a su rectángulo (clip por palabra, no máscara de gradiente). La
-/// palabra en curso se recorta a la fracción cantada. Cada palabra
-/// se levanta según su envolvente de lift (base fontSize × 0.05) y
-/// las largas llevan glow (sigma fontSize × 0.2, alfa 0.55, solo
-/// vidrio FULL) según su envolvente. Los rangos de palabra se buscan
-/// en `line.text` en orden; si una palabra no se encuentra, no se
-/// levanta ni se barre (nunca se inventa). Fin de palabra si falta
-/// (Mornye `_segmentEnd`): inicio de la siguiente palabra, fin de la
-/// línea, o inicio + 650 ms.
+/// a sus cajas (clip por palabra, no máscara de gradiente). UNA sola
+/// maquetación de la línea entera con el estilo brillante — los mismos
+/// glifos del texto base — así el barrido no se puede desalinear: la
+/// palabra en curso se recorta a la fracción cantada, caja por caja si
+/// la palabra se parte entre renglones. Cada palabra cantada se levanta
+/// según su envolvente de lift (base fontSize × 0.05) y las largas
+/// llevan glow (sigma fontSize × 0.2, alfa 0.55, solo vidrio FULL)
+/// según su envolvente. Los rangos de palabra son por OFFSET de
+/// carácter (ver `_wordRanges`): nunca se busca el texto de la palabra
+/// dentro de la línea, así "traca" repetida no se casa con la
+/// ocurrencia equivocada. Fin de palabra si falta (Mornye
+/// `_segmentEnd`): inicio de la siguiente palabra, fin de la línea, o
+/// inicio + 650 ms.
+///
+/// Por qué una sola capa (bug de la 3.6, coro de "La Matraca"): antes
+/// cada palabra se pintaba con su propio `TextPainter` suelto en el
+/// rectángulo unión de sus cajas (`getBoxesForSelection` +
+/// `expandToInclude`). La palabra compuesta "matraca-traca-traca,"
+/// abarca 3 renglones visuales, así que su rectángulo unión empezaba
+/// en x=0 con el ancho de toda la fila y el pintor suelto (680 px de
+/// ancho en una fila de 288) pintaba "traca" encimada al inicio de la
+/// línea. Con una sola maquetación, los glifos brillantes son los
+/// mismos glifos del texto base, en la misma posición: no hay nada que
+/// se pueda desalinear.
 class _WordSweepPainter extends CustomPainter {
   _WordSweepPainter({
     required this.line,
@@ -871,12 +920,48 @@ class _WordSweepPainter extends CustomPainter {
     return word.startMs + 650;
   }
 
-  /// Layout de una sola entrada: el layout (TextPainters de cada
-  /// palabra y sus rectángulos) solo depende de (línea, ancho,
-  /// estilos); la posición solo mueve el clip y el lift. Sin caché,
-  /// cada tick de 50 ms re-maquetaba la línea entera y cada palabra
-  /// — el trabajo más pesado por fotograma de la letra. El glow no
-  /// se cachea: su estilo lleva la fuerza del momento.
+  /// Rangos [start, end) de cada palabra dentro de `line.text`, por
+  /// OFFSET, nunca por búsqueda de texto.
+  ///
+  /// Las fuentes con tiempos por palabra (TTML de Apple y LRC mejorado)
+  /// construyen `line.text` como `words.join(' ')` en el host, así que
+  /// el offset de la palabra i es la suma de las longitudes anteriores
+  /// más un espacio por unión: exacto por construcción, también con
+  /// palabras repetidas ("traca" 4 veces) o compuestas con guión
+  /// ("matraca-traca-traca,"). Si el texto no es el join (otra fuente),
+  /// se cae al walk por indexOf de antes; una palabra que no se
+  /// encuentra queda con rango vacío y no se barre (nunca se inventa).
+  List<({int start, int end})> _wordRanges() {
+    final words = line.words;
+    final ranges = <({int start, int end})>[];
+    final joined = words.map((w) => w.text).join(' ');
+    if (joined == line.text) {
+      var offset = 0;
+      for (final word in words) {
+        ranges.add((start: offset, end: offset + word.text.length));
+        offset += word.text.length + 1;
+      }
+      return ranges;
+    }
+    final text = line.text;
+    var cursor = 0;
+    for (final word in words) {
+      final start = word.text.isEmpty ? -1 : text.indexOf(word.text, cursor);
+      if (start < 0) {
+        ranges.add((start: -1, end: -1));
+        continue;
+      }
+      ranges.add((start: start, end: start + word.text.length));
+      cursor = start + word.text.length;
+    }
+    return ranges;
+  }
+
+  /// Layout de una sola entrada: la maquetación brillante de la línea
+  /// entera y las cajas de cada palabra. Solo depende de (línea,
+  /// ancho, estilos); la posición solo mueve los recortes y el lift.
+  /// Sin caché, cada tick re-maquetaba la línea entera — el trabajo más
+  /// pesado por fotograma de la letra, ahora a 120 Hz.
   static _SweepLayout? _cachedLayout;
 
   _SweepLayout _layoutFor(double width) {
@@ -895,42 +980,50 @@ class _WordSweepPainter extends CustomPainter {
 
   _SweepLayout _buildLayout(double width) {
     final text = line.text;
-    final layout = TextPainter(
-      text: TextSpan(text: text, style: dimStyle),
+    // La misma maquetación que el texto base (mismo texto, mismo
+    // ancho, mismo tamaño/peso/altura; solo cambia el color): los
+    // glifos brillantes caen EXACTO sobre los tenues.
+    final brightPainter = TextPainter(
+      text: TextSpan(text: text, style: brightStyle),
       textDirection: TextDirection.ltr,
       maxLines: 10,
     )..layout(maxWidth: width);
-    // Rangos de cada palabra dentro de line.text, en orden.
-    var cursor = 0;
-    final wordPainters = <TextPainter?>[];
-    final wordRects = <Rect>[];
+    // Glow: misma maquetación, texto transparente con sombra blanca.
+    final glowPainter = TextPainter(
+      text: TextSpan(
+        text: text,
+        style: brightStyle.copyWith(
+          color: Colors.transparent,
+          shadows: <Shadow>[
+            Shadow(
+              color: Colors.white.withValues(alpha: 0.55),
+              blurRadius: MornyePlayer.lyricFontSize * 0.2,
+            ),
+          ],
+        ),
+      ),
+      textDirection: TextDirection.ltr,
+      maxLines: 10,
+    )..layout(maxWidth: width);
+    // Cajas de cada palabra, SIN unirlas: una palabra que se parte
+    // entre renglones tiene una caja por renglón, y el recorte avanza
+    // caja por caja. Unirlas en un solo rectángulo (reduce con
+    // expandToInclude) era el bug de la 3.6: el rectángulo unión
+    // empezaba en x=0 con el ancho de toda la fila.
+    final ranges = _wordRanges();
+    final wordBoxes = <List<Rect>>[];
     final wordEnds = <int>[];
     for (int i = 0; i < line.words.length; i++) {
-      final word = line.words[i];
-      final start = text.indexOf(word.text, cursor);
-      if (start < 0 || word.text.isEmpty) {
-        wordPainters.add(null);
-        wordRects.add(Rect.zero);
+      final range = ranges[i];
+      if (range.start < 0) {
+        wordBoxes.add(const <Rect>[]);
         wordEnds.add(_wordEndMs(i));
         continue;
       }
-      final end = start + word.text.length;
-      cursor = end;
-      final boxes = layout.getBoxesForSelection(
-        TextSelection(baseOffset: start, extentOffset: end),
+      final boxes = brightPainter.getBoxesForSelection(
+        TextSelection(baseOffset: range.start, extentOffset: range.end),
       );
-      final painter = TextPainter(
-        text: TextSpan(text: word.text, style: brightStyle),
-        textDirection: TextDirection.ltr,
-      )..layout();
-      wordPainters.add(painter);
-      wordRects.add(
-        boxes.isEmpty
-            ? Rect.zero
-            : boxes
-                  .map((b) => b.toRect())
-                  .reduce((a, b) => a.expandToInclude(b)),
-      );
+      wordBoxes.add(boxes.map((b) => b.toRect()).toList());
       wordEnds.add(_wordEndMs(i));
     }
     return _SweepLayout(
@@ -938,103 +1031,125 @@ class _WordSweepPainter extends CustomPainter {
       width: width,
       dimStyle: dimStyle,
       brightStyle: brightStyle,
-      wordPainters: wordPainters,
-      wordRects: wordRects,
+      brightPainter: brightPainter,
+      glowPainter: glowPainter,
+      wordBoxes: wordBoxes,
       wordEnds: wordEnds,
     );
+  }
+
+  /// Lift asentado de una palabra ya cantada (Mornye: base fontSize ×
+  /// 0.05, que es a lo que se asienta la envolvente al terminar la
+  /// palabra). Todas las palabras cantadas quedan 1.7 px arriba del
+  /// texto base; la palabra en curso lleva su lift del momento.
+  double get _settledLift => MornyePlayer.lyricFontSize * 0.05;
+
+  /// Recortes de las cajas de una palabra hasta la fracción cantada:
+  /// avanza caja por caja en orden de lectura, así el barrido cruza el
+  /// salto de renglón sin saltos. El recorte se expande ±4 px en
+  /// vertical para que el lift no se corte.
+  List<Rect> _sungRects(List<Rect> boxes, double frac) {
+    if (boxes.isEmpty || frac <= 0) return const <Rect>[];
+    final totalWidth = boxes.fold<double>(0, (sum, b) => sum + b.width);
+    var remaining = totalWidth * frac.clamp(0.0, 1.0);
+    final rects = <Rect>[];
+    for (final box in boxes) {
+      if (remaining <= 0) break;
+      final take = math.min(box.width, remaining);
+      rects.add(
+        Rect.fromLTWH(box.left, box.top - 4, take, box.height + 8),
+      );
+      remaining -= take;
+    }
+    return rects;
+  }
+
+  /// Pinta [painter] (la línea entera) recortada a [rects] y desplazada
+  /// [offset] (el lift). Un solo clipPath + un solo paint por pasada.
+  void _paintClipped(
+    Canvas canvas,
+    TextPainter painter,
+    List<Rect> rects,
+    Offset offset,
+  ) {
+    if (rects.isEmpty) return;
+    final path = Path();
+    for (final rect in rects) {
+      path.addRect(rect);
+    }
+    canvas.save();
+    canvas.clipPath(path);
+    if (offset != Offset.zero) canvas.translate(offset.dx, offset.dy);
+    painter.paint(canvas, Offset.zero);
+    canvas.restore();
   }
 
   @override
   void paint(Canvas canvas, Size size) {
     final sweep = _layoutFor(size.width);
-    final wordPainters = sweep.wordPainters;
-    final wordRects = sweep.wordRects;
+    final wordBoxes = sweep.wordBoxes;
     final wordEnds = sweep.wordEnds;
-    // 1) Glow: halo desenfocado detrás de las palabras largas que se
-    // están cantando (o hasta 500 ms después), solo vidrio FULL.
+    // 1) Glow: halo detrás de las palabras largas que se están
+    // cantando (o hasta 500 ms después), solo vidrio FULL. La fuerza
+    // por palabra solo decide SI brilla (el alfa es fijo 0.55): el
+    // barrido a 120 Hz no re-maqueta un pintor por palabra y tick.
     if (glassFull) {
+      final glowRects = <Rect>[];
       for (int i = 0; i < line.words.length; i++) {
-        final painter = wordPainters[i];
-        final rect = wordRects[i];
-        if (painter == null || rect == Rect.zero) continue;
+        final boxes = wordBoxes[i];
+        if (boxes.isEmpty) continue;
         final word = line.words[i];
         final endMs = wordEnds[i];
         final durationMs = endMs - word.startMs;
         final elapsedMs = positionMs - word.startMs;
         if (elapsedMs < 0) continue;
-        final strength = _wordGlowStrength(elapsedMs, durationMs);
-        if (strength <= 0.01) continue;
+        if (_wordGlowStrength(elapsedMs, durationMs) <= 0.01) continue;
         final frac = durationMs <= 0
             ? 1.0
             : (elapsedMs / durationMs).clamp(0.0, 1.0);
-        final lift =
-            (MornyePlayer.lyricFontSize *
-            0.05 *
-            _wordLiftFactor(elapsedMs, durationMs));
-        final glowStyle = brightStyle.copyWith(
-          color: Colors.transparent,
-          shadows: <Shadow>[
-            Shadow(
-              color: Colors.white.withValues(alpha: 0.55 * strength),
-              blurRadius: MornyePlayer.lyricFontSize * 0.2,
-            ),
-          ],
-        );
-        final glowPainter = TextPainter(
-          text: TextSpan(text: word.text, style: glowStyle),
-          textDirection: TextDirection.ltr,
-        )..layout();
-        canvas.save();
-        canvas.clipRect(
-          Rect.fromLTWH(
-            rect.left,
-            rect.top - 4,
-            rect.width * frac,
-            rect.height + 8,
-          ),
-        );
-        glowPainter.paint(canvas, rect.topLeft + Offset(0, -lift));
-        canvas.restore();
+        glowRects.addAll(_sungRects(boxes, frac));
       }
+      _paintClipped(canvas, sweep.glowPainter, glowRects, Offset.zero);
     }
-    // 2) Barrido brillante: palabras cantadas con lift; la palabra en
-    // curso recortada a la fracción cantada.
+    // 2) Barrido brillante: palabras cantadas con el lift asentado;
+    // la palabra en curso, recortada a su fracción y con su lift.
+    final settledRects = <Rect>[];
+    List<Rect> currentRects = const <Rect>[];
+    double currentLift = 0;
     for (int i = 0; i < line.words.length; i++) {
-      final painter = wordPainters[i];
-      final rect = wordRects[i];
-      if (painter == null || rect == Rect.zero) continue;
+      final boxes = wordBoxes[i];
+      if (boxes.isEmpty) continue;
       final word = line.words[i];
       final endMs = wordEnds[i];
       final durationMs = endMs - word.startMs;
       final elapsedMs = positionMs - word.startMs;
       if (elapsedMs < 0) continue;
-      // Lift cuantizado a cuartos de píxel (Mornye): las palabras a
-      // la misma altura comparten pasada de dibujo.
-      final rawLift =
-          MornyePlayer.lyricFontSize *
-          0.05 *
-          _wordLiftFactor(elapsedMs, durationMs);
-      final lift = rawLift == 0 ? 0.0 : (rawLift * 4).round() * 0.25;
-      final topLeft = rect.topLeft + Offset(0, -lift);
       if (elapsedMs >= durationMs) {
-        painter.paint(canvas, topLeft);
+        settledRects.addAll(_sungRects(boxes, 1.0));
       } else {
-        // Palabra en curso: recorte a la fracción cantada.
         final frac = durationMs <= 0
             ? 1.0
             : (elapsedMs / durationMs).clamp(0.0, 1.0);
-        canvas.save();
-        canvas.clipRect(
-          Rect.fromLTWH(
-            rect.left,
-            rect.top - 4,
-            rect.width * frac,
-            rect.height + 8,
-          ),
-        );
-        painter.paint(canvas, topLeft);
-        canvas.restore();
+        currentRects = _sungRects(boxes, frac);
+        currentLift =
+            MornyePlayer.lyricFontSize *
+            0.05 *
+            _wordLiftFactor(elapsedMs, durationMs);
       }
+    }
+    _paintClipped(
+      canvas,
+      sweep.brightPainter,
+      settledRects,
+      Offset(0, -_settledLift),
+    );
+    if (currentRects.isNotEmpty) {
+      _paintClipped(
+        canvas,
+        sweep.brightPainter,
+        currentRects,
+        Offset(0, -currentLift),
+      );
     }
   }
 
@@ -1044,18 +1159,20 @@ class _WordSweepPainter extends CustomPainter {
   }
 }
 
-/// Layout cacheado del barrido por palabra: los TextPainters de cada
-/// palabra, sus rectángulos y sus fines efectivos. La clave es
-/// (línea por identidad, ancho, estilos): si cambia la línea, el
-/// ancho o el estilo, se reconstruye una sola vez.
+/// Layout cacheado del barrido por palabra: la maquetación brillante
+/// de la línea entera (y su gemela de glow), las cajas de cada palabra
+/// y sus fines efectivos. La clave es (línea por identidad, ancho,
+/// estilos): si cambia la línea, el ancho o el estilo, se reconstruye
+/// una sola vez.
 class _SweepLayout {
   _SweepLayout({
     required this.line,
     required this.width,
     required this.dimStyle,
     required this.brightStyle,
-    required this.wordPainters,
-    required this.wordRects,
+    required this.brightPainter,
+    required this.glowPainter,
+    required this.wordBoxes,
     required this.wordEnds,
   });
 
@@ -1063,7 +1180,8 @@ class _SweepLayout {
   final double width;
   final TextStyle dimStyle;
   final TextStyle brightStyle;
-  final List<TextPainter?> wordPainters;
-  final List<Rect> wordRects;
+  final TextPainter brightPainter;
+  final TextPainter glowPainter;
+  final List<List<Rect>> wordBoxes;
   final List<int> wordEnds;
 }

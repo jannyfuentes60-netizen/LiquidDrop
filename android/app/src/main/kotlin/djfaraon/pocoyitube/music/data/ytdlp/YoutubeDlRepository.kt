@@ -2493,8 +2493,14 @@ class YoutubeDlRepository(private val context: Context) {
                 contentType.startsWith("audio/") ||
                     contentType.startsWith("video/")
             }
-            // Cuántos bytes hay que leer de verdad: 16 KB, o el archivo
-            // entero si es más chico (un manifest, por ejemplo).
+            // Cuántos bytes hay que leer de verdad: 4 KB, o el archivo
+            // entero si es más chico (un manifest, por ejemplo). Fase
+            // 3.7: eran 16 KB y el probe se comía 350-600 ms de cada
+            // resolve a las velocidades medidas en el teléfono (el
+            // probe corre en CADA resolve, también en los prefetches):
+            // 4 KB bastan para comprobar que la URL sirve bytes de
+            // media, y el resolve se acorta ~0.3-0.4 s. El rango
+            // pedido sigue siendo de 1 MB; solo se leen 4 KB de él.
             val needBytes = minOf(
                 PROBE_READ_BYTES,
                 connection.contentLength.takeIf { it > 0 } ?: PROBE_READ_BYTES
@@ -2531,7 +2537,7 @@ class YoutubeDlRepository(private val context: Context) {
         private const val PROBE_AUTH_BOUNDARY_BYTES = 1024L * 1024
         /** Ventana máxima del probe (y bytes que hay que leer de verdad). */
         private const val PROBE_RANGE_BYTES = 1024L * 1024
-        private const val PROBE_READ_BYTES = 16 * 1024
+        private const val PROBE_READ_BYTES = 4 * 1024
 
         // Fase 3.5 (frente 2): timeouts del resolve. Cada intento yt-dlp
         // (plan B) corta a los 30 s — un yt-dlp que funciona tarda ~25 s

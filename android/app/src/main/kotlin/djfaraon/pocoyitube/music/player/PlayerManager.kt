@@ -230,6 +230,16 @@ class PlayerManager(private val context: Context) {
     // usuario tarda en picar no es hueco).
     private var endedAtMs: Long = 0L
 
+    // Fase 3.7 (logs): instante del tap + título + duración del resolve
+    // del arranque en curso. Al llegar a READY con ganas de sonar se
+    // loguea el "sonó en" REAL (tap → sonido, no tap → URL como medía
+    // la línea vieja de PlayerHost): total, resolve y arranque de
+    // ExoPlayer por separado. Solo para arranques frescos (playStream /
+    // playQueue); un re-resolve o un cambio de rola no lo ponen.
+    private var pendingStartAtMs: Long = 0L
+    private var pendingStartTitle: String? = null
+    private var pendingStartResolveMs: Long = -1L
+
     companion object {
         // Fase 3.3: reintentos de re-resolve por rola, y tiempos del
         // watchdog de rebuffer (ver maybeRefreshStream/startBufferWatchdog).
@@ -282,6 +292,29 @@ class PlayerManager(private val context: Context) {
                     startBufferWatchdog()
                 } else {
                     cancelBufferWatchdog(logResume = playbackState == Player.STATE_READY)
+                }
+                // Fase 3.7: primer READY con ganas de sonar tras un
+                // arranque fresco = la rola ya suena: el "sonó en"
+                // real (tap → sonido). El split dice dónde se van los
+                // segundos: URL (resolve) o exo (prepare + primer byte
+                // + 1.5 s de buffer). Solo se loguea una vez por tap.
+                if (playbackState == Player.STATE_READY && player.playWhenReady &&
+                    pendingStartAtMs != 0L
+                ) {
+                    val totalMs = System.currentTimeMillis() - pendingStartAtMs
+                    val resolveMs = pendingStartResolveMs
+                    AppLog.logAction(
+                        context,
+                        if (resolveMs >= 0) {
+                            "carga: ${pendingStartTitle} sonó en ${totalMs}ms " +
+                                "(URL en ${resolveMs}ms, exo ${totalMs - resolveMs}ms)"
+                        } else {
+                            "carga: ${pendingStartTitle} sonó en ${totalMs}ms"
+                        }
+                    )
+                    pendingStartAtMs = 0L
+                    pendingStartTitle = null
+                    pendingStartResolveMs = -1L
                 }
                 // Autoplay (v1.11.0): sin rolas que seguir, avisar
                 // para un último intento de rellenar con el autoplay
@@ -341,6 +374,11 @@ class PlayerManager(private val context: Context) {
             }
 
             override fun onPlayerError(error: PlaybackException) {
+                // Un error antes del primer READY no es un arranque: el
+                // "sonó en" pendiente no aplica a la siguiente rola.
+                pendingStartAtMs = 0L
+                pendingStartTitle = null
+                pendingStartResolveMs = -1L
                 // Un archivo local malo no debe cerrar la app: se registra y
                 // se salta a la siguiente rola; si no hay más, se queda parado.
                 AppLog.logAction(
@@ -373,6 +411,10 @@ class PlayerManager(private val context: Context) {
         streamRefreshInFlight = false
         cancelBufferWatchdog(logResume = false)
         resetStreamThroughput()
+        // Fase 3.7: marca el arranque para el "sonó en" real.
+        pendingStartAtMs = System.currentTimeMillis()
+        pendingStartTitle = tracks[index].title
+        pendingStartResolveMs = -1L
         AppLog.logAction(
             context,
             "player playQueue: ${tracks[index].title} (${tracks.size} en cola)"
@@ -402,7 +444,7 @@ class PlayerManager(private val context: Context) {
         )
     }
 
-    fun playStream(url: String, title: String, channel: String, thumbnail: String, isVideo: Boolean, videoId: String = "") {
+    fun playStream(url: String, title: String, channel: String, thumbnail: String, isVideo: Boolean, videoId: String = "", resolveMs: Long = -1) {
         val track = PlayerTrack(
             title = title,
             channel = channel,
@@ -416,6 +458,16 @@ class PlayerManager(private val context: Context) {
         streamRefreshInFlight = false
         cancelBufferWatchdog(logResume = false)
         resetStreamThroughput()
+        // Fase 3.7: marca el arranque para el "sonó en" real. El tap
+        // fue hace resolveMs (PlayerHost lo mide desde el tap); sin
+        // resolveMs, el arranque se mide desde aquí.
+        pendingStartAtMs = if (resolveMs >= 0) {
+            System.currentTimeMillis() - resolveMs
+        } else {
+            System.currentTimeMillis()
+        }
+        pendingStartTitle = title
+        pendingStartResolveMs = resolveMs
         AppLog.logAction(
             context,
             "player playStream: $title (${if (isVideo) "video" else "audio"})"
@@ -761,6 +813,9 @@ class PlayerManager(private val context: Context) {
         streamRefreshAttempts = 0
         streamRefreshInFlight = false
         streamStartedAtMs = 0L
+        pendingStartAtMs = 0L
+        pendingStartTitle = null
+        pendingStartResolveMs = -1L
         cancelBufferWatchdog(logResume = false)
         stopTicker()
         player.stop()

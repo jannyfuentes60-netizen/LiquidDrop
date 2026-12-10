@@ -122,19 +122,33 @@ class PlayerHost(
         recordPlayed(item)
         // Fase 3.2 (logs): ms desde el tap hasta que suena, para medir
         // en el log del teléfono si "tarda en cargar" es el resolve.
+        // Fase 3.7: la línea "sonó en" de antes mentía — medía solo
+        // hasta que llegó la URL, no hasta que sonó de verdad (falta
+        // el prepare de ExoPlayer + el primer byte + 1.5 s de buffer).
+        // Ahora se llama "URL en" y el "sonó en" real lo loguea el
+        // PlayerManager al llegar a READY (ver pendingStartLog).
         val tapStarted = System.currentTimeMillis()
         streamJob = scope.launch {
+            // Fase 3.7: el fetch de autoplay NO depende de la URL:
+            // arranca EN PARALELO al resolve, no después. Antes el
+            // tail esperaba a que el resolve terminara para pedir el
+            // next (~1 s de POST), y con cola de 1 (búsqueda) la
+            // siguiente rola no tenía URL lista al acabar la actual.
+            // El fetch solo trae la lista; el resolve+append del tail
+            // sigue después de que suena la actual. Si el resolve
+            // falla, el fetch se cancela con el job.
+            val autoplayDeferred = async { repo.fetchAutoplay(item.id, 15) }
             val result = repo.resolveStreamUrl(item, isVideo)
             result.fold(
                 onSuccess = { url ->
+                    val resolveMs = System.currentTimeMillis() - tapStarted
                     playerManager.playStream(
                         url, item.title, item.channel, item.thumbnailUrl,
-                        isVideo, item.id
+                        isVideo, item.id, resolveMs = resolveMs
                     )
                     AppLog.logAction(
                         context,
-                        "carga: ${item.title} sonó en " +
-                            "${System.currentTimeMillis() - tapStarted}ms"
+                        "carga: ${item.title} URL en ${resolveMs}ms"
                     )
                     onDone(true, null)
                     // Fase 3.1 (H1a): la siguiente rola conocida se
@@ -153,7 +167,8 @@ class PlayerHost(
                             }
                         }
                         val tailJob = async {
-                            val autoplay = repo.fetchAutoplay(item.id, 15)
+                            val autoplay = runCatching { autoplayDeferred.await() }
+                                .getOrDefault(emptyList())
                             val recommendations = if (autoplay.isEmpty()) {
                                 repo.fetchRecommendations(item.id, 15)
                             } else {
@@ -171,6 +186,7 @@ class PlayerHost(
                     }
                 },
                 onFailure = { error ->
+                    autoplayDeferred.cancel()
                     failStream(item, error.message ?: "error")
                     onDone(false, error.message ?: "No se pudo cargar la rola")
                 }
