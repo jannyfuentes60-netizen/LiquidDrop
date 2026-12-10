@@ -160,6 +160,19 @@ class HomeScreen extends ConsumerWidget {
     });
     final layoutAsync = ref.watch(homeLayoutProvider);
     final glassEnabled = ref.watch(glassActuallyEnabledProvider);
+    // 4.2: el despeje inferior vive DENTRO de la deslizada (en el
+    // pie, último ítem de la lista), no en un padding exterior que
+    // recorte la pantalla (ver app.dart): la deslizada se extiende
+    // hasta abajo y el botón "Editar inicio" sube por encima de la
+    // pastilla/barra. Sigue al cromo real (plegada 52, sin rola 64,
+    // con rola 120) + inset del sistema + 8 de aire.
+    final bottomClearance = MornyeBarSizes.contentBottomInset(
+      collapsed: ref.watch(chromeCollapsedProvider),
+      hasPlayer: ref.watch(
+        playerStateProvider.select((state) => state.hasTrack),
+      ),
+      systemBottomInset: MediaQuery.paddingOf(context).bottom,
+    );
     return CustomScrollView(
       slivers: <Widget>[
         // Encabezado (fase 3.5): el `SliverAppBar.large` dejaba ~70 dp
@@ -267,13 +280,17 @@ class HomeScreen extends ConsumerWidget {
               delegate: SliverChildBuilderDelegate((context, index) {
                 if (index == widgets.length) {
                   // Pie: gap 16 sobre el botón (4.1: antes 28) + 16 de
-                  // respiro debajo (antes 24). El despeje de la
-                  // pastilla/barra ya lo pone el shell de app.dart
-                  // (padding inferior compartido, fase 4.0): aquí NO se
-                  // duplica, o el botón quedaría flotando muy arriba.
-                  return const Padding(
-                    padding: EdgeInsets.only(top: 16, bottom: 16),
-                    child: _EditHomeButton(),
+                  // respiro debajo (antes 24) + el despeje del cromo
+                  // real (4.2, `bottomClearance`): el despeje vive
+                  // AQUÍ, dentro de la deslizada, no en un padding
+                  // exterior — la deslizada se extiende hasta abajo y
+                  // el botón sube por encima de la pastilla/barra.
+                  return Padding(
+                    padding: EdgeInsets.only(
+                      top: 16,
+                      bottom: 16 + bottomClearance,
+                    ),
+                    child: const _EditHomeButton(),
                   );
                 }
                 // Cada sección lleva su propio margen superior y su

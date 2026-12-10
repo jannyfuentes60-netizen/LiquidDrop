@@ -987,6 +987,12 @@ class MainActivity : FlutterFragmentActivity() {
                 val args = callArgs(call)
                 val media = mediaFromJson(args)
                 if (media.id.isBlank()) {
+                    // 4.2: el motivo real al registro (ver el catch
+                    // de abajo): antes el fallo era silencioso.
+                    AppLog.logAction(
+                        this@MainActivity,
+                        "descarga: no se pudo iniciar: sin rola para descargar"
+                    )
                     result.error("DOWNLOAD_FAILED", "Sin rola para descargar", null)
                     return@launch
                 }
@@ -1034,6 +1040,13 @@ class MainActivity : FlutterFragmentActivity() {
                 )
                 result.success(id)
             } catch (t: Throwable) {
+                // 4.2: el motivo real al registro (antes solo volvía
+                // como PlatformException y Dart lo tragaba: el fallo
+                // era silencioso para el usuario).
+                AppLog.logAction(
+                    this@MainActivity,
+                    "descarga: no se pudo iniciar: ${t.message ?: "No se pudo iniciar la descarga"}"
+                )
                 runCatching {
                     result.error(
                         "DOWNLOAD_FAILED",
@@ -1318,7 +1331,8 @@ class MainActivity : FlutterFragmentActivity() {
 
     // 4.1: carátula incrustada de un archivo de audio. Los archivos
     // que baja yt-dlp llevan la miniatura incrustada; se extrae y se
-    // guarda como JPEG (máx. 512 px de lado) en files/covers, y esa
+    // guarda como JPEG (máx. 1024 px de lado, 4.2: antes 512 y en el
+    // reproductor completo se veía borrosa) en files/covers, y esa
     // ruta es la `thumbnailUrl` que Dart muestra con Image.file.
     // Si el archivo no trae arte (o no se puede leer), null: la
     // tarjeta se queda con el ♪. Nunca tumba el import.
@@ -1335,7 +1349,7 @@ class MainActivity : FlutterFragmentActivity() {
                 BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
                 val maxSide = maxOf(bounds.outWidth, bounds.outHeight)
                 var sample = 1
-                while (maxSide / sample > 512) sample *= 2
+                while (maxSide / sample > 1024) sample *= 2
                 val opts = BitmapFactory.Options()
                     .apply { inSampleSize = sample }
                 val bitmap =
@@ -1345,7 +1359,7 @@ class MainActivity : FlutterFragmentActivity() {
                     .apply { if (!exists()) mkdirs() }
                 val outFile = File(coversDir, "$downloadId.jpg")
                 FileOutputStream(outFile).use { out ->
-                    bitmap.compress(Bitmap.CompressFormat.JPEG, 85, out)
+                    bitmap.compress(Bitmap.CompressFormat.JPEG, 90, out)
                 }
                 if (!bitmap.isRecycled) bitmap.recycle()
                 outFile.absolutePath
@@ -1357,23 +1371,48 @@ class MainActivity : FlutterFragmentActivity() {
 
     // 4.1: rellenar la portada de las descargas completadas que la
     // importaron vacía (la 4.0 dejó `thumbnailUrl = ""` en las de la
-    // Kotlin). Extrae la carátula incrustada del archivo y la guarda.
-    // Devuelve cuántas se rellenaron.
+    // Kotlin). 4.2: además se RE-EXTRAEN las portadas que ya existen
+    // pero quedaron a 512 px (el tope de la 4.1): con el tope nuevo
+    // de 1024 se vuelven a sacar del archivo y se pisan en el mismo
+    // archivo, así la biblioteca que ya tiene el usuario también
+    // gana calidad. Extrae la carátula incrustada del archivo y la
+    // guarda. Devuelve cuántas se rellenaron o mejoraron.
     private suspend fun backfillMissingThumbnails(dao: DownloadDao): Int {
         var fixed = 0
         runCatching {
             val all = dao.observeAllDownloads().first()
             for (entity in all) {
                 if (entity.status != DownloadStatus.COMPLETED.value) continue
-                if (!entity.thumbnailUrl.isNullOrBlank()) continue
                 val path = entity.filePath.orEmpty()
                 if (path.isBlank()) continue
-                val art = extractEmbeddedArt(path, entity.id) ?: continue
-                dao.upsert(entity.copy(thumbnailUrl = art))
-                fixed++
+                val existing = entity.thumbnailUrl.orEmpty()
+                if (existing.isBlank()) {
+                    val art = extractEmbeddedArt(path, entity.id) ?: continue
+                    dao.upsert(entity.copy(thumbnailUrl = art))
+                    fixed++
+                } else if (existing.startsWith(filesDir.absolutePath)) {
+                    // Portada local ya guardada: si es de la 4.1
+                    // (lado mayor ≤ 512), se re-extrae a 1024 en el
+                    // mismo archivo; la `thumbnailUrl` no cambia.
+                    val side = imageMaxSide(existing) ?: continue
+                    if (side > 512) continue
+                    extractEmbeddedArt(path, entity.id) ?: continue
+                    fixed++
+                }
             }
         }
         return fixed
+    }
+
+    // Lado mayor de un JPEG en disco (null si no se puede leer).
+    private fun imageMaxSide(path: String): Int? {
+        return runCatching {
+            val bounds = BitmapFactory.Options()
+                .apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(path, bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) null
+            else maxOf(bounds.outWidth, bounds.outHeight)
+        }.getOrNull()
     }
 
     // ---- Registro desde Dart (fase 4) ----
@@ -1565,7 +1604,14 @@ class MainActivity : FlutterFragmentActivity() {
         ).setStreamHandler(object : EventChannel.StreamHandler {
             private var job: Job? = null
 
+            // 4.2: si ya había un job (un segundo onListen sin
+            // onCancel previo), se cancela antes de arrancar otro:
+            // dos jobs emitiendo al mismo sink duplicaban eventos y
+            // el viejo podía escribir en un sink ya muerto. (Dart ya
+            // usa UN solo stream compartido, así que en la práctica
+            // solo hay un job; esto es defensa por si acaso.)
             override fun onListen(arguments: Any?, events: EventChannel.EventSink) {
+                job?.cancel()
                 job = hostScope.launch {
                     try {
                         container().database.downloadDao().observeAllDownloads()

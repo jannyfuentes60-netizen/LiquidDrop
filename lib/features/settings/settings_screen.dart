@@ -360,7 +360,11 @@ class _SettingsContentState extends ConsumerState<SettingsContent> {
         SettingsLayout.pageMargin,
         8,
         SettingsLayout.pageMargin,
-        32,
+        // 4.2: 96 (antes 32) para que la deslizada se extienda hasta
+        // abajo y la última fila ("Buscar actualizaciones") pueda
+        // subir hasta verse completa: en la 4.1 quedaba justo fuera
+        // de alcance y abajo solo quedaba hueco negro.
+        96,
       ),
       children: <Widget>[
         Padding(
@@ -591,7 +595,10 @@ class _SubPage extends StatelessWidget {
         slivers: <Widget>[
           SliverToBoxAdapter(child: MornyeSheetPageHeader(title: title)),
           SliverPadding(
-            padding: const EdgeInsets.only(top: 8, bottom: 32),
+            // 4.2: 96 abajo (antes 32): la deslizada de cada subpágina
+            // (como Descargar) se extiende hasta el final para que la
+            // última fila se pueda ver completa, sin recortar nada.
+            padding: const EdgeInsets.only(top: 8, bottom: 96),
             sliver: SliverList(
               delegate: SliverChildListDelegate(children),
             ),

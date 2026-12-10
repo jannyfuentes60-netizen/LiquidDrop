@@ -54,9 +54,12 @@ class UserPreferencesRepository(private val context: Context) {
         // sola vez, al abrir la app por primera vez con la 4.0.
         val KOTLIN_IMPORT_DONE = booleanPreferencesKey("kotlin_import_done")
         // Rellenar las portadas de las descargas ya importadas (4.1):
-        // la 4.0 las dejó con `thumbnailUrl` vacío. Una sola vez.
+        // la 4.0 las dejó con `thumbnailUrl` vacío. 4.2: además se
+        // re-extraen las de 512 px a 1024 (ver
+        // `backfillMissingThumbnails`): por eso la clave sube a v2 y
+        // el relleno corre una sola vez más. Una sola vez.
         val THUMBNAILS_BACKFILLED =
-            booleanPreferencesKey("thumbnails_backfilled_v1")
+            booleanPreferencesKey("thumbnails_backfilled_v2")
     }
 
     val preferencesFlow: Flow<UserDownloadPreferences> = context.dataStore.data.map { prefs ->

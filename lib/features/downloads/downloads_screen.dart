@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/models/media.dart';
 import '../../core/providers/providers.dart';
+import '../../core/theme/mornye_tokens.dart';
 import '../../widgets/cover_image.dart';
 import '../../widgets/mornye_menu.dart';
 
@@ -162,6 +163,24 @@ class DownloadsScreen extends ConsumerWidget {
         if (viewState == 'data') ...<Widget>[
           _DownloadsListSection(downloadsKey: downloadsKey),
         ],
+        // 4.2: la deslizada se extiende hasta abajo DENTRO del scroll
+        // (el despeje de la pastilla/barra vive aquí, no en un padding
+        // exterior que recorte la pantalla): la última descarga puede
+        // subir por encima de la pastilla. Solo con datos: en
+        // vacío/cargando/error el `SliverFillRemaining` ya llena la
+        // pantalla y un despeje extra sería hueco negro.
+        if (viewState == 'data')
+          SliverToBoxAdapter(
+            child: SizedBox(
+              height: MornyeBarSizes.contentBottomInset(
+                collapsed: ref.watch(chromeCollapsedProvider),
+                hasPlayer: ref.watch(
+                  playerStateProvider.select((state) => state.hasTrack),
+                ),
+                systemBottomInset: MediaQuery.paddingOf(context).bottom,
+              ),
+            ),
+          ),
       ],
     );
   }
@@ -357,23 +376,23 @@ class _RecentlyAddedSection extends ConsumerStatefulWidget {
 }
 
 class _RecentlyAddedSectionState extends ConsumerState<_RecentlyAddedSection> {
-  StreamSubscription<List<DownloadEntity>>? _subscription;
   List<DownloadEntity> _completed = const <DownloadEntity>[];
   String _signature = '';
 
   @override
   void initState() {
     super.initState();
-    _subscription = ref
-        .read(hostChannelProvider)
-        .downloadsStream
-        .listen(_onDownloads, onError: (_) {});
-  }
-
-  @override
-  void dispose() {
-    _subscription?.cancel();
-    super.dispose();
+    // 4.2: NO suscribirse al EventChannel directo (cada
+    // `receiveBroadcastStream()` pisaba el handler de los demás y la
+    // UI dejaba de actualizarse en vivo). La única suscripción vive
+    // en `downloadsProvider`: aquí se siembra con su valor actual y
+    // se escucha con `ref.listen` (se cierra solo al desmontar).
+    _onDownloads(
+      ref.read(downloadsProvider).value ?? const <DownloadEntity>[],
+    );
+    ref.listen(downloadsProvider, (_, next) {
+      _onDownloads(next.value ?? const <DownloadEntity>[]);
+    });
   }
 
   void _onDownloads(List<DownloadEntity> items) {
@@ -532,23 +551,21 @@ class _DownloadsListSection extends ConsumerStatefulWidget {
 }
 
 class _DownloadsListSectionState extends ConsumerState<_DownloadsListSection> {
-  StreamSubscription<List<DownloadEntity>>? _subscription;
   List<DownloadEntity> _items = const <DownloadEntity>[];
   String _signature = '';
 
   @override
   void initState() {
     super.initState();
-    _subscription = ref
-        .read(hostChannelProvider)
-        .downloadsStream
-        .listen(_onDownloads, onError: (_) {});
-  }
-
-  @override
-  void dispose() {
-    _subscription?.cancel();
-    super.dispose();
+    // 4.2: del provider, no del canal directo (ver
+    // `_RecentlyAddedSectionState`): la lista se actualiza en vivo
+    // al descargar, al terminar y al borrar, sin reiniciar.
+    _onDownloads(
+      ref.read(downloadsProvider).value ?? const <DownloadEntity>[],
+    );
+    ref.listen(downloadsProvider, (_, next) {
+      _onDownloads(next.value ?? const <DownloadEntity>[]);
+    });
   }
 
   void _onDownloads(List<DownloadEntity> items) {
@@ -620,17 +637,25 @@ class _DownloadRow extends ConsumerStatefulWidget {
 }
 
 class _DownloadRowState extends ConsumerState<_DownloadRow> {
-  StreamSubscription<List<DownloadEntity>>? _subscription;
   late DownloadEntity _item;
 
   @override
   void initState() {
     super.initState();
     _item = widget.item;
-    _subscription = ref
-        .read(hostChannelProvider)
-        .downloadsStream
-        .listen(_onDownloads, onError: (_) {});
+    // 4.2: del provider, no del canal directo (ver
+    // `_RecentlyAddedSectionState`): el progreso y el estado de ESTA
+    // descarga se actualizan en vivo, y al borrarla la fila
+    // desaparece porque la lista ya no la trae.
+    final current = ref
+        .read(downloadsProvider)
+        .value
+        ?.where((d) => d.id == _item.id)
+        .firstOrNull;
+    if (current != null) _item = current;
+    ref.listen(downloadsProvider, (_, next) {
+      _onDownloads(next.value ?? const <DownloadEntity>[]);
+    });
   }
 
   @override
@@ -643,12 +668,6 @@ class _DownloadRowState extends ConsumerState<_DownloadRow> {
         widget.item.progress != _item.progress) {
       _item = widget.item;
     }
-  }
-
-  @override
-  void dispose() {
-    _subscription?.cancel();
-    super.dispose();
   }
 
   void _onDownloads(List<DownloadEntity> items) {

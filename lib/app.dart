@@ -262,13 +262,6 @@ class _ShellState extends ConsumerState<_Shell>
   Widget build(BuildContext context) {
     final glassEnabled = ref.watch(glassActuallyEnabledProvider);
     final collapsed = ref.watch(chromeCollapsedProvider);
-    // 4.1: el despeje inferior sigue al cromo REAL (plegada 52,
-    // desplegada sin rola 64, con rola 120) en vez del fijo de 152
-    // de la 4.0, que dejaba un hueco negro enorme abajo cuando no
-    // sonaba nada o la barra estaba plegada.
-    final hasPlayer = ref.watch(
-      playerStateProvider.select((state) => state.hasTrack),
-    );
     // Vidrio seguro en primer frame: arranca apagado (flat) y se arma
     // tras el primer frame, UNA sola vez. El vidrio del primer frame
     // tumbaba el A07 en la v1.12.0 Kotlin.
@@ -306,24 +299,15 @@ class _ShellState extends ConsumerState<_Shell>
       extendBody: true,
       body: NotificationListener<ScrollNotification>(
         onNotification: _chrome.handleScroll,
-        // Fase 4.1 (inset dinámico, frente 4.1): la pastilla del
-        // mini-reproductor + la barra flotan sobre el contenido
-        // (`extendBody: true`): el contenido de CADA pestaña termina
-        // justo encima del cromo que de verdad se ve (plegada 52,
-        // sin rola 64, con rola 120) + inset del sistema + 8 de aire,
-        // así que el último contenido nunca queda tapado y no sobra
-        // un hueco negro enorme abajo. El pie de Inicio ya no suma
-        // su propio despeje (no se duplica).
-        child: Padding(
-          padding: EdgeInsets.only(
-            bottom: MornyeBarSizes.contentBottomInset(
-              collapsed: collapsed,
-              hasPlayer: hasPlayer,
-              systemBottomInset: MediaQuery.paddingOf(context).bottom,
-            ),
-          ),
-          child: widget.navigationShell,
-        ),
+        // Fase 4.2: NADA recorta la pantalla de abajo, ni por la
+        // pastilla de secciones (corrección del usuario, tercera
+        // vez): el `Padding` inferior de la 4.1 achicaba el viewport
+        // y dejaba hueco negro abajo. Ahora el contenido usa TODA
+        // la pantalla (`extendBody: true`, la barra flota encima) y
+        // el despeje vive DENTRO de la deslizada de cada pestaña
+        // (último sliver/ítem con el alto del cromo real), así que
+        // se desliza hasta el final sin recortar nada.
+        child: widget.navigationShell,
       ),
       // Fase 3.8: Ajustes a pantalla completa (como Mornye) — sin
       // barra inferior ni pastilla del mini-reproductor mientras la

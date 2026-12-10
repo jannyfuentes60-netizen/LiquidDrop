@@ -737,7 +737,14 @@ class PlayerHost(
                 val mime = retriever.extractMetadata(
                     MediaMetadataRetriever.METADATA_KEY_MIMETYPE
                 ).orEmpty()
-                val format = formatFromMime(mime) ?: return null
+                // 4.2: si el retriever no da una MIME conocida, el
+                // formato se saca de la extensión del archivo (sin
+                // esto, un MP3/WAV/FLAC sin MIME legible quedaba en
+                // "No disponible" y la hoja no podía decir si es con
+                // o sin pérdida).
+                val format = formatFromMime(mime)
+                    ?: formatFromExtension(uri)
+                    ?: return null
                 val sampleRate = retriever.extractMetadata(
                     MediaMetadataRetriever.METADATA_KEY_SAMPLERATE
                 )?.toIntOrNull()
@@ -752,7 +759,7 @@ class PlayerHost(
                 )?.toLongOrNull()
                 mapOf<String, Any?>(
                     "format" to format,
-                    "codec" to codecFromMime(mime),
+                    "codec" to (codecFromMime(mime) ?: codecFromFormat(format)),
                     "sampleRateHz" to sampleRate,
                     "bitDepth" to bitDepth,
                     "bitrateKbps" to bitrateKbps,
@@ -777,6 +784,36 @@ class PlayerHost(
         mime.contains("opus", ignoreCase = true) -> "OPUS"
         mime.contains("ogg", ignoreCase = true) -> "OGG"
         mime.contains("wav", ignoreCase = true) -> "WAV"
+        // El audio webm de YouTube es Opus (el track de ExoPlayer lo
+        // confirma por su `codecs`; aquí solo es la etiqueta).
+        mime.contains("webm", ignoreCase = true) -> "OPUS"
+        else -> null
+    }
+
+    // Formato por extensión de archivo (respaldo cuando el retriever
+    // no da una MIME conocida). En un content:// no siempre hay
+    // extensión y devuelve null.
+    private fun formatFromExtension(uri: String): String? = when (
+        uri.substringAfterLast('.', "").lowercase()
+    ) {
+        "mp3" -> "MP3"
+        "m4a", "aac" -> "M4A"
+        "flac" -> "FLAC"
+        "opus" -> "OPUS"
+        "ogg" -> "OGG"
+        "wav" -> "WAV"
+        else -> null
+    }
+
+    // Códec por formato (respaldo del de MIME cuando el formato vino
+    // de la extensión del archivo).
+    private fun codecFromFormat(format: String): String? = when (format) {
+        "MP3" -> "MP3"
+        "M4A" -> "AAC"
+        "FLAC" -> "FLAC"
+        "OPUS" -> "OPUS"
+        "OGG" -> "VORBIS"
+        "WAV" -> "PCM"
         else -> null
     }
 

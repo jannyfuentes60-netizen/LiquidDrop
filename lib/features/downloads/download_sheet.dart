@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -175,6 +177,14 @@ class _DownloadSheetState extends ConsumerState<_DownloadSheet> {
     // contexto se desmonta y el snackbar ya no lo encontraría.
     final messenger = ScaffoldMessenger.of(context);
     Navigator.of(context).pop();
+    // 4.2: si no arrancó, se muestra el MOTIVO REAL (el host lo
+    // devuelve en `lastStartDownloadError`) en vez del genérico, y
+    // se escribe en el registro: antes el fallo era silencioso.
+    final startError =
+        startedId == null ? host.lastStartDownloadError : null;
+    if (startError != null) {
+      unawaited(host.logLine('descarga: no se pudo iniciar: $startError'));
+    }
     messenger.showSnackBar(
       SnackBar(
         content: Text(
@@ -183,7 +193,7 @@ class _DownloadSheetState extends ConsumerState<_DownloadSheet> {
                   ? widget.tracks.length == 1
                       ? 'Descarga iniciada'
                       : 'Descarga iniciada (${widget.tracks.length} pistas)'
-                  : 'No se pudo iniciar la descarga.'),
+                  : startError ?? 'No se pudo iniciar la descarga.'),
         ),
       ),
     );

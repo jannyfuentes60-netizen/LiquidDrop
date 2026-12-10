@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/models/media.dart';
 import '../../core/providers/providers.dart';
+import '../../core/theme/mornye_tokens.dart';
 import '../../widgets/cover_image.dart';
 import '../../widgets/mornye_chrome.dart';
 import '../../widgets/mornye_menu.dart';
@@ -212,6 +213,17 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     final glassEnabled = ref.watch(glassActuallyEnabledProvider);
     final recents = ref.watch(recentSearchesProvider);
     final query = _controller.text.trim();
+    // 4.2: el despeje inferior vive DENTRO de la deslizada (en el
+    // último espaciador de los resultados), no en un padding
+    // exterior que recorte la pantalla (ver app.dart): la última
+    // rola sube por encima de la pastilla/barra.
+    final bottomClearance = MornyeBarSizes.contentBottomInset(
+      collapsed: ref.watch(chromeCollapsedProvider),
+      hasPlayer: ref.watch(
+        playerStateProvider.select((state) => state.hasTrack),
+      ),
+      systemBottomInset: MediaQuery.paddingOf(context).bottom,
+    );
     return CustomScrollView(
       slivers: <Widget>[
         // Encabezado (fase 3.6): como el de Inicio (3.5) — el
@@ -531,7 +543,12 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
               }, childCount: _visibleSongs.length),
             ),
           ],
-          const SliverToBoxAdapter(child: SizedBox(height: 16)),
+          // 4.2: 16 de respiro + el despeje del cromo real dentro
+          // de la deslizada: la última rola puede subir por encima
+          // de la pastilla/barra y la deslizada llega hasta abajo.
+          SliverToBoxAdapter(
+            child: SizedBox(height: 16 + bottomClearance),
+          ),
         ],
       ],
     );

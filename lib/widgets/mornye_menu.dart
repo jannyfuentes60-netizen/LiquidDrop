@@ -431,11 +431,22 @@ Future<void> showSongContextMenu(
               callback(item);
               return;
             }
-            await ref.read(hostChannelProvider).startDownload(item);
+            // 4.2: si no arranca, se muestra el motivo real en vez
+            // de afirmar que inició (antes decía "Descarga iniciada"
+            // aunque hubiera fallado).
+            final host = ref.read(hostChannelProvider);
+            final id = await host.startDownload(item);
             if (!context.mounted) return;
-            ScaffoldMessenger.of(
-              context,
-            ).showSnackBar(const SnackBar(content: Text('Descarga iniciada')));
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                content: Text(
+                  id != null
+                      ? 'Descarga iniciada'
+                      : host.lastStartDownloadError ??
+                          'No se pudo iniciar la descarga.',
+                ),
+              ),
+            );
           },
         ),
       ],

@@ -71,16 +71,49 @@ class CoverImage extends StatelessWidget {
   final BoxFit fit;
 
   /// La URL que de verdad se carga (portada del proveedor, fallback de
-  /// YouTube, o null si no hay nada que mostrar).
+  /// YouTube, o null si no hay nada que mostrar). 4.2: las miniaturas
+  /// de YouTube se piden en su mayor resolución (`maxresdefault`,
+  /// 1280x720) en vez de `hqdefault` (480x360): en el reproductor
+  /// completo la de 480 se veía borrosa. No todos los videos tienen
+  /// maxresdefault: si falla, `_fallbackUrl` baja a hqdefault.
   String? get _resolvedUrl {
     final trimmed = url?.trim();
-    if (trimmed != null && trimmed.isNotEmpty) return trimmed;
+    if (trimmed != null && trimmed.isNotEmpty) {
+      return _upgradeYoutubeThumb(trimmed);
+    }
     final id = videoId?.trim();
     if (id != null && looksLikeYoutubeVideoId(id)) {
-      return 'https://i.ytimg.com/vi/$id/hqdefault.jpg';
+      return 'https://i.ytimg.com/vi/$id/maxresdefault.jpg';
     }
     return null;
   }
+
+  /// La hqdefault de la misma miniatura, solo cuando la resuelta es
+  /// una maxresdefault de YouTube (el reintento si la grande no
+  /// existe). Null en cualquier otro caso: la del proveedor ya es de
+  /// buena calidad (YouTube Music la da a 1080, y el arte incrustado
+  /// se extrae a 1024).
+  String? get _fallbackUrl {
+    final resolved = _resolvedUrl;
+    if (resolved == null) return null;
+    if (resolved.contains('/maxresdefault.jpg')) {
+      return resolved.replaceFirst('/maxresdefault.jpg', '/hqdefault.jpg');
+    }
+    return null;
+  }
+
+  /// Una miniatura de YouTube (`i.ytimg.com/vi/<id>/<tamaño>.jpg`) se
+  /// sube a maxresdefault (1280x720); cualquier otra URL se deja como
+  /// está (las de YouTube Music ya vienen a 1080).
+  static String _upgradeYoutubeThumb(String url) {
+    final match = _youtubeThumbPattern.firstMatch(url);
+    if (match == null) return url;
+    return '${match.group(1)}maxresdefault.jpg';
+  }
+
+  static final _youtubeThumbPattern = RegExp(
+    r'^(https://i\.ytimg\.com/vi/[^/]+/)[a-z0-9]+\.jpg$',
+  );
 
   Widget _placeholder(BuildContext context) {
     return Container(
@@ -111,13 +144,16 @@ class CoverImage extends StatelessWidget {
         errorBuilder: (_, _, _) => _placeholder(context),
       );
     } else {
-      child = CachedNetworkImage(
-        imageUrl: resolved,
+      // 4.2: con reintento (ver `_NetworkCoverImage`): la
+      // maxresdefault no existe en todos los videos y sin reintento
+      // caería al ♪ aunque la hqdefault sí exista.
+      child = _NetworkCoverImage(
+        url: resolved,
+        fallbackUrl: _fallbackUrl,
         width: width,
         height: height,
         fit: fit,
-        placeholder: (_, _) => _placeholder(context),
-        errorWidget: (_, _, _) => _placeholder(context),
+        placeholder: _placeholder(context),
       );
     }
     if (borderRadius != BorderRadius.zero) {
@@ -129,5 +165,68 @@ class CoverImage extends StatelessWidget {
       child = SizedBox.expand(child: child);
     }
     return child;
+  }
+}
+
+/// Portada de red con UN reintento (4.2).
+///
+/// La URL principal es la miniatura grande (`maxresdefault`,
+/// 1280x720); no todos los videos la tienen (404). Si falla, se
+/// reintenta con la chica (`hqdefault`, 480x360) antes de rendirse
+/// al placeholder. Sin esto, pedir la grande directo dejaría con
+/// el ♪ a los videos sin maxresdefault aunque la chica sí exista.
+class _NetworkCoverImage extends StatefulWidget {
+  const _NetworkCoverImage({
+    required this.url,
+    required this.fallbackUrl,
+    required this.width,
+    required this.height,
+    required this.fit,
+    required this.placeholder,
+  });
+
+  final String url;
+  final String? fallbackUrl;
+  final double? width;
+  final double? height;
+  final BoxFit fit;
+  final Widget placeholder;
+
+  @override
+  State<_NetworkCoverImage> createState() => _NetworkCoverImageState();
+}
+
+class _NetworkCoverImageState extends State<_NetworkCoverImage> {
+  late String _current = widget.url;
+  bool _failed = false;
+
+  @override
+  void didUpdateWidget(covariant _NetworkCoverImage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.url != oldWidget.url) {
+      _current = widget.url;
+      _failed = false;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_failed) return widget.placeholder;
+    return CachedNetworkImage(
+      imageUrl: _current,
+      width: widget.width,
+      height: widget.height,
+      fit: widget.fit,
+      placeholder: (_, _) => widget.placeholder,
+      errorWidget: (_, _, _) => widget.placeholder,
+      errorListener: (_) {
+        final fallback = widget.fallbackUrl;
+        if (fallback != null && _current != fallback) {
+          setState(() => _current = fallback);
+        } else {
+          setState(() => _failed = true);
+        }
+      },
+    );
   }
 }

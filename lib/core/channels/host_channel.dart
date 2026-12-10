@@ -245,6 +245,14 @@ class HostChannel {
 
   // ---- Descargas (DownloadManager en Kotlin) ----
 
+  /// Motivo real de la última vez que `startDownload` no pudo
+  /// arrancar (null si arrancó o no se ha intentado). `_call` traga
+  /// la PlatformException y devuelve null, así que el motivo se
+  /// perdía y la hoja solo podía decir "No se pudo iniciar la
+  /// descarga."; aquí se guarda para mostrarlo al usuario y en el
+  /// registro. Se lee justo después de llamar a [startDownload].
+  String? lastStartDownloadError;
+
   Future<String?> startDownload(MediaItem media,
       {String mode = 'AUDIO',
       String audioFormat = 'MP3',
@@ -252,20 +260,35 @@ class HostChannel {
       String videoFormat = 'MP4',
       int? videoHeight,
       int flacBitDepth = 16}) async {
-    final result = await _call<String>(
-      'startDownload',
-      <String, dynamic>{
-        ...media.toJson(),
-        'mode': mode,
-        'audioFormat': audioFormat,
-        'audioBitrate': audioBitrate,
-        'videoFormat': videoFormat,
-        // Null = mejor calidad (el host usa el primer default).
-        'videoHeight': videoHeight,
-        'flacBitDepth': flacBitDepth,
-      },
-    );
-    return result;
+    lastStartDownloadError = null;
+    try {
+      final result = await _methods.invokeMethod<String>(
+        'startDownload',
+        <String, dynamic>{
+          ...media.toJson(),
+          'mode': mode,
+          'audioFormat': audioFormat,
+          'audioBitrate': audioBitrate,
+          'videoFormat': videoFormat,
+          // Null = mejor calidad (el host usa el primer default).
+          'videoHeight': videoHeight,
+          'flacBitDepth': flacBitDepth,
+        },
+      );
+      _connected = true;
+      return result;
+    } on MissingPluginException {
+      _connected = false;
+      lastStartDownloadError = 'El host no responde.';
+      return null;
+    } on PlatformException catch (e) {
+      debugPrint('HostChannel.startDownload falló: $e');
+      lastStartDownloadError =
+          (e.message != null && e.message!.isNotEmpty)
+              ? e.message
+              : 'No se pudo iniciar la descarga.';
+      return null;
+    }
   }
 
   Future<void> cancelDownload(String downloadId) => _call<void>(
@@ -347,7 +370,21 @@ class HostChannel {
             _deepCast(event) as Map<String, dynamic>);
       });
 
-  Stream<List<DownloadEntity>> get downloadsStream =>
+  /// Stream ÚNICO de descargas (4.2): un solo `receiveBroadcastStream`.
+  ///
+  /// Cada `receiveBroadcastStream()` crea su propio controlador y
+  /// registra SU handler por nombre de canal en el BinaryMessenger:
+  /// el segundo suscriptor PISABA el handler del primero y cada
+  /// `cancel` lo BORRABA, así que con 4 suscriptores independientes
+  /// (el provider + 3 en la pantalla de descargas) solo el último
+  /// recibía eventos y la UI no se actualizaba en vivo: la descarga
+  /// sí bajaba pero no aparecía hasta reiniciar, y al borrar pasaba
+  /// lo mismo. Con UN solo stream compartido, la suscripción de
+  /// plataforma es una sola y TODOS los que escuchan reciben cada
+  /// cambio. El provider (`downloadsProvider`) es la única
+  /// suscripción: las pantallas leen de él (con `ref.listen`), nunca
+  /// del canal directo.
+  late final Stream<List<DownloadEntity>> downloadsStream =
       const EventChannel(downloadsChannelName)
           .receiveBroadcastStream()
           .map((event) {
