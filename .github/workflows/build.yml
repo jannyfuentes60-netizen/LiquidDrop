@@ -95,7 +95,10 @@ jobs:
       # Nombre de los APK según la `version` de update.json: si hay
       # versión, se copian como pocoyitube_music_v<version>.apk y
       # pocoyitube_music_v<version>_debug.apk; si está vacía o falta,
-      # se conservan app-release.apk y app-debug.apk.
+      # se conservan app-release.apk y app-debug.apk. Además, en cada
+      # ejecución se copia el release como pocoyitube_release.apk
+      # (nombre fijo, siempre la última versión) para enlazarlo
+      # desde la web, con independencia de la `version`.
       - name: Rename APKs from update.json version
         run: |
           RELEASE_APK="build/app/outputs/flutter-apk/app-release.apk"
@@ -107,9 +110,14 @@ jobs:
             cp build/app/outputs/flutter-apk/app-release.apk "$RELEASE_APK"
             cp build/app/outputs/flutter-apk/app-debug.apk "$DEBUG_APK"
           fi
+          # Copia de nombre fijo del release, en todas las ejecuciones
+          # (no depende de la `version` de update.json).
+          RELEASE_APK_LATEST="build/app/outputs/flutter-apk/pocoyitube_release.apk"
+          cp build/app/outputs/flutter-apk/app-release.apk "$RELEASE_APK_LATEST"
           echo "RELEASE_APK=$RELEASE_APK" >> "$GITHUB_ENV"
           echo "DEBUG_APK=$DEBUG_APK" >> "$GITHUB_ENV"
-          ls -lh "$RELEASE_APK" "$DEBUG_APK"
+          echo "RELEASE_APK_LATEST=$RELEASE_APK_LATEST" >> "$GITHUB_ENV"
+          ls -lh "$RELEASE_APK" "$DEBUG_APK" "$RELEASE_APK_LATEST"
 
       - name: Publish to debug-latest release
         if: github.ref == 'refs/heads/main'
@@ -126,7 +134,9 @@ jobs:
       # queda en .../releases/download/flutter-2.0-debug/app-debug.apk.
       # También se sube el release (app-release.apk): el debug no se
       # instala en el A07 aunque apksigner lo verifica válido, así que
-      # el release es la otra variable a probar.
+      # el release es la otra variable a probar. Además se sube
+      # pocoyitube_release.apk, copia de nombre fijo del release
+      # (siempre la última), para enlazarla desde la web.
       - name: Publish to flutter-2.0-debug release
         if: github.ref == 'refs/heads/flutter-2.0'
         env:
@@ -134,5 +144,6 @@ jobs:
         run: |
           gh release view flutter-2.0-debug >/dev/null 2>&1 || \
             gh release create flutter-2.0-debug --prerelease --title "PocoyiTUBE Music Release" --notes "APK debug de la versión Flutter fase 2 (home Mornye + motor nativo)."
-          gh release upload flutter-2.0-debug "${DEBUG_APK:-build/app/outputs/flutter-apk/app-debug.apk}" --clobber
           gh release upload flutter-2.0-debug "${RELEASE_APK:-build/app/outputs/flutter-apk/app-release.apk}" --clobber
+          gh release upload flutter-2.0-debug "${RELEASE_APK_LATEST:-build/app/outputs/flutter-apk/pocoyitube_release.apk}" --clobber
+          gh release upload flutter-2.0-debug "${DEBUG_APK:-build/app/outputs/flutter-apk/app-debug.apk}" --clobber
