@@ -29,6 +29,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -378,6 +379,13 @@ class PlayerManager(private val context: Context) {
         val startedAt = System.currentTimeMillis()
         var read = 0L
         var ok = false
+        // El receptor aquí es PlayerManager, no un Job ni un
+        // CoroutineScope: se captura el Job de la corrutina que
+        // ejecuta esta función (la de prebufferNext o la de
+        // prebufferNow de PlayerHost) para poder cancelar el loop
+        // si el usuario saltó de rola. Tiene que ser antes del
+        // runCatching porque su lambda no es suspend.
+        val job = currentCoroutineContext()[Job]
         runCatching {
             val dataSource = prebufferDataSourceFactory.createDataSource()
             try {
@@ -388,7 +396,7 @@ class PlayerManager(private val context: Context) {
                     // Si el usuario saltó de rola, el pre-buffer
                     // se cancela aquí (no sigue descargando 256 KB
                     // de una rola que ya no viene).
-                    ensureActive()
+                    job?.ensureActive()
                     val n = dataSource.read(buffer, 0, buffer.size)
                     if (n == C.RESULT_END_OF_INPUT) break
                     if (n > 0) read += n
