@@ -42,6 +42,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 import java.io.File
+import java.io.RandomAccessFile
 
 /**
  * Actividad principal de PocoyiTUBE Music (Flutter).
@@ -67,6 +68,12 @@ class MainActivity : FlutterFragmentActivity() {
 
         /** Tag del diálogo del selector de salida (anti doble-toque). */
         const val OUTPUT_SWITCHER_TAG = "media_route_chooser"
+
+        // Fase 3.10: tope de lo que devuelve getLogText ("Copiar
+        // registro"): últimos ~200 KB del registro. El archivo
+        // completo puede pasar de 1 MB y el portapapeles no es para
+        // tanto; lo útil es el final (las sesiones recientes).
+        const val LOG_TEXT_MAX_BYTES = 200 * 1024L
     }
 
     /**
@@ -226,6 +233,10 @@ class MainActivity : FlutterFragmentActivity() {
                 // Ajustes > Registros (fase 3.5): compartir el registro
                 // con ACTION_SEND, sin buscar carpetas.
                 "shareLog" -> shareLog(result)
+                // Fase 3.10: "Copiar registro" — el host devuelve el
+                // texto del registro para el portapapeles (no depende
+                // del chooser ni de la app receptora).
+                "getLogText" -> getLogText(result)
                 // Actualización dentro de la app (sideload desde GitHub):
                 // Dart descarga el APK al caché y el host abre el
                 // instalador del sistema.
@@ -615,16 +626,38 @@ class MainActivity : FlutterFragmentActivity() {
     // files-path / external-path (file_paths.xml): el log vive en
     // getExternalFilesDir, así que se copia al caché y se comparte la
     // copia con ACTION_SEND. Sin log, error visible, no silencio.
+    // Fase 3.10 (diagnóstico real): el usuario reporta que Compartir
+    // no hace nada (ni chooser ni SnackBar) y tuvo que pegar el
+    // registro a mano dos veces. Antes el fallo volvía como
+    // result.error y Dart mostraba un mensaje genérico ("Aún no hay
+    // registro para compartir") aunque el archivo SÍ existiera, así
+    // que el motivo quedaba sin diagnosticar. Ahora cada intento deja
+    // su motivo en el registro ("registro: compartir intento…") y
+    // vuelve como mapa {ok, reason}: la app muestra el motivo real.
+    // Los motivos posibles: sin archivo (LOG_MISSING), o excepción
+    // en copyTo/getUriForFile/startActivity (SHARE_FAILED con el
+    // mensaje real). Si el chooser se abre, el motivo ya no es este
+    // método: es el receptor (Muse) o el SnackBar invisible.
     private fun shareLog(result: MethodChannel.Result) {
-        try {
-            val logFile = File(
-                getExternalFilesDir(null),
-                AppLog.PLAIN_ACTION_LOG_NAME
+        val logFile = File(
+            getExternalFilesDir(null),
+            AppLog.PLAIN_ACTION_LOG_NAME
+        )
+        AppLog.logAction(
+            this,
+            "registro: compartir intento (existe=${logFile.exists()}, ${logFile.length()} bytes)"
+        )
+        if (!logFile.exists() || logFile.length() == 0L) {
+            AppLog.logAction(this, "registro: compartir FALLO sin registro")
+            result.success(
+                mapOf(
+                    "ok" to false,
+                    "reason" to "Aún no hay registro en el teléfono"
+                )
             )
-            if (!logFile.exists()) {
-                result.error("LOG_MISSING", "Aún no hay registro", null)
-                return
-            }
+            return
+        }
+        try {
             val shareFile = File(cacheDir, AppLog.PLAIN_ACTION_LOG_NAME)
             logFile.copyTo(shareFile, overwrite = true)
             val uri = FileProvider.getUriForFile(
@@ -649,13 +682,55 @@ class MainActivity : FlutterFragmentActivity() {
                 this,
                 "registro: compartido (${shareFile.length()} bytes)"
             )
-            result.success(true)
+            result.success(mapOf("ok" to true))
         } catch (t: Throwable) {
-            result.error(
-                "SHARE_FAILED",
-                t.message ?: "No se pudo compartir el registro",
-                null
+            AppLog.logAction(this, "registro: compartir FALLO ${t.message}")
+            result.success(
+                mapOf(
+                    "ok" to false,
+                    "reason" to "No se pudo abrir el selector: ${t.message ?: "error"}"
+                )
             )
+        }
+    }
+
+    // Fase 3.10: "Copiar registro" (Ajustes > Registros). El host
+    // lee action_plain.log y devuelve el texto (últimos ~200 KB);
+    // Dart lo pone en el portapapeles. No depende del chooser ni de
+    // la app receptora: si Compartir falla, este es el camino que
+    // siempre funciona. Null si no hay registro (Dart avisa
+    // "Aún no hay registro"); error solo si no se pudo leer.
+    private fun getLogText(result: MethodChannel.Result) {
+        try {
+            val logFile = File(
+                getExternalFilesDir(null),
+                AppLog.PLAIN_ACTION_LOG_NAME
+            )
+            if (!logFile.exists() || logFile.length() == 0L) {
+                AppLog.logAction(this, "registro: copiar FALLO sin registro")
+                result.success(null)
+                return
+            }
+            val size = logFile.length()
+            val start = maxOf(0L, size - LOG_TEXT_MAX_BYTES)
+            val bytes = RandomAccessFile(logFile, "r").use { raf ->
+                raf.seek(start)
+                val buf = ByteArray((size - start).toInt())
+                raf.readFully(buf)
+                buf
+            }
+            var text = String(bytes, Charsets.UTF_8)
+            if (start > 0) {
+                // Cortado a mitad de línea: quitar la primera línea
+                // parcial para que el texto empiece limpio.
+                val nl = text.indexOf('\n')
+                if (nl >= 0) text = text.substring(nl + 1)
+            }
+            AppLog.logAction(this, "registro: copiado (${text.length} caracteres)")
+            result.success(text)
+        } catch (t: Throwable) {
+            AppLog.logAction(this, "registro: copiar FALLO ${t.message}")
+            result.error("COPY_FAILED", t.message ?: "No se pudo leer el registro", null)
         }
     }
 

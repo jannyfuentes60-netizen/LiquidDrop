@@ -289,10 +289,25 @@ class HostChannel {
   ///
   /// Comparte el registro de la app (Ajustes > Registros, fase 3.5).
   /// El host copia `action_plain.log` al caché y lo manda con
-  /// ACTION_SEND. False si no hay registro o no se pudo compartir.
-  Future<bool> shareLog() async {
-    final result = await _call<bool>('shareLog');
-    return result ?? false;
+  /// ACTION_SEND. Null = se abrió el selector; String = motivo real
+  /// del fallo (fase 3.10: antes volvía bool y la app mostraba un
+  /// mensaje genérico aunque el archivo existiera, así que el fallo
+  /// quedaba sin diagnosticar; ahora el host deja el motivo en el
+  /// registro y lo devuelve).
+  Future<String?> shareLog() async {
+    final result = await _call<Map<Object?, Object?>>('shareLog');
+    if (result == null) return 'No respondió el host';
+    if (result['ok'] == true) return null;
+    return (result['reason'] as String?) ?? 'No se pudo compartir';
+  }
+
+  /// Lee el registro para copiarlo (fase 3.10): el host devuelve el
+  /// texto de `action_plain.log` (últimos ~200 KB). Null si no hay
+  /// registro o no se pudo leer. No depende del chooser ni de la app
+  /// receptora: si Compartir falla, este es el camino que funciona.
+  Future<String?> getLogText() async {
+    final result = await _call<String>('getLogText');
+    return result;
   }
 
   /// Local: metadata real del archivo (MediaMetadataRetriever: formato,

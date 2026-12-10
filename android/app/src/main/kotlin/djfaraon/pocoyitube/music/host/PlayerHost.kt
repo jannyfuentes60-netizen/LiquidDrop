@@ -3,13 +3,13 @@ package djfaraon.pocoyitube.music.host
 import android.content.Context
 import android.media.MediaMetadataRetriever
 import android.net.Uri
+import androidx.media3.common.Player
 import djfaraon.pocoyitube.music.data.ytdlp.YoutubeDlRepository
 import djfaraon.pocoyitube.music.model.MediaItem
 import djfaraon.pocoyitube.music.player.PlayerManager
 import djfaraon.pocoyitube.music.player.RepeatMode
 import djfaraon.pocoyitube.music.util.AppLog
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -18,8 +18,8 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /**
@@ -52,7 +52,19 @@ class PlayerHost(
         // delante) y tope de espera por ese colchón (90 s).
         private const val BUFFER_HEADROOM_MS = 15_000L
         private const val BUFFER_HEADROOM_TIMEOUT_MS = 90_000L
+        // Fase 3.10 (prefetch): pausa entre resolves de la cola
+        // (750 ms) y tope de espera a que la rola que suena empiece
+        // de verdad antes de gastar red en la cola (30 s).
+        private const val PREFETCH_GAP_MS = 750L
+        private const val PREFETCH_PLAYING_TIMEOUT_MS = 30_000L
     }
+
+    // Fase 3.10 (prefetch): un solo resolve de cola en vuelo en TODA
+    // la app. Antes cada llamada a resolveAndAppendTail lanzaba sus
+    // ~15 resolves a la vez y la ráfaga competía con la descarga de
+    // la rola que suena (el registro 3.9 muestra ~15 resolves en
+    // 1-2 s tras el tap mientras el exo no recibía ni un byte en 5 s).
+    private val prefetchMutex = Mutex()
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val playerManager: PlayerManager get() = container.playerManager
@@ -98,6 +110,12 @@ class PlayerHost(
         // buffer (la URL original muchas veces se recupera sola).
         playerManager.onStreamRefreshNeeded = { videoId, positionMs, isVideo, bitrateTier, fromError ->
             refreshCurrentStream(videoId, positionMs, isVideo, bitrateTier, fromError)
+        }
+        // Fase 3.10: la rola arrancó con itag bajo y la red mejoró:
+        // subir a 251 en caliente (ver PlayerManager
+        // .maybeUpgradeQuality y upgradeCurrentStream).
+        playerManager.onQualityUpgradeNeeded = { videoId, positionMs, isVideo ->
+            upgradeCurrentStream(videoId, positionMs, isVideo)
         }
     }
 
@@ -149,13 +167,22 @@ class PlayerHost(
             // sigue después de que suena la actual. Si el resolve
             // falla, el fetch se cancela con el job.
             val autoplayDeferred = async { repo.fetchAutoplay(item.id, 15) }
-            val result = repo.resolveStreamUrl(item, isVideo)
+            // Fase 3.10 (arranque barato): el itag de esta rola se
+            // elige ANTES del resolve según la red medida en la rola
+            // anterior (ver PlayerManager.startupBitrateTier): si la
+            // red iba a ~30 kbps, el 251 no junta ni los 800 ms
+            // iniciales y la rola tarda 5-13 s en sonar; el 139 sí
+            // los junta en ~1.3 s. Si la red mejora, la calidad sube
+            // sola en caliente (maybeUpgradeQuality).
+            val startupTier = playerManager.startupBitrateTier()
+            val result = repo.resolveStreamUrl(item, isVideo, startupTier)
             result.fold(
                 onSuccess = { url ->
                     val resolveMs = System.currentTimeMillis() - tapStarted
                     playerManager.playStream(
                         url, item.title, item.channel, item.thumbnailUrl,
-                        isVideo, item.id, resolveMs = resolveMs
+                        isVideo, item.id, resolveMs = resolveMs,
+                        bitrateTier = startupTier
                     )
                     AppLog.logAction(
                         context,
@@ -245,14 +272,19 @@ class PlayerHost(
     }
 
     // Resuelve en segundo plano las siguientes rolas de la cola y las
-    // agrega sin cortar la que suena. Fase 3.2 (H1b, completo): TODOS
-    // los resolves arrancan a la vez — la primera sin semáforo, el
-    // resto en paralelo (máx. 3) — y se apendan EN ORDEN según cada
-    // uno termina. Antes la primera se resolvía en serie y el resto
-    // ni arrancaba hasta que llegaba: si la primera caía a yt-dlp
-    // (~50 s), toda la cola esperaba. La primera se apenda en cuanto
-    // SU resolve termina, sin esperar al resto. Se detiene si se paró
-    // la reproducción o se picó otra rola (el job se cancela).
+    // agrega sin cortar la que suena. Fase 3.10 (prefetch): TODO en
+    // serie y con pausa, y solo cuando la rola que suena YA está
+    // sonando. La 3.8 limitó el tail a 2 inmediatas + resto con
+    // colchón, pero el registro 3.9 sigue mostrando ~15 resolves en
+    // 1-2 s tras el tap: eran DOS llamadas a la vez (prefetchKnown +
+    // tailJob del autoplay) y las 2 primeras de cada una iban sin
+    // freno, con sus probes a googlevideo compitiendo con la
+    // descarga inicial del exo (que no recibía ni un byte en 5 s).
+    // Ahora: esperar a que suene (awaitPlaying), resolver de una en
+    // una bajo un solo candado para toda la app (prefetchMutex) y
+    // con 750 ms entre resolves; a partir de la tercera, además con
+    // colchón de buffer (≥15 s por delante). La cola puede esperar
+    // minutos: la rola que suena no.
     private suspend fun resolveAndAppendTail(
         items: List<MediaItem>,
         isVideo: Boolean,
@@ -265,44 +297,50 @@ class PlayerHost(
         val queuedIds = playerManager.state.value.queue.map { it.videoId }.toSet()
         val pending = items.filter { it.id !in queuedIds }
         if (pending.isEmpty()) return
-        // Fase 3.8: el prefetch mataba de hambre a la rola que suena
-        // (14 resolves con probe en paralelo tras el tap mientras la
-        // rola actual descargaba a ~30 kbps; el Opus 251 pide ~160).
-        // Ahora solo las 2 siguientes se resuelven al momento; a
-        // partir de la tercera, cada una espera a que la rola que
-        // suena tenga colchón (≥15 s de buffer por delante) y se
-        // resuelven de una en una. La rola que suena manda; la cola
-        // puede esperar.
         val seedVideoId = playerManager.state.value.current?.videoId.orEmpty()
-        val gatedSemaphore = Semaphore(1)
-        coroutineScope {
-            val deferreds = mutableListOf<Deferred<String?>>()
-            pending.forEachIndexed { index, track ->
-                deferreds += async {
-                    if (index >= 2) {
-                        gatedSemaphore.withPermit {
-                            if (!awaitBufferHeadroom(seedVideoId)) return@async null
-                            if (playerManager.state.value.current == null) null
-                            else repo.resolveStreamUrl(track, isVideo).getOrNull()
-                        }
-                    } else {
-                        if (playerManager.state.value.current == null) null
-                        else repo.resolveStreamUrl(track, isVideo).getOrNull()
-                    }
-                }
+        if (!awaitPlaying(seedVideoId)) return
+        for ((index, track) in pending.withIndex()) {
+            val current = playerManager.state.value.current ?: return
+            if (current.videoId != seedVideoId) return
+            if (index >= 2) {
+                if (!awaitBufferHeadroom(seedVideoId)) return
             }
-            for ((index, deferred) in deferreds.withIndex()) {
-                val url = deferred.await() ?: continue
-                if (playerManager.state.value.current == null) {
-                    deferreds.forEach { it.cancel() }
-                    return@coroutineScope
-                }
-                val track = pending[index]
-                playerManager.appendStreamTrack(
-                    url, track.title, track.channel, track.thumbnailUrl,
-                    isVideo, track.id
+            val url = prefetchMutex.withLock {
+                repo.resolveStreamUrl(track, isVideo).getOrNull()
+            } ?: continue
+            if (playerManager.state.value.current?.videoId != seedVideoId) return
+            playerManager.appendStreamTrack(
+                url, track.title, track.channel, track.thumbnailUrl,
+                isVideo, track.id
+            )
+            if (index < pending.lastIndex) delay(PREFETCH_GAP_MS)
+        }
+    }
+
+    // Espera a que la rola que suena (seedVideoId) esté sonando de
+    // verdad (READY + isPlaying) antes de gastar red en prefetch.
+    // Devuelve false si se paró la reproducción o cambió la rola
+    // (este tail ya no vale); si pasan 30 s sin sonar, se sigue de
+    // todos modos (la cola no se queda muerta: p. ej. red muy lenta
+    // que tarda en arrancar). En locales no hay red que pelear: true.
+    private suspend fun awaitPlaying(seedVideoId: String): Boolean {
+        if (seedVideoId.isBlank()) return true
+        val started = System.currentTimeMillis()
+        while (true) {
+            val current = playerManager.state.value.current ?: return false
+            if (current.videoId != seedVideoId) return false
+            val player = playerManager.player
+            if (player.playbackState == Player.STATE_READY && player.isPlaying) {
+                return true
+            }
+            if (System.currentTimeMillis() - started > PREFETCH_PLAYING_TIMEOUT_MS) {
+                AppLog.logAction(
+                    context,
+                    "prefetch: la rola no empezó en ${PREFETCH_PLAYING_TIMEOUT_MS / 1000}s, se sigue de todos modos"
                 )
+                return true
             }
+            delay(500)
         }
     }
 
@@ -505,7 +543,7 @@ class PlayerHost(
             result.fold(
                 onSuccess = { url ->
                     if (playerManager.state.value.current?.videoId == videoId) {
-                        playerManager.refreshCurrentStream(videoId, url, positionMs)
+                        playerManager.refreshCurrentStream(videoId, url, positionMs, bitrateTier)
                     } else {
                         playerManager.abortStreamRefresh()
                     }
@@ -520,6 +558,46 @@ class PlayerHost(
                         // original se recuperará sola).
                         playerManager.abortStreamRefresh()
                     }
+                }
+            )
+        }
+    }
+
+    // Fase 3.10: subir de itag en caliente (ver
+    // PlayerManager.maybeUpgradeQuality): la rola arrancó barata
+    // (139/140) porque la red iba lenta y la red mejoró, así que se
+    // re-resuelve con el 251 y se cambia en el punto exacto. Si el
+    // usuario ya picó otra rola, se descarta (generación). Si el
+    // re-resolve falla, la rola sigue con el itag bajo: no se salta
+    // ni se reintenta (el próximo trabón lo maneja el watchdog).
+    private fun upgradeCurrentStream(videoId: String, positionMs: Long, isVideo: Boolean) {
+        val generation = streamGeneration
+        scope.launch {
+            repo.invalidateStreamCache(videoId, isVideo)
+            val result = repo.resolveStreamUrl(
+                MediaItem(
+                    id = videoId,
+                    title = "",
+                    channel = "",
+                    durationSeconds = 0L,
+                    thumbnailUrl = "",
+                    webpageUrl = "https://www.youtube.com/watch?v=$videoId"
+                ),
+                isVideo,
+                0
+            )
+            if (generation != streamGeneration) return@launch
+            result.fold(
+                onSuccess = { url ->
+                    if (playerManager.state.value.current?.videoId == videoId) {
+                        playerManager.upgradeCurrentStream(videoId, url, positionMs)
+                    }
+                },
+                onFailure = { error ->
+                    AppLog.logAction(
+                        context,
+                        "stream: subida a 251 FALLO: ${error.message} (sigue con itag bajo)"
+                    )
                 }
             )
         }

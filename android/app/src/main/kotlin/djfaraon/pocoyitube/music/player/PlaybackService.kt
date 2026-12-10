@@ -98,6 +98,21 @@ class PlaybackService : MediaSessionService() {
         addSession(mediaSession!!)
     }
 
+    // Fase 3.10: no reiniciar el servicio tras una muerte por RAM.
+    // MediaSessionService es START_STICKY: el sistema lo recrea en
+    // segundo plano y el startForeground() de onCreateInner falla con
+    // "mAllowStartForeground false" (el registro lo muestra en cada
+    // reinicio de la app: 21:05:58, 21:47:45, 22:10:55). Sin
+    // reproducción no hay nada que mostrar: el servicio solo debe
+    // vivir cuando la app lo arranca para sonar
+    // (PlayerManager.startPlaybackService). El arranque normal no
+    // cambia: startForegroundService() sigue llegando y onCreate
+    // sigue poniendo el servicio en primer plano.
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        super.onStartCommand(intent, flags, startId)
+        return START_NOT_STICKY
+    }
+
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? =
         mediaSession
 

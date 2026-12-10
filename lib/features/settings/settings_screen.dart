@@ -946,6 +946,12 @@ class _StorageSettingsPage extends ConsumerWidget {
   }
 }
 
+/// Muestra un mensaje sobre el registro: SnackBar si hay
+/// ScaffoldMessenger, diálogo si no (fase 3.10: el fallo de
+/// Compartir quedaba en silencio si el SnackBar no se veía en el
+/// contexto de la hoja de Ajustes, así que el usuario no veía ni
+/// chooser ni aviso). El mensaje dura 5 s para que dé tiempo a
+/// leer el motivo real.
 /// Registros: las rutas EXACTAS donde el host escribe sus logs
 /// (`AppLog` en Kotlin). No hay visor dentro de la app: leerlos
 /// necesita un canal del host (pendiente).
@@ -954,6 +960,31 @@ class _StorageSettingsPage extends ConsumerWidget {
 /// (fase 3.5: el usuario no encontró la carpeta djfaraon en
 /// Android/data). `action_plain.log` es el que hay que mandar si una
 /// rola se cuelga.
+void _showLogMessage(BuildContext context, String message) {
+  final messenger = ScaffoldMessenger.maybeOf(context);
+  if (messenger != null) {
+    messenger.showSnackBar(
+      SnackBar(
+        content: Text(message),
+        duration: const Duration(seconds: 5),
+      ),
+    );
+    return;
+  }
+  showDialog<void>(
+    context: context,
+    builder: (context) => AlertDialog(
+      content: Text(message),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('OK'),
+        ),
+      ],
+    ),
+  );
+}
+
 class _LogsSettingsPage extends ConsumerWidget {
   const _LogsSettingsPage();
 
@@ -985,15 +1016,28 @@ class _LogsSettingsPage extends ConsumerWidget {
           title: 'Compartir registro',
           subtitle: 'Manda action_plain.log por WhatsApp, correo…',
           onTap: () async {
-            final ok = await ref.read(hostChannelProvider).shareLog();
+            final reason = await ref.read(hostChannelProvider).shareLog();
             if (!context.mounted) return;
-            if (!ok) {
-              ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(
-                  content: Text('Aún no hay registro para compartir'),
-                ),
-              );
+            if (reason != null) {
+              _showLogMessage(context, 'No se pudo compartir: $reason');
             }
+          },
+        ),
+        _InfoTile(
+          icon: CupertinoIcons.doc_on_clipboard,
+          title: 'Copiar registro',
+          subtitle:
+              'Copia el registro al portapapeles para pegarlo en el chat',
+          onTap: () async {
+            final text = await ref.read(hostChannelProvider).getLogText();
+            if (!context.mounted) return;
+            if (text == null || text.isEmpty) {
+              _showLogMessage(context, 'Aún no hay registro para copiar');
+              return;
+            }
+            await Clipboard.setData(ClipboardData(text: text));
+            if (!context.mounted) return;
+            _showLogMessage(context, 'Copiado, pégalo en el chat');
           },
         ),
         const _PageNote(

@@ -78,7 +78,27 @@ class PlayerManager(private val context: Context) {
     // resuelve con sus fuentes locales, así que estos headers solo
     // afectan a los streams de YouTube.
     private val streamHttpDataSourceFactory =
-        ClientAwareHttpDataSourceFactory { addStreamBytes(it) }
+        ClientAwareHttpDataSourceFactory(
+            onBytesRead = { addStreamBytes(it) },
+            // Fase 3.10 (instrumentación exo): la duración del open()
+            // dice si la conexión a googlevideo se abre rápido o se
+            // queda colgada (proxy/DNS), y el primer byte separa el
+            // TTFB del goteo del buffer.
+            onOpenMs = { ms ->
+                AppLog.logAction(context, "exo: abrir URL en ${ms}ms (${prepareTitle})")
+            },
+            onFirstByte = {
+                if (firstByteAtMs == 0L && prepareStartedAtMs != 0L) {
+                    firstByteAtMs = System.currentTimeMillis()
+                    val sincePrepare = (firstByteAtMs - prepareStartedAtMs)
+                        .coerceAtLeast(0L)
+                    AppLog.logAction(
+                        context,
+                        "exo: primer byte en ${sincePrepare}ms desde prepare (${prepareTitle})"
+                    )
+                }
+            },
+        )
 
     // Wake lock parcial: la CPU no se duerme a mitad de una rola local en
     // segundo plano; sin esto la reproducción se corta al apagar la pantalla.
@@ -228,8 +248,24 @@ class PlayerManager(private val context: Context) {
     }
 
     private fun resetStreamThroughput() {
+        // Fase 3.10: antes de borrar la medida, guardarla como la
+        // red de la rola ANTERIOR: startupBitrateTier() la usa para
+        // elegir el itag de arranque de la siguiente (ver
+        // playStream). -1 = aún sin medida (menos de 1 s de rola).
+        val kbps = sustainedKbps()
+        if (kbps >= 0) lastSustainedKbps = kbps
         streamBytesSinceStart = 0L
         streamStartedAtMs = System.currentTimeMillis()
+    }
+
+    // Fase 3.10: itag de arranque de la siguiente rola según la red
+    // medida en la anterior (<100 kbps → 139; 100-200 → 140; si no
+    // se sabe o va bien → 251). Lo lee PlayerHost al resolver el
+    // tap, ANTES de llamar a playStream (que resetea la medida).
+    fun startupBitrateTier(): Int = when {
+        lastSustainedKbps in 0L until 100L -> 2
+        lastSustainedKbps in 100L until 200L -> 1
+        else -> 0
     }
 
     // Fase 3.2 (logs): instante en que el reproductor se quedó sin
@@ -247,6 +283,35 @@ class PlayerManager(private val context: Context) {
     private var pendingStartAtMs: Long = 0L
     private var pendingStartTitle: String? = null
     private var pendingStartResolveMs: Long = -1L
+
+    // Fase 3.10 (instrumentación exo): instante del prepare() y del
+    // primer byte del stream. El registro 3.9 muestra "exo 5-13 s"
+    // sin decir si los segundos se van en el primer byte (TTFB de
+    // googlevideo) o en el goteo del buffer: con estas dos marcas el
+    // "sonó en" se parte en prepare → primer byte → READY.
+    private var prepareStartedAtMs: Long = 0L
+    private var prepareTitle: String? = null
+    @Volatile
+    private var firstByteAtMs: Long = 0L
+
+    // Fase 3.10 (arranque barato + subida de calidad): el itag con
+    // el que suena la rola actual (0 = 251, 1 = 140, 2 = 139) y el
+    // ancho sostenido de la rola ANTERIOR. En el registro 3.9 la red
+    // va a ~25-35 kbps sostenidos: el 251 (~160 kbps) no junta los
+    // 800 ms iniciales ni en 5-13 s, mientras el 139 (48 kbps) los
+    // junta en ~1.3 s. La rola siguiente arranca con el itag que la
+    // red anterior aguantó; si la red mejora, se sube a 251 en
+    // caliente (ver maybeUpgradeQuality).
+    private var currentBitrateTier = 0
+    private var lastSustainedKbps = -1L
+    private var qualityUpgradedThisTrack = false
+    private var playingSinceMs = 0L
+
+    // Fase 3.10 (subida de calidad): PlayerHost lo asigna al
+    // conectar. Se invoca cuando la rola arrancó con itag bajo y la
+    // red mejoró: PlayerHost re-resuelve con el 251 y llama a
+    // upgradeCurrentStream para cambiar en el punto exacto.
+    var onQualityUpgradeNeeded: ((videoId: String, positionMs: Long, isVideo: Boolean) -> Unit)? = null
 
     companion object {
         // Fase 3.3: reintentos de re-resolve por rola, y tiempos del
@@ -280,6 +345,10 @@ class PlayerManager(private val context: Context) {
         player.addListener(object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 _state.update { it.copy(isPlaying = isPlaying) }
+                // Fase 3.10: instante desde el que la rola suena de
+                // verdad (ver maybeUpgradeQuality: no subir de itag
+                // antes de llevar 20 s sonando).
+                playingSinceMs = if (isPlaying) System.currentTimeMillis() else 0L
                 if (isPlaying) startTicker() else stopTicker()
                 updatePosition()
             }
@@ -311,11 +380,22 @@ class PlayerManager(private val context: Context) {
                 ) {
                     val totalMs = System.currentTimeMillis() - pendingStartAtMs
                     val resolveMs = pendingStartResolveMs
+                    // Fase 3.10: el split del exo (prepare → primer
+                    // byte → READY). Si el primer byte tardó, el
+                    // cuello es la conexión a googlevideo; si llegó
+                    // rápido y el READY tardó, es el goteo del buffer.
+                    val firstByteMs = if (firstByteAtMs != 0L && prepareStartedAtMs != 0L) {
+                        (firstByteAtMs - prepareStartedAtMs).coerceAtLeast(0L)
+                    } else {
+                        -1L
+                    }
                     AppLog.logAction(
                         context,
                         if (resolveMs >= 0) {
                             "carga: ${pendingStartTitle} sonó en ${totalMs}ms " +
-                                "(URL en ${resolveMs}ms, exo ${totalMs - resolveMs}ms)"
+                                "(URL en ${resolveMs}ms, exo ${totalMs - resolveMs}ms" +
+                                if (firstByteMs >= 0) ", primer byte en ${firstByteMs}ms" else "" +
+                                ")"
                         } else {
                             "carga: ${pendingStartTitle} sonó en ${totalMs}ms"
                         }
@@ -423,6 +503,13 @@ class PlayerManager(private val context: Context) {
         pendingStartAtMs = System.currentTimeMillis()
         pendingStartTitle = tracks[index].title
         pendingStartResolveMs = -1L
+        // Fase 3.10: la cola local arranca con el 251 (tier 0) y sin
+        // subida pendiente; prepare/primer byte para el split del exo.
+        prepareStartedAtMs = System.currentTimeMillis()
+        prepareTitle = tracks[index].title
+        firstByteAtMs = 0L
+        currentBitrateTier = 0
+        qualityUpgradedThisTrack = false
         AppLog.logAction(
             context,
             "player playQueue: ${tracks[index].title} (${tracks.size} en cola)"
@@ -452,7 +539,7 @@ class PlayerManager(private val context: Context) {
         )
     }
 
-    fun playStream(url: String, title: String, channel: String, thumbnail: String, isVideo: Boolean, videoId: String = "", resolveMs: Long = -1) {
+    fun playStream(url: String, title: String, channel: String, thumbnail: String, isVideo: Boolean, videoId: String = "", resolveMs: Long = -1, bitrateTier: Int = 0) {
         val track = PlayerTrack(
             title = title,
             channel = channel,
@@ -476,9 +563,19 @@ class PlayerManager(private val context: Context) {
         }
         pendingStartTitle = title
         pendingStartResolveMs = resolveMs
+        // Fase 3.10: itag de arranque (PlayerHost lo elige según la
+        // red medida en la rola anterior) y marcas de prepare para el
+        // split del exo.
+        currentBitrateTier = bitrateTier
+        qualityUpgradedThisTrack = false
+        prepareStartedAtMs = System.currentTimeMillis()
+        prepareTitle = title
+        firstByteAtMs = 0L
         AppLog.logAction(
             context,
-            "player playStream: $title (${if (isVideo) "video" else "audio"})"
+            "player playStream: $title (${if (isVideo) "video" else "audio"}" +
+                if (bitrateTier > 0) ", arranque itag tier $bitrateTier (red lenta)" else "" +
+                ")"
         )
         originalQueue = listOf(track)
         _state.update { it.copy(queue = listOf(track), current = track, currentIndex = 0, shuffle = false, isLoadingStream = false) }
@@ -548,7 +645,7 @@ class PlayerManager(private val context: Context) {
     // en la posición donde se quedó (la llama el PlayerHost cuando el
     // re-resolve termina bien). Si la rola ya cambió, se descarta: el
     // usuario picó otra cosa mientras se resolvía.
-    fun refreshCurrentStream(videoId: String, url: String, positionMs: Long) {
+    fun refreshCurrentStream(videoId: String, url: String, positionMs: Long, bitrateTier: Int = 0) {
         val state = _state.value
         val index = state.currentIndex
         val current = state.current
@@ -580,10 +677,82 @@ class PlayerManager(private val context: Context) {
         // URL nueva = medida nueva: el ancho sostenido se mide desde
         // este re-resolve, no desde el arranque de la rola.
         resetStreamThroughput()
+        // Fase 3.10: la URL fresca trae su propio itag (el re-resolve
+        // bajó de tier si la red no alcanzaba): si luego la red
+        // mejora, la subida de calidad vuelve a estar disponible.
+        currentBitrateTier = bitrateTier
+        qualityUpgradedThisTrack = false
+        prepareStartedAtMs = System.currentTimeMillis()
+        prepareTitle = track.title
+        firstByteAtMs = 0L
         AppLog.logAction(
             context,
             "stream: re-resuelto, reanudando en ${positionMs}ms (${track.title})"
         )
+        runCatching {
+            player.replaceMediaItem(index, track.toMediaItem(index.toString()))
+            player.seekTo(index, positionMs.coerceAtLeast(0L))
+            player.prepare()
+            player.play()
+        }
+    }
+
+    // Fase 3.10: ¿subir de itag en caliente? Solo si la rola
+    // arrancó barata (139/140) porque la red iba lenta y la red
+    // mejoró de verdad: ≥200 kbps sostenidos, ≥20 s de colchón y
+    // ≥20 s sonando. Una sola vez por rola: el cambio cuesta un
+    // re-buffer, así que no se hace a la primera medida buena (la
+    // red sube y baja por momentos). Si la red sigue lenta, la rola
+    // sigue con el itag bajo y suena bien: la calidad no vale un
+    // trabón. La subida la ejecuta PlayerHost (re-resolve con el
+    // 251) y aterriza en upgradeCurrentStream.
+    private fun maybeUpgradeQuality() {
+        if (currentBitrateTier <= 0 || qualityUpgradedThisTrack) return
+        val current = _state.value.current ?: return
+        if (current.videoId.isBlank() || !current.uri.startsWith("http")) return
+        if (playingSinceMs == 0L ||
+            System.currentTimeMillis() - playingSinceMs < 20_000L
+        ) return
+        val kbps = sustainedKbps()
+        if (kbps < 200L) return
+        val headroomMs = runCatching {
+            player.bufferedPosition - player.currentPosition
+        }.getOrDefault(0L)
+        if (headroomMs < 20_000L) return
+        qualityUpgradedThisTrack = true
+        val position = runCatching { player.currentPosition }.getOrDefault(0L)
+        AppLog.logAction(
+            context,
+            "stream: subiendo a itag 251 (red a ~${kbps} kbps, colchón ${headroomMs / 1000}s)"
+        )
+        onQualityUpgradeNeeded?.invoke(current.videoId, position, current.isVideo)
+    }
+
+    // Fase 3.10: cambio a itag alto en caliente (ver
+    // maybeUpgradeQuality). Igual que refreshCurrentStream pero SIN
+    // el guarda de "ya suena sola" — el cambio ES mientras suena, en
+    // la posición actual: no rebobina ni para la rola más que el
+    // re-buffer del cambio. Si la rola cambió mientras se resolvía,
+    // se descarta (la subida era para la anterior).
+    fun upgradeCurrentStream(videoId: String, url: String, positionMs: Long) {
+        val state = _state.value
+        val index = state.currentIndex
+        val current = state.current
+        if (current == null || current.videoId != videoId || index !in state.queue.indices) {
+            AppLog.logAction(context, "stream: subida descartada, la rola cambió ($videoId)")
+            return
+        }
+        val track = current.copy(uri = url)
+        val queue = state.queue.toMutableList().also { it[index] = track }
+        originalQueue = originalQueue.map { if (it.videoId == videoId) track else it }
+        _state.update { it.copy(queue = queue, current = track) }
+        currentBitrateTier = 0
+        qualityUpgradedThisTrack = true
+        resetStreamThroughput()
+        prepareStartedAtMs = System.currentTimeMillis()
+        prepareTitle = track.title
+        firstByteAtMs = 0L
+        AppLog.logAction(context, "stream: subido a itag 251 en ${positionMs}ms (${track.title})")
         runCatching {
             player.replaceMediaItem(index, track.toMediaItem(index.toString()))
             player.seekTo(index, positionMs.coerceAtLeast(0L))
@@ -862,6 +1031,14 @@ class PlayerManager(private val context: Context) {
         pendingStartAtMs = 0L
         pendingStartTitle = null
         pendingStartResolveMs = -1L
+        // Fase 3.10: limpiar las marcas de la 3.10 (prepare, itag,
+        // subida) para que la siguiente rola empiece limpia.
+        prepareStartedAtMs = 0L
+        prepareTitle = null
+        firstByteAtMs = 0L
+        currentBitrateTier = 0
+        qualityUpgradedThisTrack = false
+        playingSinceMs = 0L
         cancelBufferWatchdog(logResume = false)
         stopTicker()
         player.stop()
@@ -927,6 +1104,9 @@ class PlayerManager(private val context: Context) {
             if (duration != _state.value.durationMs) {
                 _state.update { it.copy(durationMs = duration) }
             }
+            // Fase 3.10: el ticker (500 ms, solo mientras suena) es
+            // el que revisa si la red mejoró para subir de itag.
+            maybeUpgradeQuality()
         }
     }
 
@@ -959,19 +1139,28 @@ class PlayerManager(private val context: Context) {
  */
 private class ClientAwareHttpDataSourceFactory(
     private val onBytesRead: (Int) -> Unit = {},
+    private val onOpenMs: (Long) -> Unit = {},
+    private val onFirstByte: () -> Unit = {},
 ) : DataSource.Factory {
-    override fun createDataSource(): DataSource = ClientAwareHttpDataSource(onBytesRead)
+    override fun createDataSource(): DataSource =
+        ClientAwareHttpDataSource(onBytesRead, onOpenMs, onFirstByte)
 }
 
 private class ClientAwareHttpDataSource(
     private val onBytesRead: (Int) -> Unit = {},
+    private val onOpenMs: (Long) -> Unit = {},
+    private val onFirstByte: () -> Unit = {},
 ) : DataSource {
 
     private var delegate: DataSource? = null
     private var openedUri: Uri? = null
     private val pendingListeners = mutableListOf<TransferListener>()
+    // Fase 3.10: el primer byte se avisa una sola vez por open()
+    // (cada re-resolve abre de nuevo y vuelve a medir).
+    private var firstByteReported = false
 
     override fun open(dataSpec: DataSpec): Long {
+        val openedAt = System.currentTimeMillis()
         val headers = streamClientHeaders(dataSpec.uri.toString())
         val factory = DefaultHttpDataSource.Factory()
             .setUserAgent(headers["User-Agent"] ?: VISIONOS_USER_AGENT)
@@ -980,7 +1169,10 @@ private class ClientAwareHttpDataSource(
         pendingListeners.forEach { created.addTransferListener(it) }
         delegate = created
         openedUri = dataSpec.uri
-        return created.open(dataSpec)
+        firstByteReported = false
+        val result = created.open(dataSpec)
+        onOpenMs(System.currentTimeMillis() - openedAt)
+        return result
     }
 
     override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
@@ -988,7 +1180,16 @@ private class ClientAwareHttpDataSource(
         // Fase 3.6: cada byte que baja del stream cuenta para la
         // velocidad sostenida (ver PlayerManager.sustainedKbps): con
         // ella el watchdog decide si el re-resolve baja de itag.
-        if (n > 0) onBytesRead(n)
+        if (n > 0) {
+            onBytesRead(n)
+            // Fase 3.10: el primer byte leído = la conexión ya entrega
+            // datos (fin del TTFB). Sin esto el "exo 5-13 s" no dice
+            // si la espera es conexión o goteo.
+            if (!firstByteReported) {
+                firstByteReported = true
+                onFirstByte()
+            }
+        }
         return n
     }
 
