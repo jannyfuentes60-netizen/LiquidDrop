@@ -110,13 +110,16 @@ class PlayerManager(private val context: Context) {
         // rellena con más ganas), máximo 120 s (una red buena banca
         // el doble de rola por delante: ~2.4 MB a 160 kbps, nada para
         // el A07), y 5 s tras rebuffer (reanudar con más colchón para
-        // no volver a trabarse a los 3 s). El arranque sigue en 1.5 s.
+        // no volver a trabarse a los 3 s). Fase 3.8: el arranque baja
+        // de 1.5 s a 0.8 s (el tap→sonido medido era 5.4 s y ExoPlayer
+        // se llevaba 2.6 s: el buffer grande 45/120 s solo debe
+        // aplicar a SEGUIR sonando, no a empezar).
         .setLoadControl(
             DefaultLoadControl.Builder()
                 .setBufferDurationsMs(
                     /* minBufferMs */ 45_000,
                     /* maxBufferMs */ 120_000,
-                    /* bufferForPlaybackMs */ 1_500,
+                    /* bufferForPlaybackMs */ 800,
                     /* bufferForPlaybackAfterRebufferMs */ 5_000
                 )
                 .build()
@@ -180,8 +183,13 @@ class PlayerManager(private val context: Context) {
     // Fase 3.6: el cuarto parámetro es la escalera de bitrate del
     // re-resolve (0 = itag normal 251, 1 = bajo 140/139, 2 = mínimo
     // 139/249): lo decide el watchdog con el ancho medido y el número
-    // de intento (ver maybeRefreshStream).
-    var onStreamRefreshNeeded: ((videoId: String, positionMs: Long, isVideo: Boolean, bitrateTier: Int) -> Unit)? = null
+    // de intento (ver maybeRefreshStream). Fase 3.8: el quinto
+    // parámetro dice si el fallo fue un ERROR DURO de ExoPlayer
+    // (fromError=true: la URL está muerta y el reproductor ya se
+    // rindió) o solo un TRABÓN de buffer (false: la URL original
+    // muchas veces se recupera sola y el host NO debe saltar de
+    // inmediato a la siguiente).
+    var onStreamRefreshNeeded: ((videoId: String, positionMs: Long, isVideo: Boolean, bitrateTier: Int, fromError: Boolean) -> Unit)? = null
 
     // Intentos de re-resolve de la rola actual (máx. 3 por rola): si la
     // URL está vencida o googlevideo corta la descarga, 3 re-resolves
@@ -552,6 +560,18 @@ class PlayerManager(private val context: Context) {
             )
             return
         }
+        // Fase 3.8: si la rola YA volvió a sonar sola con la URL vieja
+        // mientras el re-resolve estaba en vuelo, la URL fresca se
+        // descarta: reemplazarla rebobinaría la rola a la posición del
+        // trabón. El re-resolve solo vale si sigue trabada.
+        if (player.playbackState == Player.STATE_READY && player.isPlaying) {
+            streamRefreshInFlight = false
+            AppLog.logAction(
+                context,
+                "stream: re-resuelto pero la rola ya sonaba sola, se descarta ($videoId)"
+            )
+            return
+        }
         val track = current.copy(uri = url)
         val queue = state.queue.toMutableList().also { it[index] = track }
         originalQueue = originalQueue.map { if (it.videoId == videoId) track else it }
@@ -572,9 +592,12 @@ class PlayerManager(private val context: Context) {
         }
     }
 
-    // Fase 3.3: el re-resolve falló (o se acabaron los intentos): se
-    // salta a la siguiente rola, como hacía el error antes. La llama
-    // el PlayerHost cuando el re-resolve no devuelve URL.
+    // Fase 3.3: el re-resolve falló con ERROR DURO de ExoPlayer (o se
+    // acabaron los intentos y lo decide el watchdog): se salta a la
+    // siguiente rola, como hacía el error antes. La llama el
+    // PlayerHost solo cuando fromError=true (3.8): un re-resolve
+    // fallido a media rola por trabón ya NO salta (abortStreamRefresh
+    // + el watchdog reintenta).
     fun skipAfterStreamError() {
         streamRefreshInFlight = false
         AppLog.logAction(context, "stream: re-resolve fallido, se salta a la siguiente")
@@ -613,7 +636,9 @@ class PlayerManager(private val context: Context) {
     // directo al itag bajo sin quemar un intento en el 251 que ya se
     // sabe que no alcanza. La reanudación es en la posición EXACTA
     // capturada aquí (ver refreshCurrentStream): nunca se salta
-    // adelante.
+    // adelante. Fase 3.8: el fromError se deriva del motivo — "error
+    // ..." es un error duro de ExoPlayer, "buffer trabado ..." es
+    // solo un trabón (ver onStreamRefreshNeeded).
     private fun maybeRefreshStream(reason: String): Boolean {
         val track = _state.value.current ?: return false
         if (track.videoId.isBlank() || !track.uri.startsWith("http")) return false
@@ -638,7 +663,7 @@ class PlayerManager(private val context: Context) {
                 "(intento $attempt/$MAX_STREAM_REFRESH_ATTEMPTS, $reason, " +
                 "itag tier $bitrateTier, ancho ~${if (kbps < 0) "?" else "$kbps"} kbps)"
         )
-        callback(track.videoId, position, track.isVideo, bitrateTier)
+        callback(track.videoId, position, track.isVideo, bitrateTier, reason.startsWith("error"))
         return true
     }
 
@@ -649,47 +674,68 @@ class PlayerManager(private val context: Context) {
     // 20 s, que el log del teléfono probó que NUNCA disparaba porque
     // los trabones se resuelven solos en 6-15 s). Si la música
     // vuelve antes, no pasa nada.
+    // Fase 3.8: BUCLE mientras siga en BUFFERING. Antes el watchdog
+    // disparaba UNA vez por entrada en BUFFERING: si el re-resolve
+    // fallaba, el candado se liberaba pero nadie volvía a intentarlo
+    // (la rola se quedaba colgada en silencio hasta que la URL
+    // original se recuperara sola). Ahora, tras un re-resolve
+    // fallido, el bucle espera a que termine y vuelve a intentarlo
+    // con el siguiente intento, hasta agotar los 3: solo entonces se
+    // salta a la siguiente rola. Si la música vuelve en medio, el
+    // bucle sale solo (la condición del while ya no entra).
     private fun startBufferWatchdog() {
         if (bufferWatchdogJob?.isActive == true) return
         if (bufferingSinceMs == 0L) bufferingSinceMs = System.currentTimeMillis()
         val trackTitle = _state.value.current?.title
         bufferWatchdogJob = scope.launch {
-            delay(BUFFER_EMPTY_LOG_MS)
-            if (player.playbackState != Player.STATE_BUFFERING || !player.playWhenReady) {
-                return@launch
-            }
-            val pos = runCatching { player.currentPosition }.getOrDefault(0L)
-            val kbps = sustainedKbps()
-            AppLog.logAction(
-                context,
-                "buffer: vacío ${BUFFER_EMPTY_LOG_MS}ms en ${pos}ms " +
-                    "($trackTitle, ancho ~${if (kbps < 0) "?" else "$kbps"} kbps)"
-            )
-            delay(BUFFER_STUCK_MS - BUFFER_EMPTY_LOG_MS)
-            if (player.playbackState != Player.STATE_BUFFERING || !player.playWhenReady) {
-                return@launch
-            }
-            val pos2 = runCatching { player.currentPosition }.getOrDefault(0L)
-            AppLog.logAction(
-                context,
-                "buffer: trabado ${BUFFER_STUCK_MS}ms en ${pos2}ms ($trackTitle)"
-            )
-            if (streamRefreshInFlight) return@launch
-            if (!maybeRefreshStream("buffer trabado ${BUFFER_STUCK_MS}ms")) {
-                // Sin intentos de re-resolve (3 fallidos) y sigue sin
-                // sonar: mejor saltar a la siguiente que quedarse
-                // colgado en silencio. En locales no hay re-resolve,
-                // así que ahí solo queda el log de arriba.
-                val track = _state.value.current
-                if (track != null && track.videoId.isNotBlank() &&
-                    streamRefreshAttempts >= MAX_STREAM_REFRESH_ATTEMPTS
-                ) {
-                    AppLog.logAction(
-                        context,
-                        "buffer: sin intentos de re-resolve, se salta a la siguiente"
-                    )
-                    skipOrStopAfterError()
+            while (player.playbackState == Player.STATE_BUFFERING && player.playWhenReady) {
+                delay(BUFFER_EMPTY_LOG_MS)
+                if (player.playbackState != Player.STATE_BUFFERING || !player.playWhenReady) {
+                    return@launch
                 }
+                val pos = runCatching { player.currentPosition }.getOrDefault(0L)
+                val kbps = sustainedKbps()
+                AppLog.logAction(
+                    context,
+                    "buffer: vacío ${BUFFER_EMPTY_LOG_MS}ms en ${pos}ms " +
+                        "($trackTitle, ancho ~${if (kbps < 0) "?" else "$kbps"} kbps)"
+                )
+                delay(BUFFER_STUCK_MS - BUFFER_EMPTY_LOG_MS)
+                if (player.playbackState != Player.STATE_BUFFERING || !player.playWhenReady) {
+                    return@launch
+                }
+                val pos2 = runCatching { player.currentPosition }.getOrDefault(0L)
+                AppLog.logAction(
+                    context,
+                    "buffer: trabado ${BUFFER_STUCK_MS}ms en ${pos2}ms ($trackTitle)"
+                )
+                if (streamRefreshInFlight) {
+                    // Un re-resolve sigue en vuelo: esperar a que
+                    // termine y volver a mirar (el bucle re-evalúa).
+                    delay(2_000)
+                    continue
+                }
+                if (!maybeRefreshStream("buffer trabado ${BUFFER_STUCK_MS}ms")) {
+                    // Sin intentos de re-resolve (3 fallidos) y sigue sin
+                    // sonar: mejor saltar a la siguiente que quedarse
+                    // colgado en silencio. En locales no hay re-resolve,
+                    // así que ahí solo queda el log de arriba.
+                    val track = _state.value.current
+                    if (track != null && track.videoId.isNotBlank() &&
+                        streamRefreshAttempts >= MAX_STREAM_REFRESH_ATTEMPTS
+                    ) {
+                        AppLog.logAction(
+                            context,
+                            "buffer: sin intentos de re-resolve, se salta a la siguiente"
+                        )
+                        skipOrStopAfterError()
+                    }
+                    return@launch
+                }
+                // Re-resolve disparado: darle tiempo a que aterrice
+                // (o falle y libere el candado) antes de volver a
+                // mirar; si la música volvió, el while ya no entra.
+                delay(3_000)
             }
         }
     }

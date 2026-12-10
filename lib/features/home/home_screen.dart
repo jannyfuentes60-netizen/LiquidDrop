@@ -441,12 +441,20 @@ class HomeScreen extends ConsumerWidget {
 
   void _openSettings(BuildContext context, WidgetRef ref) {
     HapticFeedback.selectionClick();
+    // Fase 3.8 (Ajustes a pantalla completa, como Mornye): mientras
+    // la hoja está abierta el shell esconde la barra inferior y la
+    // pastilla; al cerrarse vuelven. El `settingsOpen` se lee antes
+    // de mostrar la hoja para que siga válido aunque el widget se
+    // desmonte mientras está abierta.
+    final settingsOpen = ref.read(settingsOpenProvider.notifier);
+    settingsOpen.set(true);
     unawaited(
       showMornyeSheet<void>(
         context,
         glassEnabled: ref.read(glassActuallyEnabledProvider),
-        child: const SettingsSheet(),
-      ),
+        fullScreen: true,
+        child: const SettingsSheet(fullScreen: true),
+      ).then((_) => settingsOpen.set(false)),
     );
   }
 }

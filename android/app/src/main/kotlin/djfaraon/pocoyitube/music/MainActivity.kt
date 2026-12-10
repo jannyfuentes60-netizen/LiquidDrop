@@ -1,6 +1,7 @@
 package djfaraon.pocoyitube.music
 
 import android.app.Dialog
+import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -631,12 +632,23 @@ class MainActivity : FlutterFragmentActivity() {
                 "$packageName.fileprovider",
                 shareFile
             )
+            // Fase 3.8: ClipData con la URI. Antes el intent llevaba
+            // solo EXTRA_STREAM + FLAG_GRANT_READ_URI_PERMISSION y el
+            // registro NO llegaba a Muse (el usuario tuvo que pegarlo
+            // a mano): algunos receptores exigen que la URI vaya
+            // también en ClipData para que el permiso de lectura
+            // aplique. El archivo es la copia real de action_plain.log.
             val intent = Intent(Intent.ACTION_SEND).apply {
                 type = "text/plain"
+                clipData = ClipData.newUri(contentResolver, "registro", uri)
                 putExtra(Intent.EXTRA_STREAM, uri)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
             startActivity(Intent.createChooser(intent, "Compartir registro"))
+            AppLog.logAction(
+                this,
+                "registro: compartido (${shareFile.length()} bytes)"
+            )
             result.success(true)
         } catch (t: Throwable) {
             result.error(

@@ -1572,7 +1572,42 @@ class YoutubeDlRepository(private val context: Context) {
                     else null
                 }
             }
-            line.copy(endMs = end)
+            // Fase 3.8: líneas sin tiempos por palabra (YouTube Music,
+            // transcripción): se sintetizan repartiendo la duración de
+            // la línea entre sus palabras POR LONGITUD, no en partes
+            // iguales (una palabra larga se canta más tiempo que una
+            // corta). Sin esto la línea entera se iluminaba de golpe y
+            // no había barrido por palabra en esas rolas (Dr. Doctor,
+            // 67 líneas wordSync=false). La última palabra toma el
+            // resto para no perder ms por el redondeo entero.
+            val words = if (line.words.isEmpty() && end != null && end > line.startMs) {
+                synthesizeLineWords(line.text, line.startMs, end)
+            } else {
+                line.words
+            }
+            line.copy(endMs = end, words = words)
+        }
+    }
+
+    // Reparte [startMs, endMs) entre las palabras del texto por
+    // LONGITUD de palabra (caracteres): "matraca" (7) dura más del
+    // doble que "la" (2). La última palabra toma el resto para no
+    // perder ms por el redondeo entero.
+    private fun synthesizeLineWords(text: String, startMs: Long, endMs: Long): List<LyricWord> {
+        val parts = text.split(Regex("\\s+")).filter { it.isNotEmpty() }
+        if (parts.isEmpty()) return emptyList()
+        val total = parts.sumOf { it.length }.toLong()
+        if (total <= 0L) return emptyList()
+        val duration = endMs - startMs
+        var cursor = startMs
+        return parts.mapIndexed { index, word ->
+            val span = if (index == parts.lastIndex) {
+                endMs - cursor
+            } else {
+                duration * word.length / total
+            }
+            val wordEnd = (cursor + span).coerceAtLeast(cursor + 1)
+            LyricWord(word, cursor, wordEnd).also { cursor = wordEnd }
         }
     }
 
@@ -2689,8 +2724,10 @@ class YoutubeDlRepository(private val context: Context) {
         bitrateTier: Int = 0,
     ): String? {
         // Acepta una URL si pasa el probe; la guarda en caché y la devuelve.
-        fun accept(url: String): String? {
-            if (!probeStreamUrl(url, isVideo)) return null
+        // Con probe=false se acepta sin comprobar (solo para URLs que se
+        // acaban de mintear en el resolve: ver InnerTubeX, fase 3.8).
+        fun accept(url: String, probe: Boolean = true): String? {
+            if (probe && !probeStreamUrl(url, isVideo)) return null
             synchronized(streamCache) {
                 streamCache[cacheKey] = CachedStream(url, now)
             }
@@ -2699,21 +2736,34 @@ class YoutubeDlRepository(private val context: Context) {
 
         // 1) InnerTubeX (v1.9, solo audio): el extractor de
         // BitChord — cliente, cifrado y PO tokens en proceso,
-        // sin Python. Si da URL directa pasa por el probe igual
-        // que las demás; si falla o no da URL, cae a la
+        // sin Python. Si da URL directa se acepta sin probe
+        // (3.8: recién minteada); si falla o no da URL, cae a la
         // rotación de siempre. El video no pasa por aquí (el
         // extractor separa video y audio y el reproductor toca
         // una sola URL: el video quedaría sin sonido).
-        // Fase 3.6: con itag bajo se salta InnerTubeX (su extractor
-        // pide siempre AudioQuality.HIGH = el mejor itag) y se va
-        // directo a los clientes player con la preferencia baja.
-        if (!isVideo && videoId != null && bitrateTier == 0) {
+        // Fase 3.8: SIEMPRE se intenta primero, también en el
+        // re-resolve con itag bajo. Antes, la 3.6 lo saltaba con
+        // tier>0 y el re-resolve caía directo en los clientes
+        // player, que YouTube marca como bot con LOGIN_REQUIRED
+        // y fallan siempre: 3 re-resolves fallidos en el registro,
+        // trabones de 14.6 s, 14.1 s y 32.8 s. Un HIGH que suena
+        // vale más que un tier 2 que no llega. El tier solo manda
+        // si InnerTubeX falla y se cae a los clientes player /
+        // yt-dlp. La URL de InnerTubeX NO pasa por el probe: se
+        // acaba de mintear hace segundos y el probe cobra un
+        // round-trip entero en una conexión lenta y errática
+        // (5.6 s medidos en el teléfono para 4 KB, Dr. Doctor).
+        // Si la URL fallara al sonar, ExoPlayer da error y el
+        // watchdog re-resuelve: el probe ya no es el único guarda.
+        // Los clientes player y yt-dlp sí siguen con probe (sus
+        // URLs no son frescas).
+        if (!isVideo && videoId != null) {
             val xOutcome = runCatching {
                 resolveViaInnerTubeX(videoId)
             }.getOrNull()
             when (xOutcome) {
                 is PlayerOutcome.Url -> {
-                    accept(xOutcome.url)?.let { return it }
+                    accept(xOutcome.url, probe = false)?.let { return it }
                     AppLog.logAction(
                         context,
                         "innertubeX URL no pasó el probe, cae a la rotación"

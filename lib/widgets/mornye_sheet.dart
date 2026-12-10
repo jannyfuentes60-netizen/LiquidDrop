@@ -23,10 +23,17 @@ import 'mornye_chrome.dart';
 /// llamador trae su propio `MornyeSheetHandle` (salvo
 /// `showUpNextSheet`, que aún no tiene — pendiente fuera de este
 /// frente).
+///
+/// Fase 3.8 — `fullScreen: true` (Ajustes, como Mornye): hoja a
+/// pantalla completa, sin márgenes laterales ni radio, pegada a los
+/// bordes; el contenido sigue siendo el que trae el llamador. La
+/// barra inferior y la pastilla las esconde el shell mientras la
+/// hoja está abierta (`settingsOpenProvider`), no esta función.
 Future<T?> showMornyeSheet<T>(
   BuildContext context, {
   required Widget child,
   bool glassEnabled = true,
+  bool fullScreen = false,
 }) {
   return showModalBottomSheet<T>(
     context: context,
@@ -50,6 +57,20 @@ Future<T?> showMornyeSheet<T>(
       reverseCurve: SpringCurve.of(MornyeSprings.fast.description),
     ),
     builder: (context) {
+      if (fullScreen) {
+        return SizedBox(
+          height: MediaQuery.sizeOf(context).height,
+          child: MornyeGlass.navigation(
+            radius: 0,
+            refracts: false,
+            blurEnabled: glassEnabled,
+            child: Material(
+              color: Colors.transparent,
+              child: SafeArea(top: false, child: child),
+            ),
+          ),
+        );
+      }
       return Padding(
         padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
         // 90 fps: una hoja es una superficie grande; el lente

@@ -89,6 +89,20 @@ android {
             // Firma fija explícita (ver fixedRelease arriba). Antes
             // usaba la config "debug" de AGP y el run #101 firmó el
             // release con un certificado autogenerado distinto.
+            // Fase 3.8: R8 APAGADO a propósito (igual que la app
+            // Kotlin: isMinifyEnabled = false). El plugin de Flutter
+            // prende R8 en release por defecto (FlutterPlugin.kt) y
+            // sin reglas de keep rompe el init de Chaquopy/yt-dlp:
+            // `ExceptionInInitializerError: class ta is not a
+            // concrete class` en CADA arranque (el registro del
+            // teléfono lo trae 3 veces, idéntico) — el motor era el
+            // plan B muerto del resolve. El APK ya pesa 227 MB
+            // (Python + ffmpeg): lo que R8 recorta del código Kotlin
+            // no pesa. Si algún día se vuelve a prender R8, hay que
+            // verificar que `motor yt-dlp: listo` siga saliendo en
+            // el registro del teléfono.
+            isMinifyEnabled = false
+            isShrinkResources = false
             val fixedKeystore = File(System.getProperty("user.home"), ".android/debug.keystore")
             if (fixedKeystore.exists()) {
                 signingConfig = signingConfigs.getByName("fixedRelease")

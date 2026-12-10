@@ -46,6 +46,14 @@ class PlayerHost(
     private val context: Context,
     private val container: djfaraon.pocoyitube.music.AppContainer,
 ) {
+    companion object {
+        // Fase 3.8 (prefetch): colchón de buffer que debe tener la
+        // rola que suena antes de gastar red en la cola (15 s por
+        // delante) y tope de espera por ese colchón (90 s).
+        private const val BUFFER_HEADROOM_MS = 15_000L
+        private const val BUFFER_HEADROOM_TIMEOUT_MS = 90_000L
+    }
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val playerManager: PlayerManager get() = container.playerManager
     private val repo: YoutubeDlRepository get() = container.youtubeDlRepository
@@ -85,8 +93,11 @@ class PlayerHost(
         // Fase 3.6: el cuarto parámetro es la escalera de bitrate
         // (0 = 251, 1 = 140/139, 2 = 139/249), decidida por el
         // watchdog con el ancho medido y el número de intento.
-        playerManager.onStreamRefreshNeeded = { videoId, positionMs, isVideo, bitrateTier ->
-            refreshCurrentStream(videoId, positionMs, isVideo, bitrateTier)
+        // Fase 3.8: el quinto (fromError) dice si fue un error duro
+        // de ExoPlayer (la URL está muerta) o solo un trabón de
+        // buffer (la URL original muchas veces se recupera sola).
+        playerManager.onStreamRefreshNeeded = { videoId, positionMs, isVideo, bitrateTier, fromError ->
+            refreshCurrentStream(videoId, positionMs, isVideo, bitrateTier, fromError)
         }
     }
 
@@ -254,16 +265,27 @@ class PlayerHost(
         val queuedIds = playerManager.state.value.queue.map { it.videoId }.toSet()
         val pending = items.filter { it.id !in queuedIds }
         if (pending.isEmpty()) return
-        val semaphore = Semaphore(3)
+        // Fase 3.8: el prefetch mataba de hambre a la rola que suena
+        // (14 resolves con probe en paralelo tras el tap mientras la
+        // rola actual descargaba a ~30 kbps; el Opus 251 pide ~160).
+        // Ahora solo las 2 siguientes se resuelven al momento; a
+        // partir de la tercera, cada una espera a que la rola que
+        // suena tenga colchón (≥15 s de buffer por delante) y se
+        // resuelven de una en una. La rola que suena manda; la cola
+        // puede esperar.
+        val seedVideoId = playerManager.state.value.current?.videoId.orEmpty()
+        val gatedSemaphore = Semaphore(1)
         coroutineScope {
             val deferreds = mutableListOf<Deferred<String?>>()
-            deferreds += async {
-                if (playerManager.state.value.current == null) null
-                else repo.resolveStreamUrl(pending.first(), isVideo).getOrNull()
-            }
-            pending.drop(1).forEach { track ->
+            pending.forEachIndexed { index, track ->
                 deferreds += async {
-                    semaphore.withPermit {
+                    if (index >= 2) {
+                        gatedSemaphore.withPermit {
+                            if (!awaitBufferHeadroom(seedVideoId)) return@async null
+                            if (playerManager.state.value.current == null) null
+                            else repo.resolveStreamUrl(track, isVideo).getOrNull()
+                        }
+                    } else {
                         if (playerManager.state.value.current == null) null
                         else repo.resolveStreamUrl(track, isVideo).getOrNull()
                     }
@@ -281,6 +303,34 @@ class PlayerHost(
                     isVideo, track.id
                 )
             }
+        }
+    }
+
+    // Espera a que la rola que suena (seedVideoId) tenga colchón de
+    // buffer (≥15 s por delante) antes de gastar red en prefetch.
+    // Devuelve false si se acabó la rola, se paró la reproducción,
+    // cambió la rola que suena (este tail ya no vale) o pasaron 90 s
+    // sin colchón (la cola no se queda muerta para siempre: se sigue
+    // de todos modos). En locales no hay red que pelear: true.
+    private suspend fun awaitBufferHeadroom(seedVideoId: String): Boolean {
+        if (seedVideoId.isBlank()) return true
+        val started = System.currentTimeMillis()
+        while (true) {
+            val current = playerManager.state.value.current ?: return false
+            if (current.videoId != seedVideoId) return false
+            val aheadMs = runCatching {
+                playerManager.player.bufferedPosition -
+                    playerManager.player.currentPosition
+            }.getOrDefault(0L)
+            if (aheadMs >= BUFFER_HEADROOM_MS) return true
+            if (System.currentTimeMillis() - started > BUFFER_HEADROOM_TIMEOUT_MS) {
+                AppLog.logAction(
+                    context,
+                    "prefetch: sin colchón en 90 s, se sigue de todos modos"
+                )
+                return true
+            }
+            delay(1_000)
         }
     }
 
@@ -409,16 +459,25 @@ class PlayerHost(
     // Fase 3.3: re-resolve de la rola actual tras error o cuelgue a
     // media rola. La caché se invalida ANTES de resolver (si no, el
     // re-resolve devolvería la misma URL muerta) y se reanuda en la
-    // posición donde se quedó. Si el re-resolve falla, el reproductor
-    // salta a la siguiente rola (comportamiento viejo del error).
-    // Si el usuario ya picó otra rola, el resultado se descarta.
+    // posición donde se quedó. Si el usuario ya picó otra rola, el
+    // resultado se descarta.
     // Fase 3.6: bitrateTier es la escalera de itag (0 = 251, 1 =
     // 140/139, 2 = 139/249) que decide el watchdog.
+    // Fase 3.8: si el re-resolve FALLA a media rola por trabón
+    // (fromError=false), NO se salta de inmediato a la siguiente:
+    // la URL original muchas veces se recupera sola (el registro
+    // muestra reanudaciones de 6-15 s) y el watchdog en bucle
+    // reintenta con el siguiente intento; solo se libera el candado
+    // (abortStreamRefresh). Solo se salta si el fallo fue un ERROR
+    // DURO de ExoPlayer (fromError=true: la URL está muerta, el
+    // reproductor ya se rindió) o si se acabaron los 3 intentos
+    // (eso lo decide el watchdog, no aquí).
     private fun refreshCurrentStream(
         videoId: String,
         positionMs: Long,
         isVideo: Boolean,
         bitrateTier: Int = 0,
+        fromError: Boolean = false,
     ) {
         val generation = streamGeneration
         scope.launch {
@@ -453,7 +512,14 @@ class PlayerHost(
                 },
                 onFailure = { error ->
                     AppLog.logAction(context, "stream: re-resolve FALLO: ${error.message}")
-                    playerManager.skipAfterStreamError()
+                    if (fromError) {
+                        playerManager.skipAfterStreamError()
+                    } else {
+                        // Trabón, no error duro: no saltar. El
+                        // watchdog en bucle reintentará (o la URL
+                        // original se recuperará sola).
+                        playerManager.abortStreamRefresh()
+                    }
                 }
             )
         }

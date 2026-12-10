@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
@@ -72,6 +73,17 @@ import '../../widgets/mornye_sheet.dart';
 ///   alimenta un `Ticker` a vsync (un `ValueNotifier`), no la línea
 ///   activa: el barrido corre a la frecuencia del display (hasta
 ///   120 Hz), no a 20 fps de un timer de 50 ms.
+/// * **Offset de sincronía** (fase 3.8, `lyricsOffsetMsProvider`):
+///   la letra va ATRASADA respecto a la voz (veredicto del usuario
+///   2026-12-09): el resaltado llega después de lo que canta. La
+///   causa principal es el offset constante del proveedor (YTM/lrc
+///   temporizan contra el máster de estudio); el muestreo de posición
+///   (~250 ms + latencia del canal) suma como mucho ~100 ms. El
+///   usuario lo corrige a mano en ⋯ → Sincronía (−2 s a +2 s en
+///   pasos de 0.1 s, persistido): + adelanta la letra, − la atrasa.
+///   Se aplica solo en el RELOJ (`_anchor`/`_onSweepTick` y el
+///   timer de líneas reciben la posición efectiva), nunca en los
+///   tiempos del proveedor ni en el seek por tap.
 /// * **Barrido por palabra con clip** (no máscara de gradiente): UNA
 ///   sola maquetación de la línea (el mismo `TextPainter` que el texto
 ///   base, con el estilo brillante) pintada por encima, recortada a las
@@ -166,6 +178,16 @@ class _SyncedLyricsViewState extends ConsumerState<SyncedLyricsView>
   bool _anchorPlaying = false;
   double _anchorSpeed = 1.0;
 
+  /// Offset de sincronía de la letra (ms, `lyricsOffsetMsProvider`):
+  /// + adelanta la letra, − la atrasa. Se aplica solo en el RELOJ
+  /// (ver `_anchor`/`_onSweepTick`), nunca en los tiempos del
+  /// proveedor ni en el seek por tap (que usa el tiempo real de la
+  /// línea). `_lastAppliedOffsetMs` detecta el cambio en `build`
+  /// para re-anclar al momento sin esperar al siguiente reporte
+  /// del host (~250 ms).
+  int _lyricsOffsetMs = 0;
+  int _lastAppliedOffsetMs = 0;
+
   @override
   void initState() {
     super.initState();
@@ -179,7 +201,8 @@ class _SyncedLyricsViewState extends ConsumerState<SyncedLyricsView>
   void _onSweepTick(Duration _) {
     if (!_anchorPlaying) return;
     final elapsed = DateTime.now().difference(_anchorTime).inMilliseconds;
-    final next = _anchorMs + (elapsed * _anchorSpeed).round();
+    final next =
+        _anchorMs + (elapsed * _anchorSpeed).round() + _lyricsOffsetMs;
     if (next != _clock.value) _clock.value = next;
   }
 
@@ -231,13 +254,36 @@ class _SyncedLyricsViewState extends ConsumerState<SyncedLyricsView>
     // La velocidad nunca es 0 en el host (0.5–2.0), pero sin esta
     // guarda una división por cero tumbaría el timer de líneas.
     _anchorSpeed = speed <= 0 ? 1.0 : speed;
-    _clock.value = positionMs;
+    // Fase 3.8 (offset de sincronía): el reloj de la letra lleva la
+    // posición + offset (+ adelanta la letra, − la atrasa). El ancla
+    // guarda la posición REAL; el offset solo mueve el reloj que
+    // leen el barrido y el timer de líneas. El seek por tap usa el
+    // tiempo real de la línea (sin offset).
+    _clock.value = positionMs + _lyricsOffsetMs;
     // El ticker del barrido solo corre mientras suena: en pausa no
     // hay nada que barrer y no se gasta CPU a 120 Hz en vano.
     if (playing) {
       if (!_sweepTicker.isActive) _sweepTicker.start();
     } else {
       if (_sweepTicker.isActive) _sweepTicker.stop();
+    }
+  }
+
+  /// Re-ancla el reloj con el offset actual y reprograma la línea
+  /// activa (al cambiar el offset o al adoptarlo por primera vez).
+  /// Se llama desde post-frame: `_setActiveLine` hace setState y
+  /// nunca debe correr dentro de `build`.
+  void _reanchorWithOffset() {
+    final rawNow = _anchorPlaying
+        ? _anchorMs +
+              (DateTime.now().difference(_anchorTime).inMilliseconds *
+                      _anchorSpeed)
+                  .round()
+        : _anchorMs;
+    _anchor(rawNow, _anchorPlaying, _anchorSpeed);
+    if (_lines.isNotEmpty) {
+      _setActiveLine(_activeIndexFor(_lines, _clock.value), _clock.value);
+      _scheduleNextLine(_clock.value);
     }
   }
 
@@ -416,20 +462,38 @@ class _SyncedLyricsViewState extends ConsumerState<SyncedLyricsView>
       _anchor(next.positionMs, next.isPlaying, next.playbackSpeed);
       if (!_hasTiming(_lines)) return;
       _hasStarted = _hasStarted || next.isPlaying || next.positionMs > 0;
+      // Fase 3.8: el timer de líneas y la línea activa usan la
+      // posición EFECTIVA (cruda + offset), igual que el reloj del
+      // barrido; con la cruda, la línea cambiaría en el límite
+      // original mientras el barrido ya va adelantado/atrasado.
+      final effectiveMs = next.positionMs + _lyricsOffsetMs;
       if (next.isPlaying && !next.isLoadingStream && !next.isBuffering) {
-        _scheduleNextLine(next.positionMs);
+        _scheduleNextLine(effectiveMs);
       } else {
         // En pausa o cargando no hay timer (Mornye); al reanudar, el
         // siguiente reporte lo rearma. La línea queda donde estaba.
         _lineBoundaryTimer?.cancel();
         if (wasPlaying != next.isPlaying) {
           _setActiveLine(
-            _activeIndexFor(_lines, next.positionMs),
-            next.positionMs,
+            _activeIndexFor(_lines, effectiveMs),
+            effectiveMs,
           );
         }
       }
     });
+    // Fase 3.8: offset de sincronía (⋯ → Sincronía). Al cambiar, el
+    // reloj se re-ancla en post-frame con el offset nuevo y se
+    // reprograma la línea activa: el cambio se ve al momento, sin
+    // esperar al siguiente reporte del host (~250 ms).
+    final lyricsOffsetMs = ref.watch(lyricsOffsetMsProvider);
+    if (lyricsOffsetMs != _lastAppliedOffsetMs) {
+      _lastAppliedOffsetMs = lyricsOffsetMs;
+      _lyricsOffsetMs = lyricsOffsetMs;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        _reanchorWithOffset();
+      });
+    }
     final lyricsAsync = ref.watch(
       lyricsProvider((
         videoId: widget.videoId,
@@ -661,6 +725,79 @@ class _SyncedLyricsViewState extends ConsumerState<SyncedLyricsView>
         children: <Widget>[
           const MornyeSheetHandle(),
           const SizedBox(height: 8),
+          // Fase 3.8: Sincronía de la letra. La letra va ATRASADA
+          // respecto a la voz (el resaltado llega después de lo que
+          // canta): + la adelanta, − la atrasa, en pasos de 0.1 s,
+          // de −2 s a +2 s, persistido. El valor se ve al momento
+          // (el reloj se re-ancla al cambiar).
+          Consumer(
+            builder: (context, ref, _) {
+              final offsetMs = ref.watch(lyricsOffsetMsProvider);
+              final notifier = ref.read(lyricsOffsetMsProvider.notifier);
+              return Padding(
+                padding: const EdgeInsets.fromLTRB(20, 4, 20, 8),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    Text(
+                      'Sincronía de la letra',
+                      style: TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.w600,
+                        color: Theme.of(context).colorScheme.onSurface,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      'Si la letra va atrasada, súbela (+). '
+                      'Si va adelantada, bájala (−).',
+                      style: TextStyle(
+                        fontSize: 13,
+                        color: Theme.of(
+                          context,
+                        ).colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: <Widget>[
+                        _OffsetStepButton(
+                          icon: CupertinoIcons.minus,
+                          onTap: () => notifier.set(offsetMs - 100),
+                        ),
+                        const SizedBox(width: 20),
+                        SizedBox(
+                          width: 72,
+                          child: Text(
+                            formatLyricsOffset(offsetMs),
+                            textAlign: TextAlign.center,
+                            style: const TextStyle(
+                              fontSize: 17,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 20),
+                        _OffsetStepButton(
+                          icon: CupertinoIcons.plus,
+                          onTap: () => notifier.set(offsetMs + 100),
+                        ),
+                      ],
+                    ),
+                    if (offsetMs != 0)
+                      Center(
+                        child: TextButton(
+                          onPressed: notifier.reset,
+                          child: const Text('Restablecer (0.0 s)'),
+                        ),
+                      ),
+                  ],
+                ),
+              );
+            },
+          ),
           MornyeMenuRow(
             icon: Icons.copy,
             label: 'Copiar letra',
@@ -698,6 +835,39 @@ class _SyncedLyricsViewState extends ConsumerState<SyncedLyricsView>
             },
           ),
         ],
+      ),
+    );
+  }
+}
+
+/// Formato del offset de sincronía: "+0.3 s", "0.0 s", "-0.3 s".
+String formatLyricsOffset(int ms) {
+  final seconds = ms / 1000;
+  final sign = ms > 0 ? '+' : '';
+  return '$sign${seconds.toStringAsFixed(1)} s';
+}
+
+/// Botón redondo −/+ del control de sincronía.
+class _OffsetStepButton extends StatelessWidget {
+  const _OffsetStepButton({required this.icon, required this.onTap});
+
+  final IconData icon;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: Theme.of(context).colorScheme.surfaceContainerHighest,
+      shape: const CircleBorder(),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        customBorder: const CircleBorder(),
+        child: SizedBox(
+          width: 40,
+          height: 40,
+          child: Icon(icon, size: 18),
+        ),
       ),
     );
   }

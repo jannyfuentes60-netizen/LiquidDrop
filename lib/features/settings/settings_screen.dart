@@ -81,12 +81,18 @@ class SettingsScreen extends StatelessWidget {
 /// desplazable ([SettingsContent] es un `ListView` dentro del
 /// `Expanded`), así que el arrastre hacia abajo de la hoja funciona.
 class SettingsSheet extends ConsumerWidget {
-  const SettingsSheet({super.key});
+  const SettingsSheet({super.key, this.fullScreen = false});
+
+  /// Fase 3.8: a pantalla completa (como Mornye) la hoja ocupa toda
+  /// la altura disponible; en 0.78 se dejaría un hueco del 22% abajo.
+  final bool fullScreen;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     return SizedBox(
-      height: MediaQuery.sizeOf(context).height * 0.78,
+      height: fullScreen
+          ? double.infinity
+          : MediaQuery.sizeOf(context).height * 0.78,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
@@ -781,8 +787,9 @@ class _PlaybackSettingsPage extends ConsumerWidget {
 
 /// Letra: los 5 proveedores reales del host (`fetchLyrics` en
 /// `YoutubeDlRepository.kt`: en paralelo, gana el primero con tiempos
-/// por palabra). No hay ajustes de letra guardados (tamaño del texto,
-/// desenfoque, desfase): están pendientes.
+/// por palabra). El desfase de sincronía se ajusta en el reproductor
+/// (⋯ → Sincronía de la letra, fase 3.8); el tamaño del texto y el
+/// desenfoque siguen pendientes.
 class _LyricsSettingsPage extends StatelessWidget {
   const _LyricsSettingsPage();
 
@@ -805,8 +812,9 @@ class _LyricsSettingsPage extends StatelessWidget {
         _InfoTile(title: 'InnerTubeX', subtitle: 'Transcripción del video'),
         _PageNote(
           text:
-              'Aún no hay ajustes de letra (tamaño del texto, desenfoque, '
-              'desfase): están pendientes.',
+              'El desfase de sincronía se ajusta en el reproductor, en '
+              '⋯ → Sincronía de la letra. El tamaño del texto y el '
+              'desenfoque siguen pendientes.',
         ),
       ],
     );

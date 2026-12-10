@@ -256,7 +256,13 @@ class _ShellState extends ConsumerState<_Shell>
         onNotification: _chrome.handleScroll,
         child: widget.navigationShell,
       ),
-      bottomNavigationBar: AnimatedBuilder(
+      // Fase 3.8: Ajustes a pantalla completa (como Mornye) — sin
+      // barra inferior ni pastilla del mini-reproductor mientras la
+      // hoja de Ajustes está abierta. La pastilla vive DENTRO de
+      // MornyeBottomBar, así que esconder la barra esconde ambas.
+      bottomNavigationBar: ref.watch(settingsOpenProvider)
+          ? null
+          : AnimatedBuilder(
         animation: _dip,
         builder: (context, child) {
           // Dip de la pastilla al aterrizar la portada: baja lo que el
