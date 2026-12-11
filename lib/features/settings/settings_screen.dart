@@ -11,6 +11,7 @@ import '../../widgets/mornye_sheet.dart';
 import '../player/audio_output_sheet.dart';
 import '../update/update_controller.dart';
 import 'appearance_screen.dart';
+import 'mornye_server_screen.dart';
 import 'profile_screen.dart';
 import 'settings_layout.dart';
 
@@ -121,9 +122,9 @@ class SettingsSheet extends ConsumerWidget {
                       ),
                     ),
                     Material(
-                      color: Theme.of(
-                        routeContext,
-                      ).colorScheme.surfaceContainerHighest,
+                      color: Theme.of(routeContext)
+                          .colorScheme
+                          .surfaceContainerHighest,
                       shape: const CircleBorder(),
                       clipBehavior: Clip.antiAlias,
                       child: InkWell(
@@ -315,6 +316,13 @@ class _SettingsContentState extends ConsumerState<SettingsContent> {
           title: 'Descargar',
           subtitle: 'Calidades y descargas',
           page: _DownloadSettingsPage(),
+        ),
+        const _Category(
+          icon: CupertinoIcons.cloud,
+          color: Colors.teal,
+          title: 'Servidor Mornye',
+          subtitle: 'FLAC real desde tu servidor (Tidal, Qobuz…)',
+          page: MornyeServerScreen(),
         ),
       ],
       <_Category>[
@@ -599,9 +607,7 @@ class _SubPage extends StatelessWidget {
             // (como Descargar) se extiende hasta el final para que la
             // última fila se pueda ver completa, sin recortar nada.
             padding: const EdgeInsets.only(top: 8, bottom: 96),
-            sliver: SliverList(
-              delegate: SliverChildListDelegate(children),
-            ),
+            sliver: SliverList(delegate: SliverChildListDelegate(children)),
           ),
         ],
       ),
@@ -739,10 +745,7 @@ class _LyricsSettingsPage extends StatelessWidget {
               title: 'YouTube Music',
               subtitle: 'Letra de YouTube Music',
             ),
-            _InfoTile(
-              title: 'InnerTubeX',
-              subtitle: 'Transcripción del video',
-            ),
+            _InfoTile(title: 'InnerTubeX', subtitle: 'Transcripción del video'),
           ],
         ),
         SettingsNote(
@@ -899,10 +902,7 @@ void _showLogMessage(BuildContext context, String message) {
   final messenger = ScaffoldMessenger.maybeOf(context);
   if (messenger != null) {
     messenger.showSnackBar(
-      SnackBar(
-        content: Text(message),
-        duration: const Duration(seconds: 5),
-      ),
+      SnackBar(content: Text(message), duration: const Duration(seconds: 5)),
     );
     return;
   }
@@ -941,8 +941,7 @@ class _LogsSettingsPage extends ConsumerWidget {
             ),
             const _InfoTile(
               title: 'action_plain.log',
-              subtitle:
-                  'Android/data/djfaraon.pocoyitube.music/files/action_plain.log',
+              subtitle: 'Android/data/djfaraon.pocoyitube.music/files/action_plain.log',
             ),
             const _InfoTile(
               title: 'startup.log',

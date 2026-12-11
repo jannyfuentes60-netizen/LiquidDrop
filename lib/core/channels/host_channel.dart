@@ -24,7 +24,7 @@ import '../models/media.dart';
 /// ExoPlayer en nativo; Dart solo pide y muestra.
 class HostChannel {
   HostChannel({MethodChannel? methodChannel})
-      : _methods = methodChannel ?? const MethodChannel(hostChannelName) {
+    : _methods = methodChannel ?? const MethodChannel(hostChannelName) {
     _methods.setMethodCallHandler((call) async {
       if (call.method == 'onShareUrl') {
         final url = call.arguments as String?;
@@ -100,8 +100,10 @@ class HostChannel {
     };
   }
 
-  Future<String?> resolveStreamUrl(MediaItem media,
-      {bool isVideo = false}) async {
+  Future<String?> resolveStreamUrl(
+    MediaItem media, {
+    bool isVideo = false,
+  }) async {
     final result = await _call<Map<Object?, Object?>>(
       'resolveStreamUrl',
       <String, dynamic>{...media.toJson(), 'isVideo': isVideo},
@@ -120,11 +122,9 @@ class HostChannel {
   /// Máx. 3 rolas, 256 KB cada una: el host acota, pero Dart tampoco
   /// manda más.
   Future<void> prebufferVisible(List<MediaItem> items) => _call<void>(
-        'prebufferVisible',
-        <String, dynamic>{
-          'items': items.map((item) => item.toJson()).toList(),
-        },
-      );
+    'prebufferVisible',
+    <String, dynamic>{'items': items.map((item) => item.toJson()).toList()},
+  );
 
   Future<List<HomeSection>> getHomeSections() async {
     final result = await _call<List<Object?>>('getHomeSections');
@@ -159,10 +159,8 @@ class HostChannel {
     }).toList();
   }
 
-  Future<void> setHomeLayout(List<String> ids) => _call<void>(
-        'setHomeLayout',
-        <String, dynamic>{'ids': ids},
-      );
+  Future<void> setHomeLayout(List<String> ids) =>
+      _call<void>('setHomeLayout', <String, dynamic>{'ids': ids});
 
   Future<List<MediaItem>> fetchAutoplay(String videoId) async {
     final result = await _call<List<Object?>>(
@@ -183,15 +181,12 @@ class HostChannel {
     List<MediaItem> queue = const <MediaItem>[],
     bool fromSearch = false,
   }) async {
-    await _call<void>(
-      'playStream',
-      <String, dynamic>{
-        ...media.toJson(),
-        'isVideo': isVideo,
-        'queue': queue.map((item) => item.toJson()).toList(),
-        'fromSearch': fromSearch,
-      },
-    );
+    await _call<void>('playStream', <String, dynamic>{
+      ...media.toJson(),
+      'isVideo': isVideo,
+      'queue': queue.map((item) => item.toJson()).toList(),
+      'fromSearch': fromSearch,
+    });
   }
 
   Future<void> togglePlay() => _call<void>('togglePlay');
@@ -201,14 +196,10 @@ class HostChannel {
   Future<void> previous() => _call<void>('previous');
   Future<void> cycleRepeatMode() => _call<void>('cycleRepeatMode');
   Future<void> toggleShuffle() => _call<void>('toggleShuffle');
-  Future<void> setPlaybackSpeed(double speed) => _call<void>(
-        'setPlaybackSpeed',
-        <String, dynamic>{'speed': speed},
-      );
-  Future<void> setVolume(double volume) => _call<void>(
-        'setVolume',
-        <String, dynamic>{'volume': volume},
-      );
+  Future<void> setPlaybackSpeed(double speed) =>
+      _call<void>('setPlaybackSpeed', <String, dynamic>{'speed': speed});
+  Future<void> setVolume(double volume) =>
+      _call<void>('setVolume', <String, dynamic>{'volume': volume});
   Future<void> playAt(int index) =>
       _call<void>('playAt', <String, dynamic>{'index': index});
   Future<void> toggleLike() => _call<void>('toggleLike');
@@ -237,11 +228,10 @@ class HostChannel {
 
   /// Stream del estado del reproductor (lo emite el ticker nativo, ~250 ms).
   Stream<PlayerState> get playerStateStream =>
-      const EventChannel(playerStateChannelName)
-          .receiveBroadcastStream()
-          .map((event) => PlayerState.fromJson(
-                _deepCast(event) as Map<String, dynamic>,
-              ));
+      const EventChannel(playerStateChannelName).receiveBroadcastStream().map(
+        (event) =>
+            PlayerState.fromJson(_deepCast(event) as Map<String, dynamic>),
+      );
 
   // ---- Descargas (DownloadManager en Kotlin) ----
 
@@ -253,13 +243,15 @@ class HostChannel {
   /// registro. Se lee justo después de llamar a [startDownload].
   String? lastStartDownloadError;
 
-  Future<String?> startDownload(MediaItem media,
-      {String mode = 'AUDIO',
-      String audioFormat = 'MP3',
-      String audioBitrate = '320',
-      String videoFormat = 'MP4',
-      int? videoHeight,
-      int flacBitDepth = 16}) async {
+  Future<String?> startDownload(
+    MediaItem media, {
+    String mode = 'AUDIO',
+    String audioFormat = 'MP3',
+    String audioBitrate = '320',
+    String videoFormat = 'MP4',
+    int? videoHeight,
+    int flacBitDepth = 16,
+  }) async {
     lastStartDownloadError = null;
     try {
       final result = await _methods.invokeMethod<String>(
@@ -283,28 +275,126 @@ class HostChannel {
       return null;
     } on PlatformException catch (e) {
       debugPrint('HostChannel.startDownload falló: $e');
-      lastStartDownloadError =
-          (e.message != null && e.message!.isNotEmpty)
-              ? e.message
-              : 'No se pudo iniciar la descarga.';
+      lastStartDownloadError = (e.message != null && e.message!.isNotEmpty)
+          ? e.message
+          : 'No se pudo iniciar la descarga.';
       return null;
     }
   }
 
-  Future<void> cancelDownload(String downloadId) => _call<void>(
-        'cancelDownload',
-        <String, dynamic>{'downloadId': downloadId},
+  // ---- Descargas Mornye (4.5): la bajada la hace Dart (Dio), el
+  // host solo toca Room + MediaStore. La fila se crea al pedir el FLAC
+  // (QUEUED → aparece en vivo en Biblioteca/Descargas por el canal
+  // 4.4), el progreso se actualiza al bajar el archivo, y al terminar
+  // el host publica el archivo en Music/PocoyiTUBE Music y marca
+  // COMPLETED. Si falla, FAILED con el motivo real (o CANCELLED).
+
+  /// Motivo real de la última vez que `finishMornyeDownload` no pudo
+  /// guardar el archivo (null si guardó o no se ha intentado).
+  String? lastMornyeError;
+
+  Future<String?> startMornyeDownload({
+    required String title,
+    required String channel,
+    String? thumbnailUrl,
+    required String formatExt,
+    required String qualityLabel,
+    required String providerName,
+  }) async {
+    try {
+      final result = await _methods.invokeMethod<String>(
+        'startMornyeDownload',
+        <String, dynamic>{
+          'title': title,
+          'channel': channel,
+          'thumbnailUrl': thumbnailUrl,
+          'formatExt': formatExt,
+          'qualityLabel': qualityLabel,
+          'providerName': providerName,
+        },
       );
+      _connected = true;
+      return result;
+    } on MissingPluginException {
+      _connected = false;
+      return null;
+    } on PlatformException catch (e) {
+      debugPrint('HostChannel.startMornyeDownload falló: $e');
+      return null;
+    }
+  }
+
+  Future<void> updateMornyeDownloadProgress(
+    String downloadId, {
+    required int progress,
+    required String line,
+  }) => _call<void>('updateMornyeDownloadProgress', <String, dynamic>{
+    'downloadId': downloadId,
+    'progress': progress,
+    'line': line,
+  });
+
+  /// Publica el archivo del caché en MediaStore y marca COMPLETED.
+  /// Devuelve el content URI o null (con el motivo en
+  /// [lastMornyeError]).
+  Future<String?> finishMornyeDownload(
+    String downloadId, {
+    required String cachePath,
+    required String fileName,
+    required String relativePath,
+    required int sizeBytes,
+  }) async {
+    lastMornyeError = null;
+    try {
+      final result = await _methods.invokeMethod<String>(
+        'finishMornyeDownload',
+        <String, dynamic>{
+          'downloadId': downloadId,
+          'cachePath': cachePath,
+          'fileName': fileName,
+          'relativePath': relativePath,
+          'sizeBytes': sizeBytes,
+        },
+      );
+      _connected = true;
+      return result;
+    } on MissingPluginException {
+      _connected = false;
+      lastMornyeError = 'El host no responde.';
+      return null;
+    } on PlatformException catch (e) {
+      debugPrint('HostChannel.finishMornyeDownload falló: $e');
+      lastMornyeError = (e.message != null && e.message!.isNotEmpty)
+          ? e.message
+          : 'No se pudo guardar el archivo.';
+      return null;
+    }
+  }
+
+  Future<void> failMornyeDownload(
+    String downloadId, {
+    required String error,
+    bool cancelled = false,
+  }) => _call<void>('failMornyeDownload', <String, dynamic>{
+    'downloadId': downloadId,
+    'error': error,
+    'cancelled': cancelled,
+  });
+
+  Future<void> cancelDownload(String downloadId) => _call<void>(
+    'cancelDownload',
+    <String, dynamic>{'downloadId': downloadId},
+  );
 
   Future<void> deleteDownload(String downloadId) => _call<void>(
-        'deleteDownload',
-        <String, dynamic>{'downloadId': downloadId},
-      );
+    'deleteDownload',
+    <String, dynamic>{'downloadId': downloadId},
+  );
 
   Future<String?> retryDownload(String downloadId) => _call<String>(
-        'retryDownload',
-        <String, dynamic>{'downloadId': downloadId},
-      );
+    'retryDownload',
+    <String, dynamic>{'downloadId': downloadId},
+  );
 
   /// Datos del video de un enlace de YouTube (yt-dlp
   /// `--dump-single-json`): la hoja de descarga flotante lo usa al
@@ -326,8 +416,7 @@ class HostChannel {
   /// Importa las descargas de la versión Kotlin (una sola vez, con
   /// bandera en DataStore). Devuelve cuántos archivos se importaron.
   Future<int> importKotlinDownloads() async {
-    final result =
-        await _call<Map<Object?, Object?>>('importKotlinDownloads');
+    final result = await _call<Map<Object?, Object?>>('importKotlinDownloads');
     if (result == null) return 0;
     return ((_deepCast(result) as Map<String, dynamic>)['imported'] as num?)
             ?.toInt() ??
@@ -336,10 +425,8 @@ class HostChannel {
 
   /// Escribe una línea en action_plain.log (el registro del
   /// teléfono): el actualizador deja ahí el motivo real del fallo.
-  Future<void> logLine(String message) => _call<void>(
-        'logLine',
-        <String, dynamic>{'message': message},
-      );
+  Future<void> logLine(String message) =>
+      _call<void>('logLine', <String, dynamic>{'message': message});
 
   // ---- Salida de audio (AudioOutputManager en Kotlin) ----
 
@@ -350,10 +437,9 @@ class HostChannel {
   }
 
   Future<bool> selectAudioRoute(String routeId) async {
-    final result = await _call<bool>(
-      'selectAudioRoute',
-      <String, dynamic>{'routeId': routeId},
-    );
+    final result = await _call<bool>('selectAudioRoute', <String, dynamic>{
+      'routeId': routeId,
+    });
     return result ?? false;
   }
 
@@ -362,12 +448,11 @@ class HostChannel {
   /// Rutas de salida en vivo (el host emite al suscribirse y en cada
   /// cambio de ruta/dispositivo descubierto).
   Stream<AudioRoutes?> get audioRouteStream =>
-      const EventChannel(audioRouteChannelName)
-          .receiveBroadcastStream()
-          .map((event) {
+      const EventChannel(audioRouteChannelName).receiveBroadcastStream().map((
+        event,
+      ) {
         if (event == null) return null;
-        return AudioRoutes.fromJson(
-            _deepCast(event) as Map<String, dynamic>);
+        return AudioRoutes.fromJson(_deepCast(event) as Map<String, dynamic>);
       });
 
   /// Foto actual de las descargas en Room (4.3): el EventChannel emite
@@ -400,11 +485,11 @@ class HostChannel {
       const EventChannel(downloadsChannelName)
           .receiveBroadcastStream()
           .map((event) {
-        final list = _deepCast(event) as List<dynamic>? ?? <dynamic>[];
-        return list
-            .map((e) => DownloadEntity.fromJson(e as Map<String, dynamic>))
-            .toList();
-      });
+            final list = _deepCast(event) as List<dynamic>? ?? <dynamic>[];
+            return list
+                .map((e) => DownloadEntity.fromJson(e as Map<String, dynamic>))
+                .toList();
+          });
 
   // ---- Audio local y salida de audio (fase 5) ----
 
@@ -417,10 +502,9 @@ class HostChannel {
   /// Abre el instalador del sistema para el APK en [path]. False si no
   /// se pudo abrir.
   Future<bool> installApk(String path) async {
-    final result = await _call<bool>(
-      'installApk',
-      <String, dynamic>{'path': path},
-    );
+    final result = await _call<bool>('installApk', <String, dynamic>{
+      'path': path,
+    });
     return result ?? false;
   }
 

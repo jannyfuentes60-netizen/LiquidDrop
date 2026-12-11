@@ -3,6 +3,7 @@ package djfaraon.pocoyitube.music
 import android.Manifest
 import android.app.Dialog
 import android.content.ClipData
+import android.content.ContentValues
 import android.content.ContentUris
 import android.content.Context
 import android.content.Intent
@@ -13,9 +14,11 @@ import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
 import android.provider.MediaStore
 import android.provider.Settings
 import android.util.Log
+import android.webkit.MimeTypeMap
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.mediarouter.app.MediaRouteChooserDialog
@@ -24,6 +27,7 @@ import djfaraon.pocoyitube.music.audio.RemoteSink
 import djfaraon.pocoyitube.music.data.local.DownloadDao
 import djfaraon.pocoyitube.music.data.local.DownloadEntity
 import djfaraon.pocoyitube.music.data.local.SearchHistoryEntity
+import djfaraon.pocoyitube.music.service.DownloadForegroundService
 import djfaraon.pocoyitube.music.host.composeHomeSections
 import djfaraon.pocoyitube.music.host.composedSectionToMap
 import djfaraon.pocoyitube.music.host.downloadEntityToMap
@@ -67,8 +71,10 @@ import kotlinx.coroutines.flow.shareIn
 import kotlinx.coroutines.launch
 
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.RandomAccessFile
+import java.util.UUID
 
 /**
  * Actividad principal de PocoyiTUBE Music (Flutter).
@@ -221,6 +227,13 @@ class MainActivity : FlutterFragmentActivity() {
                 "cancelDownload" -> cancelDownload(call, result)
                 "deleteDownload" -> deleteDownload(call, result)
                 "retryDownload" -> retryDownload(call, result)
+                // Descargas Mornye (4.5): Dart baja el FLAC por
+                // Subsonic, el host solo toca Room + MediaStore.
+                "startMornyeDownload" -> startMornyeDownload(call, result)
+                "updateMornyeDownloadProgress" ->
+                    updateMornyeDownloadProgress(call, result)
+                "finishMornyeDownload" -> finishMornyeDownload(call, result)
+                "failMornyeDownload" -> failMornyeDownload(call, result)
                 // 4.3 (Bug C): foto actual de Room para Dart.
                 "getDownloads" -> getDownloads(result)
                 // Compartir desde YouTube (fase 4): datos del video
@@ -1148,6 +1161,266 @@ class MainActivity : FlutterFragmentActivity() {
                     result.error(
                         "DOWNLOAD_FAILED",
                         t.message ?: "No se pudo reintentar la descarga",
+                        null
+                    )
+                }
+            }
+        }
+    }
+
+    // ---- Descargas Mornye (4.5) ----
+    //
+    // Dart hace toda la HTTP (Mornye /api/v1 + Subsonic /rest) y la
+    // bajada del archivo al caché; el host solo toca Room + MediaStore,
+    // igual que el import de la Kotlin. La fila aparece en vivo en
+    // Biblioteca/Descargas por el canal 4.4 (Flow de Room).
+    //
+    // El `videoId` queda vacío a propósito: el reintento del host
+    // (`DownloadManager.retryDownload`) reconstruye una config yt-dlp
+    // y eso no aplica a Mornye; una fila Mornye fallida se vuelve a
+    // bajar desde su hoja (con otra plataforma o por YouTube).
+
+    private fun startMornyeDownload(call: MethodCall, result: MethodChannel.Result) {
+        hostScope.launch {
+            try {
+                val args = callArgs(call)
+                val title = (args["title"] as? String).orEmpty()
+                if (title.isBlank()) {
+                    result.error("MORNYE_FAILED", "Sin rola para descargar", null)
+                    return@launch
+                }
+                val downloadId = "dl_${UUID.randomUUID().toString().take(8)}"
+                val entity = DownloadEntity(
+                    id = downloadId,
+                    videoId = "",
+                    title = title,
+                    channel = (args["channel"] as? String).orEmpty(),
+                    thumbnailUrl = (args["thumbnailUrl"] as? String).orEmpty(),
+                    sourceUrl = "",
+                    mode = DownloadMode.AUDIO.name,
+                    formatExt = (args["formatExt"] as? String)
+                        .orEmpty().ifBlank { "FLAC" }.uppercase(),
+                    qualityLabel = (args["qualityLabel"] as? String)
+                        .orEmpty().ifBlank { "FLAC" },
+                    status = DownloadStatus.QUEUED.value,
+                    progress = 0f,
+                    statusLine = "Mornye: ${(args["providerName"] as? String).orEmpty()} — en cola..."
+                )
+                container().database.downloadDao().upsert(entity)
+                // Servicio en primer plano: la notificación sigue el
+                // progreso de Room y la descarga sobrevive al segundo
+                // plano (igual que yt-dlp). Se apaga solo cuando ya
+                // no hay descargas activas.
+                runCatching {
+                    val intent = Intent(
+                        this@MainActivity,
+                        DownloadForegroundService::class.java
+                    )
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        startForegroundService(intent)
+                    } else {
+                        startService(intent)
+                    }
+                }
+                AppLog.logAction(
+                    this@MainActivity,
+                    "mornye: descarga encolada $downloadId ($title)"
+                )
+                result.success(downloadId)
+            } catch (t: Throwable) {
+                AppLog.logAction(
+                    this@MainActivity,
+                    "mornye: no se pudo encolar: ${t.message ?: "error"}"
+                )
+                runCatching {
+                    result.error(
+                        "MORNYE_FAILED",
+                        t.message ?: "No se pudo iniciar la descarga",
+                        null
+                    )
+                }
+            }
+        }
+    }
+
+    private fun updateMornyeDownloadProgress(
+        call: MethodCall,
+        result: MethodChannel.Result
+    ) {
+        hostScope.launch {
+            try {
+                val args = callArgs(call)
+                val id = (args["downloadId"] as? String).orEmpty()
+                if (id.isBlank()) {
+                    result.error("MORNYE_FAILED", "Sin id de descarga", null)
+                    return@launch
+                }
+                val progress = ((args["progress"] as? Number)?.toFloat() ?: 0f)
+                    .coerceIn(0f, 100f)
+                val line = (args["line"] as? String).orEmpty()
+                container().database.downloadDao().updateProgress(
+                    id = id,
+                    status = DownloadStatus.DOWNLOADING.value,
+                    progress = progress,
+                    eta = -1L,
+                    line = line.take(120)
+                )
+                result.success(true)
+            } catch (t: Throwable) {
+                runCatching {
+                    result.error(
+                        "MORNYE_FAILED",
+                        t.message ?: "No se pudo actualizar el progreso",
+                        null
+                    )
+                }
+            }
+        }
+    }
+
+    private fun finishMornyeDownload(call: MethodCall, result: MethodChannel.Result) {
+        hostScope.launch {
+            try {
+                val args = callArgs(call)
+                val id = (args["downloadId"] as? String).orEmpty()
+                val cachePath = (args["cachePath"] as? String).orEmpty()
+                val fileName = (args["fileName"] as? String).orEmpty()
+                val relativePath = (args["relativePath"] as? String).orEmpty()
+                    .ifBlank { "Music/PocoyiTUBE Music" }
+                val sizeBytes = (args["sizeBytes"] as? Number)?.toLong() ?: 0L
+                if (id.isBlank() || cachePath.isBlank() || fileName.isBlank()) {
+                    result.error(
+                        "MORNYE_FAILED",
+                        "Faltan datos para guardar el archivo",
+                        null
+                    )
+                    return@launch
+                }
+                val sourceFile = File(cachePath)
+                if (!sourceFile.exists()) {
+                    result.error(
+                        "MORNYE_FAILED",
+                        "El archivo descargado ya no está en el caché",
+                        null
+                    )
+                    return@launch
+                }
+                val published = publishMornyeFile(sourceFile, fileName, relativePath)
+                container().database.downloadDao().markCompleted(
+                    id = id,
+                    status = DownloadStatus.COMPLETED.value,
+                    fileUri = published.first,
+                    filePath = published.second,
+                    sizeBytes = sizeBytes,
+                    line = "Guardado: $fileName"
+                )
+                AppLog.logAction(
+                    this@MainActivity,
+                    "mornye: descarga completada $id -> $fileName"
+                )
+                result.success(published.first ?: published.second)
+            } catch (t: Throwable) {
+                AppLog.logAction(
+                    this@MainActivity,
+                    "mornye: no se pudo guardar: ${t.message ?: "error"}"
+                )
+                runCatching {
+                    result.error(
+                        "MORNYE_FAILED",
+                        t.message ?: "No se pudo guardar el archivo",
+                        null
+                    )
+                }
+            }
+        }
+    }
+
+    // Publica el archivo del caché en la biblioteca del dispositivo
+    // (MediaStore, Music/PocoyiTUBE Music/<Artista>/<Álbum>). Espejo
+    // de `publishToDeviceLibrary` en YoutubeDlRepository, pero con la
+    // ruta relativa que trae el `path` de Subsonic. Devuelve
+    // (contentUri, ruta visible).
+    private fun publishMornyeFile(
+        sourceFile: File,
+        fileName: String,
+        relativePath: String
+    ): Pair<String?, String> {
+        val ext = fileName.substringAfterLast('.', "").lowercase()
+        val mimeType = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
+            ?: "audio/*"
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val resolver = contentResolver
+            val collection = MediaStore.Audio.Media.getContentUri(
+                MediaStore.VOLUME_EXTERNAL_PRIMARY
+            )
+            val values = ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
+                put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
+                put(MediaStore.MediaColumns.RELATIVE_PATH, relativePath)
+                put(MediaStore.MediaColumns.IS_PENDING, 1)
+            }
+            val targetUri = resolver.insert(collection, values)
+                ?: throw IllegalStateException(
+                    "No se pudo crear el archivo en la biblioteca"
+                )
+            resolver.openOutputStream(targetUri)?.use { out ->
+                FileInputStream(sourceFile).use { input -> input.copyTo(out) }
+            }
+            values.clear()
+            values.put(MediaStore.MediaColumns.IS_PENDING, 0)
+            resolver.update(targetUri, values, null, null)
+            return targetUri.toString() to "$relativePath/$fileName"
+        }
+        // Android < 10: escritura directa a la carpeta pública.
+        val destDir = File(
+            Environment.getExternalStoragePublicDirectory(
+                Environment.DIRECTORY_MUSIC
+            ),
+            relativePath.removePrefix("Music/")
+        ).apply { if (!exists()) mkdirs() }
+        val dest = File(destDir, fileName)
+        FileInputStream(sourceFile).use { input ->
+            FileOutputStream(dest).use { out -> input.copyTo(out) }
+        }
+        return null to dest.absolutePath
+    }
+
+    private fun failMornyeDownload(call: MethodCall, result: MethodChannel.Result) {
+        hostScope.launch {
+            try {
+                val args = callArgs(call)
+                val id = (args["downloadId"] as? String).orEmpty()
+                if (id.isBlank()) {
+                    result.error("MORNYE_FAILED", "Sin id de descarga", null)
+                    return@launch
+                }
+                val cancelled = args["cancelled"] as? Boolean ?: false
+                val error = (args["error"] as? String).orEmpty()
+                if (cancelled) {
+                    container().database.downloadDao().markFailed(
+                        id = id,
+                        status = DownloadStatus.CANCELLED.value,
+                        error = null,
+                        line = "Descarga cancelada"
+                    )
+                } else {
+                    container().database.downloadDao().markFailed(
+                        id = id,
+                        status = DownloadStatus.FAILED.value,
+                        error = error.ifBlank { "Falló la descarga" },
+                        line = "Falló la descarga"
+                    )
+                }
+                AppLog.logAction(
+                    this@MainActivity,
+                    "mornye: descarga ${if (cancelled) "cancelada" else "FALLO"} $id: $error"
+                )
+                result.success(true)
+            } catch (t: Throwable) {
+                runCatching {
+                    result.error(
+                        "MORNYE_FAILED",
+                        t.message ?: "No se pudo marcar el fallo",
                         null
                     )
                 }

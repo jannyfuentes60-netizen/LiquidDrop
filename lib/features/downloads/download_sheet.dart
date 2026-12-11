@@ -9,6 +9,9 @@ import '../../core/models/media.dart';
 import '../../core/providers/providers.dart';
 import '../../widgets/cover_image.dart';
 import '../../widgets/mornye_sheet.dart';
+import 'mornye_client.dart';
+import 'mornye_download.dart';
+import 'mornye_settings.dart';
 
 /// Hoja de descarga estilo Mornye (`DownloadServicePicker`,
 /// `download_service_picker.dart` en el clon de Mornye).
@@ -60,7 +63,10 @@ Future<void> showDownloadSheet(
   );
 }
 
-enum _Platform { youtube, deezer }
+enum _Platform { youtube, deezer, mornye }
+
+/// Estado del servidor Mornye en la hoja.
+enum _MornyeStatus { idle, waking, ready, error, notConfigured }
 
 enum _Mode { audio, video }
 
@@ -92,9 +98,22 @@ class _DownloadSheetState extends ConsumerState<_DownloadSheet> {
   bool _resolving = false;
   String? _error;
 
+  // ---- Mornye (4.5): FLAC real desde el servidor propio ----
+  // La lista de plataformas se construye desde `GET /api/v1/extensions`
+  // (solo installed:true); si esa llamada falla pero el servidor sí
+  // responde, se usa la lista estática del catálogo.
+  _MornyeStatus _mornyeStatus = _MornyeStatus.idle;
+  String _mornyeStatusLine = '';
+  List<MornyeProvider> _mornyeProviders = const <MornyeProvider>[];
+  bool _mornyeRunning = false;
+  String _mornyePhase = '';
+  int _mornyeReceived = 0;
+  int _mornyeTotal = -1;
+  int _mornyeTrackIndex = 0;
+  MornyeDownloadRunner? _mornyeRunner;
+
   bool get _isDeezerTrack =>
-      widget.tracks.isNotEmpty &&
-      widget.tracks.first.id.startsWith('deezer:');
+      widget.tracks.isNotEmpty && widget.tracks.first.id.startsWith('deezer:');
 
   int get _totalDurationMs =>
       widget.tracks.fold<int>(0, (sum, t) => sum + (t.durationMs ?? 0));
@@ -137,6 +156,164 @@ class _DownloadSheetState extends ConsumerState<_DownloadSheet> {
     return results.isEmpty ? null : results.first;
   }
 
+  // ---- Mornye (4.5) ----
+
+  /// Carga la lista de plataformas del servidor (con reintentos si
+  /// está dormido). Se llama al elegir la plataforma Mornye, no al
+  /// abrir la hoja: la descarga por YouTube no debe esperar al
+  /// servidor.
+  Future<void> _loadMornyeProviders() async {
+    final settings = ref.read(mornyeSettingsProvider);
+    if (!settings.isConfigured) {
+      if (!mounted) return;
+      setState(() {
+        _mornyeStatus = _MornyeStatus.notConfigured;
+        _mornyeStatusLine =
+            'Sin configurar: ve a Ajustes → Servidor Mornye y pega el '
+            'token web y la contraseña Subsonic.';
+      });
+      return;
+    }
+    setState(() {
+      _mornyeStatus = _MornyeStatus.waking;
+      _mornyeStatusLine = 'Despertando servidor…';
+    });
+    final client = MornyeClient(settings);
+    // El Space duerme a las 48 h sin actividad: el primer intento
+    // puede tardar (arranque + Mornye + extensiones). Tres intentos
+    // con backoff; si el token no sirve, no se reintenta.
+    const delays = <Duration>[
+      Duration.zero,
+      Duration(seconds: 5),
+      Duration(seconds: 15),
+    ];
+    MornyeException? lastError;
+    for (var attempt = 0; attempt < delays.length; attempt++) {
+      if (!mounted) return;
+      if (attempt > 0) {
+        setState(() {
+          _mornyeStatusLine =
+              'Despertando servidor… (intento ${attempt + 1}/3)';
+        });
+        await Future<void>.delayed(delays[attempt]);
+        if (!mounted) return;
+      }
+      try {
+        await client.info();
+        final providers = await client.extensions();
+        if (!mounted) return;
+        setState(() {
+          _mornyeProviders = providers;
+          _mornyeStatus = _MornyeStatus.ready;
+          _mornyeStatusLine =
+              'Conectado · ${providers.where((p) => p.installed).length} '
+              'plataformas';
+        });
+        return;
+      } on MornyeException catch (e) {
+        lastError = e;
+        if (e.isAuth) break; // Token malo: reintentar no ayuda.
+        if (!e.isUnreachable) break; // Error del servidor, no de red.
+      } catch (e) {
+        lastError = MornyeException('No se pudo hablar con el servidor.');
+        break;
+      }
+    }
+    // El servidor respondió pero `extensions()` falló: lista estática
+    // (la hoja sigue usable; el piloto dirá qué plataformas trae).
+    if (!mounted) return;
+    if (lastError == null) {
+      setState(() {
+        _mornyeProviders = MornyeClient.staticProviders();
+        _mornyeStatus = _MornyeStatus.ready;
+        _mornyeStatusLine = 'Conectado · lista local de plataformas';
+      });
+      return;
+    }
+    setState(() {
+      _mornyeStatus = _MornyeStatus.error;
+      _mornyeStatusLine = lastError!.message;
+    });
+  }
+
+  /// Corre la descarga Mornye de las pistas con la plataforma elegida
+  /// (secuencial; al primer fallo se para y se muestra el motivo
+  /// real, igual que el loop yt-dlp).
+  Future<void> _startMornye(MornyeProvider provider) async {
+    if (_mornyeRunning) return;
+    final settings = ref.read(mornyeSettingsProvider);
+    final host = ref.read(hostChannelProvider);
+    final runner = MornyeDownloadRunner(
+      client: MornyeClient(settings),
+      settings: settings,
+      host: host,
+    );
+    setState(() {
+      _mornyeRunner = runner;
+      _mornyeRunning = true;
+      _mornyePhase = 'Buscando la rola en Mornye…';
+      _mornyeReceived = 0;
+      _mornyeTotal = -1;
+      _mornyeTrackIndex = 0;
+      _error = null;
+    });
+    String? failure;
+    var completed = 0;
+    for (var i = 0; i < widget.tracks.length; i++) {
+      if (!mounted) return;
+      setState(() => _mornyeTrackIndex = i);
+      try {
+        await runner.run(
+          track: widget.tracks[i],
+          provider: provider,
+          onServerPhase: (line) {
+            if (mounted) setState(() => _mornyePhase = line);
+          },
+          onFileProgress: (received, total) {
+            if (mounted) {
+              setState(() {
+                _mornyeReceived = received;
+                _mornyeTotal = total;
+                _mornyePhase = 'Bajando el archivo al teléfono…';
+              });
+            }
+          },
+        );
+        completed++;
+      } on MornyeException catch (e) {
+        failure = e.message;
+        break;
+      }
+    }
+    if (!mounted) return;
+    setState(() => _mornyeRunning = false);
+    if (completed > 0) {
+      // La fila ya apareció en Biblioteca/Descargas en vivo (Room +
+      // canal 4.4); el bump es por si el canal no emitió todavía.
+      ref.read(downloadsRefreshProvider.notifier).bump();
+    }
+    final messenger = ScaffoldMessenger.of(context);
+    if (failure == null && completed > 0) {
+      Navigator.of(context).pop();
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text(
+            completed == 1
+                ? 'Descarga completada (${provider.qualityLabel} · ${provider.displayName})'
+                : 'Descargas completadas ($completed pistas · ${provider.displayName})',
+          ),
+        ),
+      );
+      return;
+    }
+    setState(() => _error = failure ?? 'No se pudo descargar por Mornye.');
+  }
+
+  void _cancelMornye() {
+    _mornyeRunner?.cancel();
+    setState(() => _mornyePhase = 'Cancelando…');
+  }
+
   Future<void> _select() async {
     if (_starting || _resolving) return;
     setState(() {
@@ -154,8 +331,7 @@ class _DownloadSheetState extends ConsumerState<_DownloadSheet> {
         if (!mounted) return;
         setState(() => _resolving = false);
         if (target == null) {
-          failure =
-              'No se encontró esa rola en YouTube para descargarla.';
+          failure = 'No se encontró esa rola en YouTube para descargarla.';
           break;
         }
       } else {
@@ -186,8 +362,7 @@ class _DownloadSheetState extends ConsumerState<_DownloadSheet> {
     // 4.2: si no arrancó, se muestra el MOTIVO REAL (el host lo
     // devuelve en `lastStartDownloadError`) en vez del genérico, y
     // se escribe en el registro: antes el fallo era silencioso.
-    final startError =
-        startedId == null ? host.lastStartDownloadError : null;
+    final startError = startedId == null ? host.lastStartDownloadError : null;
     if (startError != null) {
       unawaited(host.logLine('descarga: no se pudo iniciar: $startError'));
     }
@@ -197,8 +372,8 @@ class _DownloadSheetState extends ConsumerState<_DownloadSheet> {
           failure ??
               (startedId != null
                   ? widget.tracks.length == 1
-                      ? 'Descarga iniciada'
-                      : 'Descarga iniciada (${widget.tracks.length} pistas)'
+                        ? 'Descarga iniciada'
+                        : 'Descarga iniciada (${widget.tracks.length} pistas)'
                   : startError ?? 'No se pudo iniciar la descarga.'),
         ),
       ),
@@ -209,7 +384,7 @@ class _DownloadSheetState extends ConsumerState<_DownloadSheet> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final first = widget.tracks.first;
-    final busy = _starting || _resolving;
+    final busy = _starting || _resolving || _mornyeRunning;
     return SafeArea(
       top: false,
       child: SingleChildScrollView(
@@ -252,6 +427,16 @@ class _DownloadSheetState extends ConsumerState<_DownloadSheet> {
                         ? null
                         : () => setState(() => _platform = _Platform.deezer),
                   ),
+                  _ServiceChip(
+                    label: 'Mornye (FLAC)',
+                    isSelected: _platform == _Platform.mornye,
+                    onTap: busy
+                        ? null
+                        : () {
+                            setState(() => _platform = _Platform.mornye);
+                            unawaited(_loadMornyeProviders());
+                          },
+                  ),
                 ],
               ),
             ),
@@ -267,88 +452,103 @@ class _DownloadSheetState extends ConsumerState<_DownloadSheet> {
                   ),
                 ),
               ),
-            _SectionTitle('Modo'),
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 20),
-              child: Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: <Widget>[
-                  _ServiceChip(
-                    label: 'Audio',
-                    isSelected: _mode == _Mode.audio,
-                    onTap: busy
-                        ? null
-                        : () => setState(() => _mode = _Mode.audio),
+            if (_platform == _Platform.mornye)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(24, 8, 24, 0),
+                child: Text(
+                  'Mornye (FLAC real): el audio viene de tu servidor '
+                  'Mornye en Hugging Face (Tidal, Qobuz…), sin cuentas '
+                  'de pago. Si una plataforma falla, prueba con otra.',
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: theme.colorScheme.onSurfaceVariant,
                   ),
-                  _ServiceChip(
-                    label: 'Video',
-                    isSelected: _mode == _Mode.video,
-                    onTap: busy
-                        ? null
-                        : () => setState(() => _mode = _Mode.video),
-                  ),
-                ],
+                ),
               ),
-            ),
-            _SectionTitle('Formato'),
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 20),
-              child: Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: <Widget>[
-                  if (_mode == _Mode.audio) ...<Widget>[
-                    _ServiceChip(
-                      label: 'MP3',
-                      isSelected: _audioFormat == 'MP3',
-                      onTap: busy
-                          ? null
-                          : () => setState(() => _audioFormat = 'MP3'),
-                    ),
-                    _ServiceChip(
-                      label: 'M4A-AAC',
-                      isSelected: _audioFormat == 'M4A',
-                      onTap: busy
-                          ? null
-                          : () => setState(() => _audioFormat = 'M4A'),
-                    ),
-                    _ServiceChip(
-                      label: 'Opus',
-                      isSelected: _audioFormat == 'OPUS',
-                      onTap: busy
-                          ? null
-                          : () => setState(() => _audioFormat = 'OPUS'),
-                    ),
-                    _ServiceChip(
-                      label: 'FLAC',
-                      isSelected: _audioFormat == 'FLAC',
-                      onTap: busy
-                          ? null
-                          : () => setState(() => _audioFormat = 'FLAC'),
-                    ),
-                  ] else
-                    _ServiceChip(label: 'MP4', isSelected: true),
-                ],
-              ),
-            ),
-            _SectionTitle('Calidad'),
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 20),
-              child: RepaintBoundary(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
+            if (_platform != _Platform.mornye) ...<Widget>[
+              _SectionTitle('Modo'),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 20),
+                child: Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
                   children: <Widget>[
-                    if (_mode == _Mode.audio && _audioFormat == 'FLAC')
-                      ..._flacRows(theme, busy)
-                    else if (_mode == _Mode.audio)
-                      ..._lossyRows(theme, busy)
-                    else
-                      ..._videoRows(theme, busy),
+                    _ServiceChip(
+                      label: 'Audio',
+                      isSelected: _mode == _Mode.audio,
+                      onTap: busy
+                          ? null
+                          : () => setState(() => _mode = _Mode.audio),
+                    ),
+                    _ServiceChip(
+                      label: 'Video',
+                      isSelected: _mode == _Mode.video,
+                      onTap: busy
+                          ? null
+                          : () => setState(() => _mode = _Mode.video),
+                    ),
                   ],
                 ),
               ),
-            ),
+              _SectionTitle('Formato'),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 20),
+                child: Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: <Widget>[
+                    if (_mode == _Mode.audio) ...<Widget>[
+                      _ServiceChip(
+                        label: 'MP3',
+                        isSelected: _audioFormat == 'MP3',
+                        onTap: busy
+                            ? null
+                            : () => setState(() => _audioFormat = 'MP3'),
+                      ),
+                      _ServiceChip(
+                        label: 'M4A-AAC',
+                        isSelected: _audioFormat == 'M4A',
+                        onTap: busy
+                            ? null
+                            : () => setState(() => _audioFormat = 'M4A'),
+                      ),
+                      _ServiceChip(
+                        label: 'Opus',
+                        isSelected: _audioFormat == 'OPUS',
+                        onTap: busy
+                            ? null
+                            : () => setState(() => _audioFormat = 'OPUS'),
+                      ),
+                      _ServiceChip(
+                        label: 'FLAC',
+                        isSelected: _audioFormat == 'FLAC',
+                        onTap: busy
+                            ? null
+                            : () => setState(() => _audioFormat = 'FLAC'),
+                      ),
+                    ] else
+                      _ServiceChip(label: 'MP4', isSelected: true),
+                  ],
+                ),
+              ),
+              _SectionTitle('Calidad'),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 20),
+                child: RepaintBoundary(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      if (_mode == _Mode.audio && _audioFormat == 'FLAC')
+                        ..._flacRows(theme, busy)
+                      else if (_mode == _Mode.audio)
+                        ..._lossyRows(theme, busy)
+                      else
+                        ..._videoRows(theme, busy),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+            if (_platform == _Platform.mornye) ..._mornyeSection(theme),
             if (_resolving)
               const Padding(
                 padding: EdgeInsets.fromLTRB(24, 12, 24, 0),
@@ -360,9 +560,7 @@ class _DownloadSheetState extends ConsumerState<_DownloadSheet> {
                       child: CircularProgressIndicator(strokeWidth: 2),
                     ),
                     SizedBox(width: 12),
-                    Expanded(
-                      child: Text('Buscando la rola en YouTube…'),
-                    ),
+                    Expanded(child: Text('Buscando la rola en YouTube…')),
                   ],
                 ),
               ),
@@ -443,6 +641,176 @@ class _DownloadSheetState extends ConsumerState<_DownloadSheet> {
     return rows;
   }
 
+  /// Sección Mornye (4.5): estado del servidor + plataformas con su
+  /// calidad real + progreso de la descarga en curso. El error de la
+  /// descarga fallida lo muestra el bloque genérico de `_error` de
+  /// abajo; aquí solo va la pista de qué hacer (otra plataforma o
+  /// YouTube).
+  List<Widget> _mornyeSection(ThemeData theme) {
+    final widgets = <Widget>[_SectionTitle('Servidor Mornye')];
+    widgets.add(
+      Padding(
+        padding: const EdgeInsets.fromLTRB(24, 0, 24, 8),
+        child: Text(
+          _mornyeStatusLine,
+          style: theme.textTheme.bodySmall?.copyWith(
+            color: _mornyeStatus == _MornyeStatus.error
+                ? theme.colorScheme.error
+                : theme.colorScheme.onSurfaceVariant,
+          ),
+        ),
+      ),
+    );
+    if (_mornyeRunning) {
+      widgets.add(
+        Padding(
+          padding: const EdgeInsets.fromLTRB(24, 8, 24, 0),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Row(
+                children: <Widget>[
+                  const SizedBox(
+                    width: 16,
+                    height: 16,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Text(
+                      widget.tracks.length > 1
+                          ? 'Pista ${_mornyeTrackIndex + 1}/${widget.tracks.length}: $_mornyePhase'
+                          : _mornyePhase,
+                    ),
+                  ),
+                ],
+              ),
+              if (_mornyeTotal > 0) ...<Widget>[
+                const SizedBox(height: 12),
+                LinearProgressIndicator(
+                  value: (_mornyeReceived / _mornyeTotal).clamp(0.0, 1.0),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  '${_formatBytes(_mornyeReceived.toDouble())} de ${_formatBytes(_mornyeTotal.toDouble())}',
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: theme.colorScheme.onSurfaceVariant,
+                  ),
+                ),
+              ],
+              const SizedBox(height: 12),
+              TextButton(
+                onPressed: _cancelMornye,
+                child: const Text('Cancelar'),
+              ),
+            ],
+          ),
+        ),
+      );
+      return widgets;
+    }
+    switch (_mornyeStatus) {
+      case _MornyeStatus.idle:
+      case _MornyeStatus.waking:
+        widgets.add(
+          const Padding(
+            padding: EdgeInsets.fromLTRB(24, 8, 24, 0),
+            child: Row(
+              children: <Widget>[
+                SizedBox(
+                  width: 16,
+                  height: 16,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                ),
+                SizedBox(width: 12),
+                Expanded(child: Text('Conectando con el servidor…')),
+              ],
+            ),
+          ),
+        );
+      case _MornyeStatus.notConfigured:
+        widgets.add(
+          Padding(
+            padding: const EdgeInsets.fromLTRB(24, 8, 24, 0),
+            child: Text(
+              'Copia el token web y la contraseña Subsonic desde '
+              'Hugging Face → SoundX → Settings → Variables and '
+              'secrets, y guárdalos en Ajustes → Servidor Mornye.',
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+            ),
+          ),
+        );
+      case _MornyeStatus.error:
+        widgets.add(
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                _QualityOption(
+                  title: 'Reintentar conexión',
+                  subtitle: 'Volver a despertar el servidor',
+                  icon: Icons.refresh,
+                  onTap: () => unawaited(_loadMornyeProviders()),
+                ),
+                _RowDivider(theme),
+                _QualityOption(
+                  title: 'Descargar por YouTube (local)',
+                  subtitle: 'Sin servidor: yt-dlp en el teléfono',
+                  icon: Icons.download,
+                  onTap: () => setState(() => _platform = _Platform.youtube),
+                ),
+              ],
+            ),
+          ),
+        );
+      case _MornyeStatus.ready:
+        widgets.add(
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                for (var i = 0; i < _mornyeProviders.length; i++) ...<Widget>[
+                  _QualityOption(
+                    title: _mornyeProviders[i].displayName,
+                    subtitle: _mornyeProviders[i].isDown
+                        ? '${_mornyeProviders[i].qualityLabel} · no disponible'
+                        : _mornyeProviders[i].qualityLabel,
+                    icon:
+                        _mornyeProviders[i].qualityLabel.contains('FLAC') ||
+                            _mornyeProviders[i].qualityLabel.contains('ALAC')
+                        ? Icons.music_note
+                        : Icons.audiotrack,
+                    enabled: !_mornyeProviders[i].isDown,
+                    onTap: () => unawaited(_startMornye(_mornyeProviders[i])),
+                  ),
+                  if (i < _mornyeProviders.length - 1) _RowDivider(theme),
+                ],
+              ],
+            ),
+          ),
+        );
+        if (_error != null) {
+          widgets.add(
+            Padding(
+              padding: const EdgeInsets.fromLTRB(24, 12, 24, 0),
+              child: Text(
+                'Prueba con otra plataforma de la lista, o baja la rola '
+                'por YouTube.',
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
+              ),
+            ),
+          );
+        }
+    }
+    return widgets;
+  }
+
   List<Widget> _videoRows(ThemeData theme, bool busy) {
     const heights = <int?>[null, 1080, 720, 480, 360];
     final rows = <Widget>[];
@@ -493,9 +861,8 @@ class _SectionTitle extends StatelessWidget {
       padding: const EdgeInsets.fromLTRB(24, 24, 24, 12),
       child: Text(
         label,
-        style: Theme.of(context).textTheme.titleMedium?.copyWith(
-              fontWeight: FontWeight.bold,
-            ),
+        style: Theme.of(context).textTheme.titleMedium
+            ?.copyWith(fontWeight: FontWeight.bold),
       ),
     );
   }
