@@ -148,12 +148,20 @@ final landingDipProvider = NotifierProvider<LandingDipNotifier, int>(
 
 /// Secciones del inicio (YT Music real, vía host).
 ///
-/// Vacío hasta que la fase 2 conecte el host. Sin conexión no inventa
-/// secciones: el inicio muestra su estado vacío, como hace Mornye.
+/// 5.3: si la primera carga viene vacía (la red aún no estaba lista
+/// al abrir, o el browse falló una vez), se reintenta UNA vez tras
+/// 1.5 s antes de mostrar el estado vacío. Antes un solo vacío
+/// dejaba el placeholder de desarrollo para siempre, aunque la red
+/// volviera un segundo después: el proveedor es de una sola carga y
+/// nada lo volvía a pedir. Sin datos de verdad no se inventan
+/// secciones: el inicio muestra su estado vacío con Reintentar.
 final homeSectionsProvider = FutureProvider<List<HomeSection>>((ref) async {
   final host = ref.watch(hostChannelProvider);
   // Calienta el motor sin bloquear la carga de las secciones.
   unawaited(host.ensureEngineReady());
+  final first = await host.getHomeSections();
+  if (first.isNotEmpty) return first;
+  await Future<void>.delayed(const Duration(milliseconds: 1500));
   return host.getHomeSections();
 });
 

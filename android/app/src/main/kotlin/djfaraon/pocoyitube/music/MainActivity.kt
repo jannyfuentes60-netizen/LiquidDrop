@@ -30,6 +30,7 @@ import djfaraon.pocoyitube.music.data.local.SearchHistoryEntity
 import djfaraon.pocoyitube.music.service.DownloadForegroundService
 import djfaraon.pocoyitube.music.host.composeHomeSections
 import djfaraon.pocoyitube.music.host.composedSectionToMap
+import djfaraon.pocoyitube.music.host.homeSectionToMap
 import djfaraon.pocoyitube.music.host.downloadEntityToMap
 import djfaraon.pocoyitube.music.host.lyricsResultToMap
 import djfaraon.pocoyitube.music.host.mediaFromJson
@@ -399,15 +400,30 @@ class MainActivity : FlutterFragmentActivity() {
         }
     }
 
+    // 5.3: última respuesta buena de Inicio en memoria. Si un browse
+    // posterior falla o viene vacío (red que parpadea al abrir, por
+    // ejemplo), se sirve esta en vez de dejar el placeholder: las
+    // secciones de hace un rato valen más que una pantalla vacía.
+    @Volatile
+    private var lastGoodHomeSections: List<Map<String, Any?>> = emptyList()
+
     private fun getHomeSections(result: MethodChannel.Result) {
         hostScope.launch {
+            // 5.3 (Inicio vacío en 5.2): antes TODO el camino iba en
+            // un solo try y cualquier fallo —browse, preferencias,
+            // Room o composición— se convertía en lista vacía
+            // silenciosa, y Dart pintaba el placeholder de
+            // desarrollo como si el motor no estuviera conectado.
+            // Ahora cada etapa falla por separado: un fallo local
+            // (preferencias/Room/layout/composición) ya NO tira las
+            // secciones que el browse sí trajo, un browse vacío se
+            // reintenta una vez, y si aun así no hay nada se sirve
+            // la última respuesta buena de la sesión. Cada etapa
+            // deja su línea en el registro para poder diagnosticar.
             try {
                 val c = container()
-                // Secciones del inicio: home y charts se piden EN
-                // PARALELO; la que falle o venga vacía simplemente no
-                // se muestra, sin errores ni placeholders. Es HTTP
-                // puro, no espera al motor yt-dlp.
-                val sections = coroutineScope {
+
+                suspend fun fetchBrowse() = coroutineScope {
                     val home = async {
                         c.youtubeDlRepository.fetchYtmusicPage("FEmusic_home")
                             .getOrNull().orEmpty()
@@ -418,15 +434,92 @@ class MainActivity : FlutterFragmentActivity() {
                     }
                     home.await() + charts.await()
                 }
-                val prefs = c.preferencesRepository.preferencesFlow.first()
-                val history = parseRecentlyPlayed(prefs.recentlyPlayedRaw)
-                val downloads = c.database.downloadDao().observeAllDownloads().first()
-                val layout = parseHomeLayout(prefs.homeLayout)
-                val composed = composeHomeSections(sections, history, downloads, layout)
-                result.success(composed.map { composedSectionToMap(it) })
+
+                // Secciones del inicio: home y charts EN PARALELO.
+                // Es HTTP puro, no espera al motor yt-dlp.
+                var sections = fetchBrowse()
+                if (sections.isEmpty()) {
+                    // Al abrir la app la red puede tardar en estar
+                    // lista (o el browse fallar una vez): un reintento
+                    // acotado antes de rendirse.
+                    AppLog.logAction(
+                        this@MainActivity,
+                        "inicio: browse vacío, reintento en 1.5 s"
+                    )
+                    delay(1500)
+                    sections = fetchBrowse()
+                }
+
+                // Preferencias/historial/layout: si fallan, se sigue
+                // con valores de fábrica; las secciones no dependen
+                // de esto para existir.
+                val prefs = runCatching {
+                    c.preferencesRepository.preferencesFlow.first()
+                }.onFailure {
+                    AppLog.logAction(
+                        this@MainActivity,
+                        "inicio: preferencias FALLO (${it.javaClass.simpleName}: " +
+                            "${it.message}), sigo con valores de fábrica"
+                    )
+                }.getOrNull()
+                val history = prefs?.let { parseRecentlyPlayed(it.recentlyPlayedRaw) }
+                    .orEmpty()
+                val layout = parseHomeLayout(prefs?.homeLayout.orEmpty())
+
+                // Descargas (Room): si falla, composición sin locales.
+                val downloads = runCatching {
+                    c.database.downloadDao().observeAllDownloads().first()
+                }.onFailure {
+                    AppLog.logAction(
+                        this@MainActivity,
+                        "inicio: Room FALLO (${it.javaClass.simpleName}: " +
+                            "${it.message}), sigo sin descargas locales"
+                    )
+                }.getOrDefault(emptyList())
+
+                // Composición: si truena, se devuelven las secciones
+                // crudas de YouTube Music tal cual llegaron.
+                val composed = runCatching {
+                    composeHomeSections(sections, history, downloads, layout)
+                        .map { composedSectionToMap(it) }
+                }.onFailure {
+                    AppLog.logAction(
+                        this@MainActivity,
+                        "inicio: composición FALLO (${it.javaClass.simpleName}: " +
+                            "${it.message}), devuelvo secciones crudas"
+                    )
+                }.getOrElse {
+                    sections.map { homeSectionToMap(it) }
+                }
+
+                AppLog.logAction(
+                    this@MainActivity,
+                    "inicio: browse=${sections.size} secciones, " +
+                        "historial=${history.size}, descargas=${downloads.size}, " +
+                        "compuestas=${composed.size}"
+                )
+                if (composed.isNotEmpty()) {
+                    lastGoodHomeSections = composed
+                    result.success(composed)
+                } else if (lastGoodHomeSections.isNotEmpty()) {
+                    AppLog.logAction(
+                        this@MainActivity,
+                        "inicio: sin secciones nuevas, sirvo la última respuesta buena " +
+                            "(${lastGoodHomeSections.size})"
+                    )
+                    result.success(lastGoodHomeSections)
+                } else {
+                    result.success(emptyList<Map<String, Any?>>())
+                }
             } catch (t: Throwable) {
-                // Si TODO falla, lista vacía (nunca error).
-                result.success(emptyList<Map<String, Any?>>())
+                // Nunca error hacia Dart: caché de la sesión o vacío,
+                // pero el fallo SÍ queda en el registro (antes se
+                // tragaba sin dejar rastro).
+                AppLog.logAction(
+                    this@MainActivity,
+                    "inicio: FALLO (${t.javaClass.simpleName}: ${t.message})"
+                )
+                result.success(lastGoodHomeSections)
             }
         }
     }

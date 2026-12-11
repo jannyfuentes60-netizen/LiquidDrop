@@ -522,13 +522,18 @@ class _RecentlyAddedSection extends ConsumerWidget {
   }
 }
 
-class _EmptyHome extends StatelessWidget {
+/// Estado vacío genuino de Inicio (5.3): solo sale si de verdad no
+/// llegaron secciones tras el reintento. Texto final para usuario
+/// (antes era el placeholder de desarrollo "motor nativo (fase 2)")
+/// y botón Reintentar que vuelve a pedir las secciones en el sitio,
+/// sin reiniciar la app.
+class _EmptyHome extends ConsumerWidget {
   const _EmptyHome({this.error});
 
   final String? error;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final theme = Theme.of(context);
     return Center(
       child: Padding(
@@ -552,15 +557,18 @@ class _EmptyHome extends StatelessWidget {
             ),
             const SizedBox(height: 8),
             Text(
-              error ??
-                  'El motor nativo (fase 2) aún no está conectado. '
-                      'Cuando lo esté, aquí aparecerán tus secciones de '
-                      'YouTube Music.',
+              'No pudimos cargar tus secciones. '
+              'Revisa tu conexión e inténtalo de nuevo.',
               textAlign: TextAlign.center,
               style: theme.textTheme.bodyLarge?.copyWith(
                 fontSize: 17,
                 color: theme.colorScheme.onSurfaceVariant,
               ),
+            ),
+            const SizedBox(height: 20),
+            FilledButton(
+              onPressed: () => ref.invalidate(homeSectionsProvider),
+              child: const Text('Reintentar'),
             ),
           ],
         ),

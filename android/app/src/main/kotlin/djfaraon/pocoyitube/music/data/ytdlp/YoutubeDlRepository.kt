@@ -55,6 +55,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.FileInputStream
+import java.io.RandomAccessFile
 import java.io.StringReader
 import java.net.HttpURLConnection
 import java.net.URL
@@ -62,6 +63,7 @@ import java.net.URLEncoder
 import java.text.Normalizer
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 import javax.xml.XMLConstants
 import javax.xml.parsers.DocumentBuilderFactory
 import org.w3c.dom.Element
@@ -303,6 +305,23 @@ class YoutubeDlRepository(private val context: Context) {
     // llamó cancela su espera, el walk sigue para el otro que espera.
     private val resolveScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val inFlightResolves = ConcurrentHashMap<String, Deferred<Result<String>>>()
+
+    // 5.3 (descargas rápidas): registro del camino nativo para poder
+    // cancelar de verdad. La descarga HTTP directa y el proceso
+    // ffmpeg no pasan por YoutubeDL.destroyProcessById, así que
+    // cancelDownload desconecta las conexiones vivas, mata el ffmpeg
+    // y marca el id: los bucles de lectura revisan la marca y cortan
+    // con InterruptedException (DownloadManager lo pinta CANCELLED).
+    private val cancelledDownloads: MutableSet<String> =
+        ConcurrentHashMap.newKeySet()
+    private val activeNativeConnections =
+        ConcurrentHashMap<String, MutableSet<HttpURLConnection>>()
+    private val activeFfmpegProcesses = ConcurrentHashMap<String, Process>()
+
+    // Binario ffmpeg ya localizado (ver findFfmpegBinary): buscarlo
+    // recorre el árbol de youtubedl-android, no se repite por rola.
+    @Volatile
+    private var cachedFfmpegBinary: File? = null
 
     // Memoria de "no reproducible" (BitChord StreamResolver.unplayable):
     // un video que ya falló no se vuelve a pedir en 10 min — ni por el
@@ -3087,128 +3106,554 @@ class YoutubeDlRepository(private val context: Context) {
             }
         }
 
+    // 5.3 (descargas rápidas, comparable a Seal): antes la URL ya
+    // resuelta de googlevideo se le pasaba a yt-dlp como enlace
+    // genérico. Eso pagaba tres costos: (1) esperar al motor Python
+    // (init + posible actualización diaria de yt-dlp) antes de bajar
+    // un solo byte; (2) yt-dlp pedía los bytes con SUS headers, no
+    // con los del cliente que creó la URL, y googlevideo estrangula
+    // la descarga cuando no coinciden (ver streamClientHeaders: es
+    // la misma causa que hacía lenta la reproducción) — 93 s para
+    // una rola en el registro del usuario; (3) arranque de Python +
+    // extractor genérico + ffmpeg aunque el formato fuente ya fuera
+    // el pedido. Ahora el camino directo baja con HTTP nativo
+    // (headers del cliente creador + rangos en paralelo, como el
+    // aria2c de Seal), convierte con el binario ffmpeg directo (sin
+    // Python) o copia sin recodificar si el formato ya coincide, y
+    // yt-dlp queda de respaldo con los mismos headers y fragmentos
+    // concurrentes. Cada etapa deja su tiempo en el registro.
     suspend fun executeDownload(
         downloadId: String,
         config: DownloadConfig,
         onProgress: (progress: Float, etaSeconds: Long, statusLine: String) -> Unit
     ): Result<DownloadedFileResult> = withContext(Dispatchers.IO) {
-        runCatching {
-            LiquidDropApp.awaitEngineReady()
-            val stagingDir = File(context.getExternalFilesDir("staging"), downloadId)
-            if (stagingDir.exists()) stagingDir.deleteRecursively()
-            stagingDir.mkdirs()
+        val totalStarted = System.currentTimeMillis()
+        try {
+            runCatching {
+                // Sin awaitEngineReady aquí: el camino directo no
+                // necesita Python. Solo el respaldo yt-dlp (y la
+                // primera extracción del binario ffmpeg) lo espera.
+                val stagingDir = File(context.getExternalFilesDir("staging"), downloadId)
+                if (stagingDir.exists()) stagingDir.deleteRecursively()
+                stagingDir.mkdirs()
 
-            val isAudio = config.mode == DownloadMode.AUDIO
-            val watchUrl = config.media.webpageUrl
-            var lastError: Throwable? = null
+                val isAudio = config.mode == DownloadMode.AUDIO
+                val watchUrl = config.media.webpageUrl
+                var lastError: Throwable? = null
 
-            // 4.3 (Bug A): la descarga ya NO depende de que yt-dlp
-            // extraiga los formatos de YouTube con el cliente android:
-            // ese cliente ya no devuelve formatos (verificado en Linux
-            // con el yt-dlp 2025.11.12 que lleva el teléfono: el error
-            // es EXACTAMENTE el del registro del usuario, "Requested
-            // format is not available", para TODAS las rolas; el mismo
-            // error que tenía el descargador del VPS). La URL ya
-            // resuelta por InnerTubeX (la que sí suena al reproducir:
-            // itag 251 VISIONOS) se le pasa a yt-dlp como enlace
-            // directo: el extractor genérico la baja sin tocar YouTube
-            // y ffmpeg la convierte al formato pedido, con el mismo
-            // progreso y la misma publicación de antes.
-            // AUDIO: directo primero (la rola tiene que bajar); VIDEO:
-            // yt-dlp sobre YouTube primero (para no perder 1080p: la
-            // URL resuelta de video es progresiva ≤720p) y directo de
-            // respaldo. Sin reintento ciego: cada intento cambia CÓMO
-            // se pide el formato.
-            fun attempt(label: String, targetUrl: String): DownloadedFileResult {
-                // Cada intento con el staging limpio: si el anterior
-                // dejó un parcial, el selector de "archivo más grande"
-                // lo confundiría con el resultado.
-                stagingDir.listFiles()?.forEach { it.deleteRecursively() }
-                AppLog.logAction(
-                    context,
-                    "yt-dlp descargar [$label]: ${config.media.title} ($targetUrl) modo=${config.mode}"
-                )
-                val request = buildDownloadRequest(
-                    targetUrl = targetUrl,
-                    stagingDir = stagingDir,
-                    config = config,
-                    isDirectUrl = label == "directo"
-                )
-                YoutubeDL.getInstance().execute(request, downloadId) { progress, etaInSeconds, line ->
-                    val cleanProgress = progress.coerceIn(0f, 100f)
-                    onProgress(cleanProgress, etaInSeconds, line ?: "")
-                }
-                val producedFile = stagingDir.listFiles()
-                    ?.filter { it.isFile && !it.name.endsWith(".part") && !it.name.endsWith(".ytdl") }
-                    ?.maxByOrNull { it.length() }
-                    ?: error("yt-dlp finalizó pero no se encontró el archivo resultante.")
-                val savedResult = publishToDeviceLibrary(
-                    sourceFile = producedFile,
-                    isAudio = isAudio,
-                    // 5.1: con URL directa el archivo producido se llama
-                    // "videoplayback.<ext>" (el %(title)s de la URL
-                    // googlevideo) y así se publicaba en
-                    // Music/PocoyiTUBE Music: la rola quedaba como
-                    // "videoplayback.mp3" en el teléfono. El título
-                    // real ya viaja en config.media (y en Room), así
-                    // que el nombre publicado sale de ahí.
-                    preferredBaseName = config.media.title
-                )
-                stagingDir.deleteRecursively()
-                return savedResult
-            }
-
-            var produced: DownloadedFileResult? = null
-            if (isAudio) {
-                val directUrl = runCatching {
-                    resolveStreamUrl(config.media, isVideo = false).getOrNull()
-                }.getOrNull()
-                if (directUrl != null) {
-                    produced = runCatching { attempt("directo", directUrl) }
-                        .onFailure {
-                            lastError = it
-                            AppLog.logAction(context, "yt-dlp descargar [directo] FALLO: ${it.message}")
-                        }.getOrNull()
-                } else {
+                // Respaldo yt-dlp (4.3): la URL resuelta como enlace
+                // directo, o YouTube sin pin de cliente android (ese
+                // pin era el "Requested format is not available").
+                suspend fun attemptYtDlp(
+                    label: String,
+                    targetUrl: String
+                ): DownloadedFileResult {
+                    stagingDir.listFiles()?.forEach { it.deleteRecursively() }
+                    LiquidDropApp.awaitEngineReady()
                     AppLog.logAction(
                         context,
-                        "yt-dlp descargar [directo]: sin URL resuelta, va a YouTube"
+                        "yt-dlp descargar [$label]: ${config.media.title} modo=${config.mode}"
                     )
+                    val request = buildDownloadRequest(
+                        targetUrl = targetUrl,
+                        stagingDir = stagingDir,
+                        config = config,
+                        isDirectUrl = label == "directo"
+                    )
+                    YoutubeDL.getInstance().execute(request, downloadId) { progress, etaInSeconds, line ->
+                        onProgress(progress.coerceIn(0f, 100f), etaInSeconds, line ?: "")
+                    }
+                    val producedFile = stagingDir.listFiles()
+                        ?.filter { it.isFile && !it.name.endsWith(".part") && !it.name.endsWith(".ytdl") }
+                        ?.maxByOrNull { it.length() }
+                        ?: error("yt-dlp finalizó pero no se encontró el archivo resultante.")
+                    val savedResult = publishToDeviceLibrary(
+                        sourceFile = producedFile,
+                        isAudio = isAudio,
+                        // 5.1: el nombre publicado sale del título
+                        // real, no del "videoplayback" de la URL.
+                        preferredBaseName = config.media.title
+                    )
+                    stagingDir.deleteRecursively()
+                    return savedResult
                 }
-            }
-            if (produced == null) {
-                produced = runCatching { attempt("youtube", watchUrl) }
-                    .onFailure {
-                        lastError = it
-                        AppLog.logAction(context, "yt-dlp descargar [youtube] FALLO: ${it.message}")
+
+                // Camino rápido: HTTP nativo + ffmpeg directo/copia.
+                suspend fun attemptNative(directUrl: String): DownloadedFileResult {
+                    stagingDir.listFiles()?.forEach { it.deleteRecursively() }
+                    val resolveDone = System.currentTimeMillis()
+                    val sourceExt = directSourceExtension(directUrl, isAudio)
+                    val sourceFile = File(stagingDir, "fuente.$sourceExt")
+                    AppLog.logAction(
+                        context,
+                        "descarga rápida [directo]: ${config.media.title} " +
+                            "fuente=.$sourceExt modo=${config.mode}"
+                    )
+                    downloadNativeHttp(downloadId, directUrl, sourceFile) { fraction ->
+                        // Bajar = 0..85 %; convertir/publicar = 85..99 %.
+                        onProgress(fraction * 85f, -1L, "Descargando…")
+                    }
+                    val downloadDone = System.currentTimeMillis()
+                    val sourceBytes = sourceFile.length()
+                    val producedFile = convertNative(
+                        downloadId, sourceFile, sourceExt, stagingDir, config
+                    ) { fraction ->
+                        onProgress(85f + fraction * 14f, -1L, "Convirtiendo…")
+                    }
+                    val convertDone = System.currentTimeMillis()
+                    onProgress(99f, -1L, "Guardando…")
+                    val savedResult = publishToDeviceLibrary(
+                        sourceFile = producedFile,
+                        isAudio = isAudio,
+                        preferredBaseName = config.media.title
+                    )
+                    stagingDir.deleteRecursively()
+                    AppLog.logAction(
+                        context,
+                        "descarga rápida: bajar=${downloadDone - resolveDone}ms " +
+                            "(${sourceBytes / 1024} KB) " +
+                            "convertir=${convertDone - downloadDone}ms " +
+                            "total=${System.currentTimeMillis() - totalStarted}ms"
+                    )
+                    return savedResult
+                }
+
+                var produced: DownloadedFileResult? = null
+                if (isAudio) {
+                    val resolveStarted = System.currentTimeMillis()
+                    val directUrl = runCatching {
+                        resolveStreamUrl(config.media, isVideo = false).getOrNull()
                     }.getOrNull()
-            }
-            if (produced == null && !isAudio) {
-                val directUrl = runCatching {
-                    resolveStreamUrl(config.media, isVideo = true).getOrNull()
-                }.getOrNull()
-                if (directUrl != null) {
-                    produced = runCatching { attempt("directo", directUrl) }
+                    AppLog.logAction(
+                        context,
+                        "descarga rápida: resolve=${System.currentTimeMillis() - resolveStarted}ms " +
+                            if (directUrl != null) "OK" else "sin URL"
+                    )
+                    if (directUrl != null) {
+                        produced = runCatching { attemptNative(directUrl) }
+                            .onFailure {
+                                lastError = it
+                                AppLog.logAction(
+                                    context,
+                                    "descarga rápida [directo] FALLO: ${it.message}"
+                                )
+                            }.getOrNull()
+                        if (produced == null &&
+                            downloadId !in cancelledDownloads
+                        ) {
+                            // Respaldo: la misma URL por yt-dlp, ahora
+                            // con los headers del cliente creador.
+                            produced = runCatching { attemptYtDlp("directo", directUrl) }
+                                .onFailure {
+                                    lastError = it
+                                    AppLog.logAction(
+                                        context,
+                                        "yt-dlp descargar [directo] FALLO: ${it.message}"
+                                    )
+                                }.getOrNull()
+                        }
+                    }
+                }
+                if (produced == null && downloadId !in cancelledDownloads) {
+                    produced = runCatching { attemptYtDlp("youtube", watchUrl) }
                         .onFailure {
                             lastError = it
-                            AppLog.logAction(context, "yt-dlp descargar [directo] FALLO: ${it.message}")
+                            AppLog.logAction(
+                                context,
+                                "yt-dlp descargar [youtube] FALLO: ${it.message}"
+                            )
                         }.getOrNull()
                 }
-            }
-            produced ?: throw (lastError ?: error("No se pudo descargar"))
-        }.onFailure { AppLog.logAction(context, "yt-dlp descargar FALLO: ${it.message}") }
+                if (produced == null && !isAudio &&
+                    downloadId !in cancelledDownloads
+                ) {
+                    // VIDEO de respaldo: la URL progresiva resuelta
+                    // (≤720p) por HTTP nativo, sin Python.
+                    val directUrl = runCatching {
+                        resolveStreamUrl(config.media, isVideo = true).getOrNull()
+                    }.getOrNull()
+                    if (directUrl != null) {
+                        produced = runCatching { attemptNative(directUrl) }
+                            .onFailure {
+                                lastError = it
+                                AppLog.logAction(
+                                    context,
+                                    "descarga rápida [directo] FALLO: ${it.message}"
+                                )
+                            }.getOrNull()
+                    }
+                }
+                if (downloadId in cancelledDownloads) {
+                    throw InterruptedException("Descarga cancelada")
+                }
+                produced ?: throw (lastError ?: error("No se pudo descargar"))
+            }.onFailure { AppLog.logAction(context, "descargar FALLO: ${it.message}") }
+        } finally {
+            cancelledDownloads.remove(downloadId)
+            activeNativeConnections.remove(downloadId)
+            activeFfmpegProcesses.remove(downloadId)
+        }
     }
 
-    // Petición de descarga de yt-dlp (4.3): la misma de antes, salvo dos
-    // cambios. (1) SIN `--extractor-args youtube:player_client=android`:
-    // ese pin es la causa raíz del "Requested format is not available"
-    // (el cliente android ya no devuelve formatos); sin pin, yt-dlp usa
-    // su escalera de clientes por defecto. (2) En audio, selector
-    // explícito y flexible `-f bestaudio/best` (antes no había `-f` y
-    // el selector por defecto pedía video+audio). Con URL directa
-    // (`isDirectUrl`, enlace googlevideo ya resuelto) no hay `-f` ni
-    // metadata de YouTube: el extractor genérico baja el único formato
-    // que hay y ffmpeg lo convierte al formato pedido.
+    // Extensión real de la fuente directa, desde el mime/itag de la
+    // URL de googlevideo: itag 251/250/249 = Opus en WebM, 140/139 =
+    // AAC en MP4 (m4a). Sin pista, WebM para audio y MP4 para video
+    // (lo que el resolve rápido entrega casi siempre).
+    private fun directSourceExtension(url: String, isAudio: Boolean): String {
+        val mime = Regex("[?&]mime=([^&]+)").find(url)?.groupValues?.getOrNull(1)
+            ?.let { runCatching { java.net.URLDecoder.decode(it, "UTF-8") }.getOrNull() }
+            .orEmpty().lowercase()
+        val itag = Regex("[?&]itag=(\\d+)").find(url)?.groupValues?.getOrNull(1)
+        return when {
+            mime.contains("webm") -> "webm"
+            mime.contains("mp4") -> if (isAudio) "m4a" else "mp4"
+            itag in setOf("251", "250", "249") -> "webm"
+            itag in setOf("140", "139") -> "m4a"
+            isAudio -> "webm"
+            else -> "mp4"
+        }
+    }
+
+    // Bajada HTTP nativa de la URL resuelta: headers del cliente que
+    // la creó (sin esto googlevideo estrangula) y rangos en paralelo
+    // cuando se conoce el tamaño (clen), como el aria2c -x16 -s16 de
+    // Seal pero acotado a 4 conexiones para gama baja. Progreso por
+    // bytes reales agregados; cancelación por marca + desconexión.
+    private suspend fun downloadNativeHttp(
+        downloadId: String,
+        url: String,
+        target: File,
+        onFraction: (Float) -> Unit
+    ) {
+        val headers = streamClientHeaders(url)
+        val total = Regex("[?&]clen=(\\d+)").find(url)
+            ?.groupValues?.getOrNull(1)?.toLongOrNull()
+        val downloaded = AtomicLong(0)
+        val lastReport = AtomicLong(0)
+
+        fun report() {
+            val now = System.currentTimeMillis()
+            val prev = lastReport.get()
+            if (now - prev >= 200 && lastReport.compareAndSet(prev, now)) {
+                val t = total
+                if (t != null && t > 0) {
+                    onFraction((downloaded.get().toFloat() / t).coerceIn(0f, 1f))
+                }
+            }
+        }
+
+        fun openConnection(rangeStart: Long?, rangeEnd: Long?): HttpURLConnection {
+            val connection = (URL(url).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 10_000
+                readTimeout = 20_000
+                headers.forEach { (name, value) -> setRequestProperty(name, value) }
+                if (rangeStart != null && rangeEnd != null) {
+                    setRequestProperty("Range", "bytes=$rangeStart-$rangeEnd")
+                }
+            }
+            activeNativeConnections
+                .getOrPut(downloadId) { ConcurrentHashMap.newKeySet() }
+                .add(connection)
+            return connection
+        }
+
+        fun downloadRange(start: Long, end: Long) {
+            val connection = openConnection(start, end)
+            try {
+                val code = connection.responseCode
+                if (code != HttpURLConnection.HTTP_PARTIAL &&
+                    !(code == HttpURLConnection.HTTP_OK && start == 0L)
+                ) {
+                    error("HTTP $code bajando la rola")
+                }
+                RandomAccessFile(target, "rw").use { raf ->
+                    raf.seek(start)
+                    connection.inputStream.use { input ->
+                        val buffer = ByteArray(64 * 1024)
+                        var remaining = end - start + 1
+                        while (remaining > 0) {
+                            if (downloadId in cancelledDownloads) {
+                                throw InterruptedException("Descarga cancelada")
+                            }
+                            val n = input.read(
+                                buffer, 0,
+                                minOf(buffer.size.toLong(), remaining).toInt()
+                            )
+                            if (n <= 0) break
+                            raf.write(buffer, 0, n)
+                            remaining -= n
+                            downloaded.addAndGet(n.toLong())
+                            report()
+                        }
+                        if (remaining > 0) {
+                            error("Descarga incompleta: faltaron $remaining bytes")
+                        }
+                    }
+                }
+            } finally {
+                activeNativeConnections[downloadId]?.remove(connection)
+                connection.disconnect()
+            }
+        }
+
+        if (total != null && total >= 1024 * 1024) {
+            // Pre-crear el archivo a tamaño completo para que los
+            // rangos escriban en su sitio sin pisarse.
+            RandomAccessFile(target, "rw").use { it.setLength(total) }
+            val chunks = 4
+            val chunkSize = (total + chunks - 1) / chunks
+            try {
+                coroutineScope {
+                    (0 until chunks).map { i ->
+                        async(Dispatchers.IO) {
+                            val start = i * chunkSize
+                            val end = minOf(start + chunkSize - 1, total - 1)
+                            if (start <= end) downloadRange(start, end)
+                        }
+                    }.awaitAll()
+                }
+            } catch (t: Throwable) {
+                // Un rango falló: desconectar los demás para no
+                // esperar sus timeouts de lectura.
+                activeNativeConnections[downloadId]?.forEach { connection ->
+                    runCatching { connection.disconnect() }
+                }
+                throw t
+            }
+            if (target.length() != total) {
+                error("Descarga incompleta: ${target.length()} de $total bytes")
+            }
+        } else {
+            // Sin tamaño conocido (o archivo chico): una sola conexión
+            // en flujo, progreso por Content-Length si viene.
+            val connection = openConnection(null, null)
+            try {
+                val code = connection.responseCode
+                if (code !in 200..299) error("HTTP $code bajando la rola")
+                val length = connection.contentLengthLong
+                target.outputStream().use { out ->
+                    connection.inputStream.use { input ->
+                        val buffer = ByteArray(64 * 1024)
+                        while (true) {
+                            if (downloadId in cancelledDownloads) {
+                                throw InterruptedException("Descarga cancelada")
+                            }
+                            val n = input.read(buffer)
+                            if (n <= 0) break
+                            out.write(buffer, 0, n)
+                            downloaded.addAndGet(n.toLong())
+                            if (length > 0) {
+                                onFraction(
+                                    (downloaded.get().toFloat() / length)
+                                        .coerceIn(0f, 1f)
+                                )
+                            }
+                        }
+                    }
+                }
+            } finally {
+                activeNativeConnections[downloadId]?.remove(connection)
+                connection.disconnect()
+            }
+        }
+        onFraction(1f)
+    }
+
+    // Conversión del archivo ya bajado, sin Python: si el formato
+    // pedido ya es el de la fuente se copia/remuxa sin recodificar
+    // (Opus en WebM -> .opus es solo cambio de contenedor; AAC en
+    // MP4 -> .m4a es el mismo contenedor). Si hay que recodificar,
+    // ffmpeg directo con la misma calidad que pedía yt-dlp.
+    private suspend fun convertNative(
+        downloadId: String,
+        sourceFile: File,
+        sourceExt: String,
+        stagingDir: File,
+        config: DownloadConfig,
+        onFraction: (Float) -> Unit
+    ): File {
+        if (config.mode == DownloadMode.VIDEO) {
+            val wanted = config.videoFormat.ext
+            if (sourceExt == wanted) {
+                onFraction(1f)
+                return sourceFile
+            }
+            val out = File(stagingDir, "salida.$wanted")
+            runFfmpeg(
+                downloadId,
+                listOf(
+                    "-y", "-i", sourceFile.absolutePath,
+                    "-c", "copy", out.absolutePath
+                ),
+                config.media.durationSeconds,
+                onFraction
+            )
+            if (!out.isFile || out.length() == 0L) {
+                error("ffmpeg no produjo el archivo de video")
+            }
+            return out
+        }
+
+        val wanted = config.audioFormat
+        // AAC en MP4 pedido como M4A: mismo contenedor, cero trabajo.
+        if (wanted == AudioFormatOption.M4A && sourceExt == "m4a") {
+            onFraction(1f)
+            return sourceFile
+        }
+        val out = File(stagingDir, "salida.${wanted.ext}")
+        val qualityFlag = when (config.selectedQuality.audioBitrate) {
+            "320K" -> "0"
+            "256K" -> "2"
+            "192K" -> "5"
+            "128K" -> "7"
+            else -> "0"
+        }
+        val bitrate = config.selectedQuality.audioBitrate
+            ?.removeSuffix("K")?.toIntOrNull() ?: 320
+        val codecArgs = when (wanted) {
+            // Opus pedido y la fuente ya es Opus (WebM): remux copia,
+            // sin recodificar ni perder calidad.
+            AudioFormatOption.OPUS ->
+                if (sourceExt == "webm") listOf("-c:a", "copy")
+                else listOf("-c:a", "libopus", "-b:a", "${minOf(bitrate, 256)}k")
+            AudioFormatOption.MP3 ->
+                listOf("-c:a", "libmp3lame", "-q:a", qualityFlag)
+            AudioFormatOption.M4A ->
+                listOf("-c:a", "aac", "-b:a", "${bitrate}k")
+            AudioFormatOption.FLAC -> {
+                val sampleArgs = when (config.flacBitDepth) {
+                    24 -> listOf(
+                        "-sample_fmt", "s32", "-bits_per_raw_sample", "24"
+                    )
+                    32 -> listOf(
+                        "-sample_fmt", "s32", "-bits_per_raw_sample", "32",
+                        "-strict", "experimental"
+                    )
+                    else -> listOf("-sample_fmt", "s16")
+                }
+                listOf("-c:a", "flac") + sampleArgs
+            }
+        }
+        runFfmpeg(
+            downloadId,
+            listOf("-y", "-i", sourceFile.absolutePath, "-vn") +
+                codecArgs + out.absolutePath,
+            config.media.durationSeconds,
+            onFraction
+        )
+        if (!out.isFile || out.length() == 0L) {
+            error("ffmpeg no produjo el archivo de audio")
+        }
+        return out
+    }
+
+    // Localiza el binario ffmpeg que ya trae la app (módulo ffmpeg de
+    // youtubedl-android): primero libffmpeg.so en nativeLibraryDir
+    // (ejecutable sin violar W^X), luego el árbol extraído en
+    // noBackupFilesDir. Null si aún no se extrajo: el llamador espera
+    // al motor una vez y reintenta; si sigue sin aparecer, el camino
+    // nativo falla y entra el respaldo yt-dlp.
+    private fun findFfmpegBinary(): File? {
+        cachedFfmpegBinary?.takeIf { it.exists() }?.let { return it }
+        val nativeDir = context.applicationInfo.nativeLibraryDir
+        val candidates = mutableListOf<File>()
+        if (!nativeDir.isNullOrBlank()) {
+            candidates += File(nativeDir, "libffmpeg.so")
+        }
+        val extracted = File(context.noBackupFilesDir, "youtubedl-android")
+        if (extracted.isDirectory) {
+            extracted.walkTopDown().maxDepth(6)
+                .filter {
+                    it.isFile && (it.name == "ffmpeg" || it.name == "libffmpeg.so")
+                }
+                .sortedByDescending { it.absolutePath.contains("ffmpeg") }
+                .forEach { candidates += it }
+        }
+        val found = candidates.firstOrNull { it.isFile && it.length() > 0 }
+        if (found != null) {
+            runCatching { found.setExecutable(true) }
+            cachedFfmpegBinary = found
+            AppLog.logAction(context, "ffmpeg directo: ${found.absolutePath}")
+        }
+        return found
+    }
+
+    // Corre ffmpeg como proceso directo (sin Python ni yt-dlp de por
+    // medio). Progreso desde el time= de su salida si se conoce la
+    // duración; cancelación matando el proceso.
+    private suspend fun runFfmpeg(
+        downloadId: String,
+        args: List<String>,
+        durationSeconds: Long,
+        onFraction: (Float) -> Unit
+    ) {
+        var binary = findFfmpegBinary()
+        if (binary == null) {
+            // Primera vez: el binario se extrae al inicializar el
+            // motor. Se espera una vez y se reintenta la búsqueda.
+            LiquidDropApp.awaitEngineReady()
+            binary = findFfmpegBinary()
+        }
+        val ffmpeg = binary ?: error("ffmpeg no localizado para convertir")
+        val command = listOf(ffmpeg.absolutePath) + args
+        val builder = ProcessBuilder(command).redirectErrorStream(true)
+        // Librerías compartidas del paquete extraído + nativas.
+        val libDirs = mutableListOf<String>()
+        context.applicationInfo.nativeLibraryDir?.let { libDirs += it }
+        val packages = File(context.noBackupFilesDir, "youtubedl-android/packages")
+        packages.listFiles()?.forEach { pkg ->
+            File(pkg, "usr/lib").takeIf { it.isDirectory }
+                ?.let { libDirs += it.absolutePath }
+            File(pkg, "lib").takeIf { it.isDirectory }
+                ?.let { libDirs += it.absolutePath }
+        }
+        ffmpeg.parentFile?.let { libDirs += it.absolutePath }
+        builder.environment()["LD_LIBRARY_PATH"] =
+            libDirs.distinct().joinToString(":")
+        val process = builder.start()
+        activeFfmpegProcesses[downloadId] = process
+        val tail = StringBuilder()
+        try {
+            process.inputStream.bufferedReader().useLines { lines ->
+                for (line in lines) {
+                    if (tail.length > 4000) tail.delete(0, tail.length - 2000)
+                    tail.append(line).append('\n')
+                    if (durationSeconds > 0) {
+                        val match = Regex("""time=(\d+):(\d+):(\d+(?:\.\d+)?)""")
+                            .find(line)
+                        if (match != null) {
+                            val seconds = match.groupValues[1].toLong() * 3600 +
+                                match.groupValues[2].toLong() * 60 +
+                                match.groupValues[3].toDouble()
+                            onFraction(
+                                (seconds / durationSeconds).toFloat()
+                                    .coerceIn(0f, 1f)
+                            )
+                        }
+                    }
+                }
+            }
+            val exit = process.waitFor()
+            if (downloadId in cancelledDownloads) {
+                throw InterruptedException("Descarga cancelada")
+            }
+            if (exit != 0) {
+                error("ffmpeg salió con código $exit: ${tail.takeLast(500)}")
+            }
+        } finally {
+            activeFfmpegProcesses.remove(downloadId)
+            runCatching { process.destroy() }
+        }
+        onFraction(1f)
+    }
+
+    // Petición de descarga de yt-dlp (respaldo 5.3): sin pin de
+    // cliente android (causa del "Requested format is not
+    // available"), selector flexible en audio, y velocidad tipo
+    // Seal: fragmentos concurrentes, buffer grande y, con URL
+    // directa, los headers del cliente que la creó (sin ellos
+    // googlevideo estrangula) + rangos HTTP de 10 MB.
     private fun buildDownloadRequest(
         targetUrl: String,
         stagingDir: File,
@@ -3218,6 +3663,14 @@ class YoutubeDlRepository(private val context: Context) {
         addOption("--no-playlist")
         addOption("--no-warnings")
         addOption("--newline")
+        addOption("--concurrent-fragments", "4")
+        addOption("--buffer-size", "1M")
+        if (isDirectUrl) {
+            addOption("--http-chunk-size", "10485760")
+            streamClientHeaders(targetUrl).forEach { (name, value) ->
+                addOption("--add-header", "$name:$value")
+            }
+        }
 
         if (config.mode == DownloadMode.VIDEO) {
             if (!isDirectUrl) {
@@ -3284,11 +3737,19 @@ class YoutubeDlRepository(private val context: Context) {
     }
 
     fun cancelDownload(downloadId: String) {
+        // Marca primero: los bucles nativos cortan aunque la
+        // desconexión tarde, y executeDownload no entra a respaldos.
+        cancelledDownloads.add(downloadId)
+        activeNativeConnections.remove(downloadId)?.forEach { connection ->
+            runCatching { connection.disconnect() }
+        }
+        activeFfmpegProcesses.remove(downloadId)?.let { process ->
+            runCatching { process.destroy() }
+        }
         runCatching {
             YoutubeDL.getInstance().destroyProcessById(downloadId)
         }
     }
-
     private fun parseEntries(dump: YtDlpDumpDto): List<MediaItem> {
         val rawEntries = dump.entries.orEmpty()
         return rawEntries.mapNotNull { entry ->
