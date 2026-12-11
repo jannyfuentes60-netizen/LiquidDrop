@@ -131,6 +131,35 @@ class CoverImage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // 5.0 fluidez: decodificar la portada AL TAMAÑO MOSTRADO, no a
+    // resolución completa. Las URLs vienen grandes a propósito
+    // (maxresdefault 1280x720, YouTube Music a 1080) para que el
+    // reproductor se vea nítido, pero decodificar 1280 px para una
+    // fila de 48 dp en cada tarjeta del scroll quemaba CPU/GPU y
+    // memoria en gama baja (tirones al deslizar, peor con presupuesto
+    // de frame de 120 Hz). El tamaño de decodificación sale del
+    // tamaño en pantalla x densidad; la fuente sigue siendo la
+    // grande, así que no se pierde nitidez donde sí se ve.
+    if (width != null && height != null) {
+      return _buildSized(context, width!, height!);
+    }
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final w =
+            width ??
+            (constraints.hasBoundedWidth ? constraints.maxWidth : 360.0);
+        final h =
+            height ??
+            (constraints.hasBoundedHeight ? constraints.maxHeight : w);
+        return _buildSized(context, w, h);
+      },
+    );
+  }
+
+  Widget _buildSized(BuildContext context, double displayW, double displayH) {
+    final dpr = MediaQuery.devicePixelRatioOf(context);
+    final cacheWidth = (displayW * dpr).ceil().clamp(64, 1440);
+    final cacheHeight = (displayH * dpr).ceil().clamp(64, 1440);
     final resolved = _resolvedUrl;
     Widget child;
     if (resolved == null) {
@@ -141,6 +170,8 @@ class CoverImage extends StatelessWidget {
         width: width,
         height: height,
         fit: fit,
+        cacheWidth: cacheWidth,
+        cacheHeight: cacheHeight,
         errorBuilder: (_, _, _) => _placeholder(context),
       );
     } else {
@@ -154,6 +185,8 @@ class CoverImage extends StatelessWidget {
         height: height,
         fit: fit,
         placeholder: _placeholder(context),
+        memCacheWidth: cacheWidth,
+        memCacheHeight: cacheHeight,
       );
     }
     if (borderRadius != BorderRadius.zero) {
@@ -183,6 +216,8 @@ class _NetworkCoverImage extends StatefulWidget {
     required this.height,
     required this.fit,
     required this.placeholder,
+    required this.memCacheWidth,
+    required this.memCacheHeight,
   });
 
   final String url;
@@ -191,6 +226,11 @@ class _NetworkCoverImage extends StatefulWidget {
   final double? height;
   final BoxFit fit;
   final Widget placeholder;
+
+  /// Tamaño de decodificación en memoria (5.0): el mostrado x
+  /// densidad, no la resolución completa de la fuente.
+  final int memCacheWidth;
+  final int memCacheHeight;
 
   @override
   State<_NetworkCoverImage> createState() => _NetworkCoverImageState();
@@ -217,6 +257,8 @@ class _NetworkCoverImageState extends State<_NetworkCoverImage> {
       width: widget.width,
       height: widget.height,
       fit: widget.fit,
+      memCacheWidth: widget.memCacheWidth,
+      memCacheHeight: widget.memCacheHeight,
       placeholder: (_, _) => widget.placeholder,
       errorWidget: (_, _, _) => widget.placeholder,
       errorListener: (_) {

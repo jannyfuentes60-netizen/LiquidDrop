@@ -2,12 +2,13 @@ import 'dart:async';
 
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show ScrollCacheExtent;
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/models/media.dart';
 import '../../core/providers/providers.dart';
-import '../../core/theme/mornye_tokens.dart';
+import '../../widgets/bottom_clearance.dart';
 import '../../widgets/cover_image.dart';
 import '../../widgets/mornye_chrome.dart';
 import '../../widgets/mornye_menu.dart';
@@ -189,7 +190,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     // completo no está en la API pública): el tap abre la hoja de
     // descarga y el audio se baja de YouTube vía yt-dlp.
     if (item.id.startsWith('deezer:')) {
-      showDownloadSheet(context, ref, track: item, initialPlatform: 'Deezer');
+      showDownloadSheet(context, ref, track: item);
       return;
     }
     ref
@@ -213,18 +214,12 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     final glassEnabled = ref.watch(glassActuallyEnabledProvider);
     final recents = ref.watch(recentSearchesProvider);
     final query = _controller.text.trim();
-    // 4.2: el despeje inferior vive DENTRO de la deslizada (en el
-    // último espaciador de los resultados), no en un padding
-    // exterior que recorte la pantalla (ver app.dart): la última
-    // rola sube por encima de la pastilla/barra.
-    final bottomClearance = MornyeBarSizes.contentBottomInset(
-      collapsed: ref.watch(chromeCollapsedProvider),
-      hasPlayer: ref.watch(
-        playerStateProvider.select((state) => state.hasTrack),
-      ),
-      systemBottomInset: MediaQuery.paddingOf(context).bottom,
-    );
+    // 4.2/5.0: el despeje inferior vive DENTRO de la deslizada y lo
+    // observa solo el espaciador final (BottomClearanceSpace), no
+    // esta pantalla: plegar la barra al deslizar ya no reconstruye
+    // Buscar entero.
     return CustomScrollView(
+      scrollCacheExtent: const ScrollCacheExtent.pixels(600),
       slivers: <Widget>[
         // Encabezado (fase 3.6): como el de Inicio (3.5) — el
         // `SliverAppBar.large` es el cuadro del top que Mornye NO
@@ -361,9 +356,9 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                     : 'Busca en YouTube Music',
                 message: _source == 'deezer'
                     ? 'Escribe una canción o un artista y pulsa buscar. '
-                        'El audio se descarga de YouTube.'
+                          'El audio se descarga de YouTube.'
                     : 'Escribe una canción, un artista o una lista y '
-                        'pulsa buscar.',
+                          'pulsa buscar.',
               ),
             )
           else ...<Widget>[
@@ -531,13 +526,8 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                     item,
                     anchor: anchor,
                     queue: _visibleSongs,
-                    onDownload: (downloadItem) => showDownloadSheet(
-                      context,
-                      ref,
-                      track: downloadItem,
-                      initialPlatform:
-                          _source == 'deezer' ? 'Deezer' : 'YouTube',
-                    ),
+                    onDownload: (downloadItem) =>
+                        showDownloadSheet(context, ref, track: downloadItem),
                   ),
                 );
               }, childCount: _visibleSongs.length),
@@ -546,9 +536,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
           // 4.2: 16 de respiro + el despeje del cromo real dentro
           // de la deslizada: la última rola puede subir por encima
           // de la pastilla/barra y la deslizada llega hasta abajo.
-          SliverToBoxAdapter(
-            child: SizedBox(height: 16 + bottomClearance),
-          ),
+          const SliverToBoxAdapter(child: BottomClearanceSpace(extra: 16)),
         ],
       ],
     );
@@ -788,8 +776,8 @@ class _SearchRow extends StatelessWidget {
               color: theme.colorScheme.onSurfaceVariant.withValues(alpha: 0.6),
             )
           : item.isDownloadable
-              ? SongDownloadButton(item: item)
-              : null,
+          ? SongDownloadButton(item: item)
+          : null,
       onTap: onTap,
     );
     if (isCollection || onLongPress == null) return tile;

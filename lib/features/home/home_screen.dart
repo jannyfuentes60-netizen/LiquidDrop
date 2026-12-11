@@ -3,6 +3,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show ScrollCacheExtent;
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -11,6 +12,7 @@ import '../../core/models/media.dart';
 import '../../core/providers/providers.dart';
 import '../../core/theme/mornye_motion.dart';
 import '../../core/theme/mornye_tokens.dart';
+import '../../widgets/bottom_clearance.dart';
 import '../../widgets/cover_image.dart';
 import '../../widgets/mornye_chrome.dart';
 import '../../widgets/mornye_glass_press.dart';
@@ -160,20 +162,13 @@ class HomeScreen extends ConsumerWidget {
     });
     final layoutAsync = ref.watch(homeLayoutProvider);
     final glassEnabled = ref.watch(glassActuallyEnabledProvider);
-    // 4.2: el despeje inferior vive DENTRO de la deslizada (en el
-    // pie, último ítem de la lista), no en un padding exterior que
-    // recorte la pantalla (ver app.dart): la deslizada se extiende
-    // hasta abajo y el botón "Editar inicio" sube por encima de la
-    // pastilla/barra. Sigue al cromo real (plegada 52, sin rola 64,
-    // con rola 120) + inset del sistema + 8 de aire.
-    final bottomClearance = MornyeBarSizes.contentBottomInset(
-      collapsed: ref.watch(chromeCollapsedProvider),
-      hasPlayer: ref.watch(
-        playerStateProvider.select((state) => state.hasTrack),
-      ),
-      systemBottomInset: MediaQuery.paddingOf(context).bottom,
-    );
+    // 4.2/5.0: el despeje inferior vive DENTRO de la deslizada y lo
+    // observa solo el pie (BottomClearanceSpace), no esta pantalla:
+    // plegar la barra al deslizar ya no reconstruye el Inicio entero.
     return CustomScrollView(
+      // 5.0 fluidez: precargar un tramo más de scroll para que las
+      // secciones no se construyan en el frame en que entran.
+      scrollCacheExtent: const ScrollCacheExtent.pixels(600),
       slivers: <Widget>[
         // Encabezado (fase 3.5): el `SliverAppBar.large` dejaba ~70 dp
         // de negro vacío arriba — su alto expandido (~128 + barra de
@@ -252,15 +247,14 @@ class HomeScreen extends ConsumerWidget {
             // lo taparía).
             final completedCount = ref.watch(
               downloadsProvider.select(
-                (async) =>
-                    (async.value ?? const <DownloadEntity>[])
-                        .where(
-                          (d) =>
-                              d.status == 'COMPLETED' &&
-                              d.filePath != null &&
-                              d.filePath!.isNotEmpty,
-                        )
-                        .length,
+                (async) => (async.value ?? const <DownloadEntity>[])
+                    .where(
+                      (d) =>
+                          d.status == 'COMPLETED' &&
+                          d.filePath != null &&
+                          d.filePath!.isNotEmpty,
+                    )
+                    .length,
               ),
             );
             final widgets = _buildHomeWidgets(
@@ -269,8 +263,7 @@ class HomeScreen extends ConsumerWidget {
               sections,
               layoutAsync.value ?? _factoryLayout,
             );
-            if (widgets.isEmpty ||
-                (sections.isEmpty && completedCount == 0)) {
+            if (widgets.isEmpty || (sections.isEmpty && completedCount == 0)) {
               return const SliverFillRemaining(
                 hasScrollBody: false,
                 child: _EmptyHome(),
@@ -285,12 +278,15 @@ class HomeScreen extends ConsumerWidget {
                   // AQUÍ, dentro de la deslizada, no en un padding
                   // exterior — la deslizada se extiende hasta abajo y
                   // el botón sube por encima de la pastilla/barra.
-                  return Padding(
-                    padding: EdgeInsets.only(
-                      top: 16,
-                      bottom: 16 + bottomClearance,
-                    ),
-                    child: const _EditHomeButton(),
+                  return const Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      Padding(
+                        padding: EdgeInsets.only(top: 16, bottom: 16),
+                        child: _EditHomeButton(),
+                      ),
+                      BottomClearanceSpace(),
+                    ],
                   );
                 }
                 // Cada sección lleva su propio margen superior y su
@@ -343,7 +339,8 @@ class HomeScreen extends ConsumerWidget {
     // YTM (ytmShelf/ytmList y kinds desconocidos) no tienen entrada en
     // el layout: siempre se muestran, en el orden del servidor.
     final visibleKinds = <String>{
-      for (final entry in layout) if (entry.visible) entry.id,
+      for (final entry in layout)
+        if (entry.visible) entry.id,
     };
     bool isCuratedKind(String kind) =>
         kind == 'topPicks' ||
@@ -353,8 +350,7 @@ class HomeScreen extends ConsumerWidget {
         kind == 'recommended';
     for (final section in sections) {
       if (section.items.isEmpty) continue;
-      if (isCuratedKind(section.kind) &&
-          !visibleKinds.contains(section.kind)) {
+      if (isCuratedKind(section.kind) && !visibleKinds.contains(section.kind)) {
         continue;
       }
       if (section.kind == 'recentlyAdded') {
@@ -495,25 +491,24 @@ class _RecentlyAddedSection extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final downloadsAsync = ref.watch(downloadsProvider);
-    final recentlyAdded =
-        (downloadsAsync.value ?? const <DownloadEntity>[])
-            .where(
-              (d) =>
-                  d.status == 'COMPLETED' &&
-                  d.filePath != null &&
-                  d.filePath!.isNotEmpty,
-            )
-            .map(
-              (d) => MediaItem(
-                id: 'local:${d.id}',
-                title: d.title,
-                channel: d.channel,
-                thumbnailUrl: d.thumbnailUrl,
-                webpageUrl: d.filePath,
-                isLocal: true,
-              ),
-            )
-            .toList();
+    final recentlyAdded = (downloadsAsync.value ?? const <DownloadEntity>[])
+        .where(
+          (d) =>
+              d.status == 'COMPLETED' &&
+              d.filePath != null &&
+              d.filePath!.isNotEmpty,
+        )
+        .map(
+          (d) => MediaItem(
+            id: 'local:${d.id}',
+            title: d.title,
+            channel: d.channel,
+            thumbnailUrl: d.thumbnailUrl,
+            webpageUrl: d.filePath,
+            isLocal: true,
+          ),
+        )
+        .toList();
     if (recentlyAdded.isEmpty) return const SizedBox.shrink();
     return _CuratedSection(
       title: HomeScreen._curatedTitles['recentlyAdded']!,
@@ -637,11 +632,8 @@ class _HomeSectionView extends ConsumerWidget {
                   item,
                   anchor: anchor,
                   queue: section.items,
-                  onDownload: (downloadItem) => showDownloadSheet(
-                    context,
-                    ref,
-                    track: downloadItem,
-                  ),
+                  onDownload: (downloadItem) =>
+                      showDownloadSheet(context, ref, track: downloadItem),
                 ),
               ),
               'quickPlay' => _QuickPlayGrid(
@@ -654,11 +646,8 @@ class _HomeSectionView extends ConsumerWidget {
                   item,
                   anchor: anchor,
                   queue: section.items,
-                  onDownload: (downloadItem) => showDownloadSheet(
-                    context,
-                    ref,
-                    track: downloadItem,
-                  ),
+                  onDownload: (downloadItem) =>
+                      showDownloadSheet(context, ref, track: downloadItem),
                 ),
               ),
               'ytmList' => _YtmList(
@@ -671,11 +660,8 @@ class _HomeSectionView extends ConsumerWidget {
                   item,
                   anchor: anchor,
                   queue: section.items,
-                  onDownload: (downloadItem) => showDownloadSheet(
-                    context,
-                    ref,
-                    track: downloadItem,
-                  ),
+                  onDownload: (downloadItem) =>
+                      showDownloadSheet(context, ref, track: downloadItem),
                 ),
               ),
               // 'recentlyPlayed', 'recentlyAdded', 'recommended',
@@ -686,12 +672,8 @@ class _HomeSectionView extends ConsumerWidget {
                 section.isList
                     ? _YtmList(
                         items: section.items,
-                        onTap: (item) => HomeScreen._play(
-                          context,
-                          ref,
-                          item,
-                          section.items,
-                        ),
+                        onTap: (item) =>
+                            HomeScreen._play(context, ref, item, section.items),
                         onLongPress: (item, anchor) => showSongContextMenu(
                           context,
                           ref,
@@ -707,12 +689,8 @@ class _HomeSectionView extends ConsumerWidget {
                       )
                     : _ShelfRow(
                         items: section.items,
-                        onTap: (item) => HomeScreen._play(
-                          context,
-                          ref,
-                          item,
-                          section.items,
-                        ),
+                        onTap: (item) =>
+                            HomeScreen._play(context, ref, item, section.items),
                         onLongPress: (item, anchor) => showSongContextMenu(
                           context,
                           ref,
@@ -755,7 +733,6 @@ Widget _coverImage(
     ),
   );
 }
-
 
 /// Título bajo una portada de estantería: `labelLarge` 13 w400 `onSurface`
 /// (Mornye `_HomeShelfTile`, home_tab_intro.dart:1608).
@@ -879,87 +856,87 @@ class _TopPicksRow extends StatelessWidget {
                           height: cardHeight,
                           iconSize: 40,
                         ),
-                      Container(
-                        decoration: BoxDecoration(
-                          gradient: const LinearGradient(
-                            begin: Alignment.topCenter,
-                            end: Alignment.bottomCenter,
-                            colors: <Color>[
-                              Colors.transparent,
-                              Color(0x99000000),
-                            ],
-                            stops: <double>[0.45, 1.0],
-                          ),
-                          // Borde fino que define la tarjeta: con arte
-                          // oscuro (p. ej. "Marlboro Rojo", negro con
-                          // el ojo rojo) la tarjeta se perdía en el
-                          // fondo negro de la página y su parte superior
-                          // se leía como hueco vacío.
-                          border: Border.all(
-                            color: Colors.white.withValues(alpha: 0.08),
-                          ),
-                          borderRadius: BorderRadius.circular(12),
-                        ),
-                      ),
-                      // Botón de descarga VISIBLE arriba a la derecha
-                      // (4.1): abre la hoja directo.
-                      if (item.isDownloadable)
-                        Positioned(
-                          top: 12,
-                          right: 12,
-                          child: SongDownloadButton(item: item),
-                        ),
-                      PositionedDirectional(
-                        start: 16,
-                        end: 16,
-                        bottom: 16,
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          mainAxisSize: MainAxisSize.min,
-                          children: <Widget>[
-                            // Etiqueta superior del caption, como en
-                            // Mornye (`MornyeMixBanner` /
-                            // `MornyeAlbumPick`: etiqueta 13 w500
-                            // blanca 0.82 + título + artista).
-                            Text(
-                              'Hecho para ti',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: theme.textTheme.bodySmall?.copyWith(
-                                color: Colors.white.withValues(alpha: 0.82),
-                                fontSize: 13,
-                                fontWeight: FontWeight.w500,
-                              ),
+                        Container(
+                          decoration: BoxDecoration(
+                            gradient: const LinearGradient(
+                              begin: Alignment.topCenter,
+                              end: Alignment.bottomCenter,
+                              colors: <Color>[
+                                Colors.transparent,
+                                Color(0x99000000),
+                              ],
+                              stops: <double>[0.45, 1.0],
                             ),
-                            Text(
-                              item.title,
-                              maxLines: 2,
-                              overflow: TextOverflow.ellipsis,
-                              style: theme.textTheme.bodyMedium?.copyWith(
-                                color: Colors.white,
-                                fontSize: 13,
-                                fontWeight: FontWeight.w700,
-                              ),
+                            // Borde fino que define la tarjeta: con arte
+                            // oscuro (p. ej. "Marlboro Rojo", negro con
+                            // el ojo rojo) la tarjeta se perdía en el
+                            // fondo negro de la página y su parte superior
+                            // se leía como hueco vacío.
+                            border: Border.all(
+                              color: Colors.white.withValues(alpha: 0.08),
                             ),
-                            if (item.channel.isNotEmpty)
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                        ),
+                        // Botón de descarga VISIBLE arriba a la derecha
+                        // (4.1): abre la hoja directo.
+                        if (item.isDownloadable)
+                          Positioned(
+                            top: 12,
+                            right: 12,
+                            child: SongDownloadButton(item: item),
+                          ),
+                        PositionedDirectional(
+                          start: 16,
+                          end: 16,
+                          bottom: 16,
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            mainAxisSize: MainAxisSize.min,
+                            children: <Widget>[
+                              // Etiqueta superior del caption, como en
+                              // Mornye (`MornyeMixBanner` /
+                              // `MornyeAlbumPick`: etiqueta 13 w500
+                              // blanca 0.82 + título + artista).
                               Text(
-                                item.channel,
+                                'Hecho para ti',
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
-                                style: theme.textTheme.bodyMedium?.copyWith(
-                                  color: Colors.white.withValues(alpha: 0.9),
+                                style: theme.textTheme.bodySmall?.copyWith(
+                                  color: Colors.white.withValues(alpha: 0.82),
                                   fontSize: 13,
                                   fontWeight: FontWeight.w500,
                                 ),
                               ),
-                          ],
+                              Text(
+                                item.title,
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: theme.textTheme.bodyMedium?.copyWith(
+                                  color: Colors.white,
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                              if (item.channel.isNotEmpty)
+                                Text(
+                                  item.channel,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: theme.textTheme.bodyMedium?.copyWith(
+                                    color: Colors.white.withValues(alpha: 0.9),
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w500,
+                                  ),
+                                ),
+                            ],
+                          ),
                         ),
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
                 ),
               ),
-            ),
             ),
           );
         },
@@ -1009,12 +986,7 @@ class _ShelfRow extends StatelessWidget {
                     // la derecha (4.1): abre la hoja directo.
                     Stack(
                       children: <Widget>[
-                        _coverImage(
-                          item,
-                          width: 120,
-                          height: 120,
-                          radius: 10,
-                        ),
+                        _coverImage(item, width: 120, height: 120, radius: 10),
                         if (item.isDownloadable)
                           Positioned(
                             top: 6,
@@ -1081,9 +1053,9 @@ class _QuickPlayGrid extends StatelessWidget {
                         // (o si falla) el cuadro es una superficie
                         // diseñada, no un hueco.
                         Container(
-                          color: Theme.of(
-                            context,
-                          ).colorScheme.surfaceContainerHigh,
+                          color: Theme.of(context)
+                              .colorScheme
+                              .surfaceContainerHigh,
                         ),
                         // 4.1: portada con caché + fallback de YouTube
                         // (las recuperadas ya no caen al ♪). Sin tamaño:

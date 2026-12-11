@@ -2,12 +2,13 @@ import 'dart:async';
 
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show ScrollCacheExtent;
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/models/media.dart';
 import '../../core/providers/providers.dart';
-import '../../core/theme/mornye_tokens.dart';
+import '../../widgets/bottom_clearance.dart';
 import '../../widgets/cover_image.dart';
 import '../../widgets/mornye_menu.dart';
 
@@ -77,13 +78,15 @@ class DownloadsScreen extends ConsumerWidget {
     // Solo el estado de la vista (loading/error/empty/data): un tick
     // de progreso no cambia este String, así que no reconstruye nada.
     final viewState = ref.watch(
-      downloadsProvider.select(
-        (async) => async.when(
-          data: (items) => items.isEmpty ? 'empty' : 'data',
-          loading: () => 'loading',
-          error: (_, _) => 'error',
-        ),
-      ),
+      downloadsProvider.select((async) {
+        // 5.0: si ya hay datos, la lista se queda en el sitio aunque
+        // haya un refresco en curso: nunca volver al spinner (ese era
+        // el "parece que se reinicia" de Biblioteca). El spinner y el
+        // error solo salen cuando todavía no hay lista que mostrar.
+        final items = async.value;
+        if (items != null) return items.isEmpty ? 'empty' : 'data';
+        return async.hasError ? 'error' : 'loading';
+      }),
     );
     final activeCount = ref.watch(
       downloadsProvider.select(
@@ -100,6 +103,7 @@ class DownloadsScreen extends ConsumerWidget {
     // general baja hasta aquí.
     final downloadsKey = GlobalKey();
     return CustomScrollView(
+      scrollCacheExtent: const ScrollCacheExtent.pixels(600),
       slivers: <Widget>[
         // Encabezado (fase 3.6): como el de Inicio (3.5) — el
         // `SliverAppBar.large` es el cuadro del top que Mornye NO
@@ -170,17 +174,10 @@ class DownloadsScreen extends ConsumerWidget {
         // vacío/cargando/error el `SliverFillRemaining` ya llena la
         // pantalla y un despeje extra sería hueco negro.
         if (viewState == 'data')
-          SliverToBoxAdapter(
-            child: SizedBox(
-              height: MornyeBarSizes.contentBottomInset(
-                collapsed: ref.watch(chromeCollapsedProvider),
-                hasPlayer: ref.watch(
-                  playerStateProvider.select((state) => state.hasTrack),
-                ),
-                systemBottomInset: MediaQuery.paddingOf(context).bottom,
-              ),
-            ),
-          ),
+          // 5.0: el despeje lo observa solo el espaciador, no esta
+          // pantalla (plegar la barra al deslizar reconstruía
+          // Biblioteca entera).
+          const SliverToBoxAdapter(child: BottomClearanceSpace()),
       ],
     );
   }
@@ -387,17 +384,14 @@ class _RecentlyAddedSectionState extends ConsumerState<_RecentlyAddedSection> {
     // UI dejaba de actualizarse en vivo). La única suscripción vive
     // en `downloadsProvider`: aquí se siembra con su valor actual y
     // se escucha con `ref.listen` (se cierra solo al desmontar).
-    _onDownloads(
-      ref.read(downloadsProvider).value ?? const <DownloadEntity>[],
-    );
+    _onDownloads(ref.read(downloadsProvider).value ?? const <DownloadEntity>[]);
     ref.listen(downloadsProvider, (_, next) {
       _onDownloads(next.value ?? const <DownloadEntity>[]);
     });
-    // 4.3: al abrir la pantalla se vuelve a pedir la lista actual a
-    // Room (el provider siembra con getDownloads y el stream se
-    // re-suscribe): la fila aparece aunque el EventChannel estuviera
-    // atascado.
-    ref.read(downloadsRefreshProvider.notifier).bump();
+    // 5.0: sin bump() al montar. Antes cada sección hacía bump() en
+    // initState y eso recreaba el provider (loading -> desmonte ->
+    // remonte -> bump...): el parpadeo/reinicio de Biblioteca. El
+    // provider ya trae la lista en vivo (siembra + stream replay=1).
   }
 
   void _onDownloads(List<DownloadEntity> items) {
@@ -438,11 +432,15 @@ class _RecentlyAddedSectionState extends ConsumerState<_RecentlyAddedSection> {
     // título (2 líneas) + artista.
     final tileWidth = (width - 40 - 20) / 2;
     final aspectRatio = tileWidth / (tileWidth + 64);
-    return SliverToBoxAdapter(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          Padding(
+    // 5.0 fluidez: SliverGrid perezoso en vez de GridView shrinkWrap
+    // dentro de la deslizada. El shrinkWrap construía TODAS las
+    // celdas de completadas de golpe (con cientos de descargas, un
+    // tirón al entrar a Biblioteca y memoria de más en gama baja);
+    // el sliver solo construye las visibles (+ cacheExtent).
+    return SliverMainAxisGroup(
+      slivers: <Widget>[
+        SliverToBoxAdapter(
+          child: Padding(
             padding: const EdgeInsets.fromLTRB(20, 16, 20, 12),
             child: Text(
               'Agregados recientemente',
@@ -451,31 +449,29 @@ class _RecentlyAddedSectionState extends ConsumerState<_RecentlyAddedSection> {
               ),
             ),
           ),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 20),
-            child: GridView.builder(
-              shrinkWrap: true,
-              physics: const NeverScrollableScrollPhysics(),
-              gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                crossAxisCount: 2,
-                crossAxisSpacing: 20,
-                mainAxisSpacing: 16,
-                childAspectRatio: aspectRatio,
-              ),
-              itemCount: _completed.length,
-              itemBuilder: (context, index) {
-                final item = _completed[index];
-                return _RecentlyAddedTile(
-                  key: ValueKey('recent-${item.id}'),
-                  item: item,
-                  onTap: () => _play(item),
-                );
-              },
+        ),
+        SliverPadding(
+          padding: const EdgeInsets.symmetric(horizontal: 20),
+          sliver: SliverGrid.builder(
+            gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+              crossAxisCount: 2,
+              crossAxisSpacing: 20,
+              mainAxisSpacing: 16,
+              childAspectRatio: aspectRatio,
             ),
+            itemCount: _completed.length,
+            itemBuilder: (context, index) {
+              final item = _completed[index];
+              return _RecentlyAddedTile(
+                key: ValueKey('recent-${item.id}'),
+                item: item,
+                onTap: () => _play(item),
+              );
+            },
           ),
-          const SizedBox(height: 8),
-        ],
-      ),
+        ),
+        const SliverToBoxAdapter(child: SizedBox(height: 8)),
+      ],
     );
   }
 }
@@ -565,17 +561,14 @@ class _DownloadsListSectionState extends ConsumerState<_DownloadsListSection> {
     // 4.2: del provider, no del canal directo (ver
     // `_RecentlyAddedSectionState`): la lista se actualiza en vivo
     // al descargar, al terminar y al borrar, sin reiniciar.
-    _onDownloads(
-      ref.read(downloadsProvider).value ?? const <DownloadEntity>[],
-    );
+    _onDownloads(ref.read(downloadsProvider).value ?? const <DownloadEntity>[]);
     ref.listen(downloadsProvider, (_, next) {
       _onDownloads(next.value ?? const <DownloadEntity>[]);
     });
-    // 4.3: al abrir la pantalla se vuelve a pedir la lista actual a
-    // Room (el provider siembra con getDownloads y el stream se
-    // re-suscribe): la fila aparece aunque el EventChannel estuviera
-    // atascado.
-    ref.read(downloadsRefreshProvider.notifier).bump();
+    // 5.0: sin bump() al montar. Antes cada sección hacía bump() en
+    // initState y eso recreaba el provider (loading -> desmonte ->
+    // remonte -> bump...): el parpadeo/reinicio de Biblioteca. El
+    // provider ya trae la lista en vivo (siembra + stream replay=1).
   }
 
   void _onDownloads(List<DownloadEntity> items) {
@@ -720,7 +713,7 @@ class _DownloadRowState extends ConsumerState<_DownloadRow> {
 
   Future<void> _stop() async {
     await ref.read(hostChannelProvider).cancelDownload(_item.id);
-    // 4.4: re-leer Room para que la fila pase a cancelada en vivo:
+    // 4.4: re-leer Room para que la fila pase a cancelada en vivo y en el sitio:
     // antes solo dependía del EventChannel y si este estaba atascado
     // la fila se quedaba como "Descargando" hasta reiniciar.
     ref.read(downloadsRefreshProvider.notifier).bump();
@@ -731,7 +724,7 @@ class _DownloadRowState extends ConsumerState<_DownloadRow> {
 
   Future<void> _delete() async {
     await ref.read(hostChannelProvider).deleteDownload(_item.id);
-    // 4.4: re-leer Room para que la fila desaparezca en vivo: antes
+    // 4.4: re-leer Room para que la fila desaparezca en vivo y en el sitio: antes
     // solo dependía del EventChannel y si este estaba atascado la fila
     // borrada se quedaba visible hasta reiniciar.
     ref.read(downloadsRefreshProvider.notifier).bump();
@@ -741,8 +734,7 @@ class _DownloadRowState extends ConsumerState<_DownloadRow> {
   }
 
   Future<void> _retry() async {
-    final newId =
-        await ref.read(hostChannelProvider).retryDownload(_item.id);
+    final newId = await ref.read(hostChannelProvider).retryDownload(_item.id);
     if (newId != null) {
       // 4.4: la descarga reintentada aparece en vivo con su fila nueva.
       ref.read(downloadsRefreshProvider.notifier).bump();

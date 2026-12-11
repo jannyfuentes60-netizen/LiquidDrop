@@ -203,8 +203,10 @@ class _ShellState extends ConsumerState<_Shell>
     // la app se abrió compartiendo un link de YouTube (arranque en
     // frío). El compartir en caliente llega por `shareUrlStream`.
     WidgetsBinding.instance.addPostFrameCallback((_) => _handleLaunchShare());
-    _shareSubscription =
-        ref.read(hostChannelProvider).shareUrlStream.listen(_openShareSheet);
+    _shareSubscription = ref
+        .read(hostChannelProvider)
+        .shareUrlStream
+        .listen(_openShareSheet);
   }
 
   @override
@@ -225,8 +227,7 @@ class _ShellState extends ConsumerState<_Shell>
   Future<void> _openShareSheet(String url) async {
     if (_shareSheetOpen || !mounted) return;
     _shareSheetOpen = true;
-    final details =
-        await ref.read(hostChannelProvider).fetchVideoDetails(url);
+    final details = await ref.read(hostChannelProvider).fetchVideoDetails(url);
     if (!mounted) {
       _shareSheetOpen = false;
       return;
@@ -234,9 +235,7 @@ class _ShellState extends ConsumerState<_Shell>
     if (details == null) {
       _shareSheetOpen = false;
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('No se pudo leer ese video de YouTube.'),
-        ),
+        const SnackBar(content: Text('No se pudo leer ese video de YouTube.')),
       );
       return;
     }
@@ -316,32 +315,37 @@ class _ShellState extends ConsumerState<_Shell>
       bottomNavigationBar: ref.watch(settingsOpenProvider)
           ? null
           : AnimatedBuilder(
-        animation: _dip,
-        builder: (context, child) {
-          // Dip de la pastilla al aterrizar la portada: baja lo que el
-          // spring de cierre haya pasado (Mornye `landingDip`).
-          return Transform.translate(
-            offset: Offset(0, _dip.value * 12),
-            child: child,
-          );
-        },
-        child: SafeArea(
-          top: false,
-          // 4.1: la barra va pegada hasta abajo (sin el margen
-          // flotante de 8 dp de la 4.0): el usuario pidió extender
-          // la navegación hasta el borde inferior, no recortar nada.
-          minimum: const EdgeInsets.fromLTRB(20, 0, 20, 0),
-          child: MornyeBottomBar(
-            collapsed: collapsed,
-            destinations: _Shell._tabs,
-            selectedIndex: widget.navigationShell.currentIndex,
-            onSelected: _goBranch,
-            onHome: () => _goBranch(0),
-            onSearch: () => _goBranch(2),
-            glassEnabled: glassEnabled,
-          ),
-        ),
-      ),
+              animation: _dip,
+              builder: (context, child) {
+                // Dip de la pastilla al aterrizar la portada: baja lo que el
+                // spring de cierre haya pasado (Mornye `landingDip`).
+                return Transform.translate(
+                  offset: Offset(0, _dip.value * 12),
+                  child: child,
+                );
+              },
+              child: SafeArea(
+                top: false,
+                // 4.1: la barra va pegada hasta abajo (sin el margen
+                // flotante de 8 dp de la 4.0): el usuario pidió extender
+                // la navegación hasta el borde inferior, no recortar nada.
+                minimum: const EdgeInsets.fromLTRB(20, 0, 20, 0),
+                // 5.0 fluidez: la barra de vidrio (blur sobre el contenido
+                // que se desliza debajo) en su propia capa: su repintado no
+                // arrastra al resto y viceversa.
+                child: RepaintBoundary(
+                  child: MornyeBottomBar(
+                    collapsed: collapsed,
+                    destinations: _Shell._tabs,
+                    selectedIndex: widget.navigationShell.currentIndex,
+                    onSelected: _goBranch,
+                    onHome: () => _goBranch(0),
+                    onSearch: () => _goBranch(2),
+                    glassEnabled: glassEnabled,
+                  ),
+                ),
+              ),
+            ),
     );
   }
 }

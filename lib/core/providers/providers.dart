@@ -150,15 +150,15 @@ final homeSectionsProvider = FutureProvider<List<HomeSection>>((ref) async {
   return host.getHomeSections();
 });
 
-/// Contador para forzar una re-lectura de las descargas (4.3): al abrir
-/// Biblioteca/Descargas y al encolar una descarga, la lista se vuelve a
-/// pedir a Room para que la fila aparezca aunque el EventChannel esté
-/// atascado; la re-suscripción además re-arranca el job nativo del canal.
+/// Contador para forzar una re-lectura de las descargas: al encolar,
+/// borrar, cancelar o reintentar, `DownloadsNotifier` re-lee Room y
+/// actualiza la lista en el sitio (5.0: ya NO recrea el provider ni
+/// pasa por `loading`, que era el parpadeo/reinicio de Biblioteca).
 /// (Riverpod 3 ya no tiene StateProvider: es un Notifier, como el resto.)
 final downloadsRefreshProvider =
     NotifierProvider<DownloadsRefreshNotifier, int>(
-  DownloadsRefreshNotifier.new,
-);
+      DownloadsRefreshNotifier.new,
+    );
 
 class DownloadsRefreshNotifier extends Notifier<int> {
   @override
@@ -167,17 +167,103 @@ class DownloadsRefreshNotifier extends Notifier<int> {
   void bump() => state++;
 }
 
-/// Descargas (Room en nativo, vía EventChannel en fase 4).
-final downloadsProvider = StreamProvider<List<DownloadEntity>>((ref) async* {
-  final host = ref.watch(hostChannelProvider);
-  ref.watch(downloadsRefreshProvider);
-  // 4.3: siembra con la foto actual de Room ANTES de seguir el stream
-  // en vivo: así la fila aparece en cuanto se abre la pantalla o se
-  // encola una descarga, aunque el EventChannel no haya emitido (ese
-  // era el "ni siquiera aparece que está descargando").
-  yield await host.getDownloads();
-  yield* host.downloadsStream;
-});
+/// Descargas (Room en nativo, vía EventChannel).
+///
+/// 5.0 — arreglo de la Biblioteca en vivo. Antes esto era un
+/// `StreamProvider` que observaba `downloadsRefreshProvider`: cada
+/// `bump()` (al encolar, borrar, cancelar, reintentar y al montar las
+/// secciones de Biblioteca) RECREABA el stream y el estado pasaba a
+/// `AsyncLoading`, así que la Biblioteca reemplazaba la lista por el
+/// spinner ("parece que se reinicia"), las secciones se desmontaban y
+/// al volver los datos se remontaban y volvían a hacer `bump()`: un
+/// ciclo de parpadeo/reinicio, y el cambio solo se veía al cambiar de
+/// pestaña. El canal nativo (SharedFlow replay=1 de la 4.4) ya emitía
+/// bien; el problema era esta recreación en Dart.
+///
+/// Ahora es un Notifier con UNA sola suscripción al stream compartido:
+/// siembra con la foto actual de Room, cada emisión actualiza el
+/// estado EN EL SITIO (nunca vuelve a `loading` si ya hay datos) y el
+/// `bump()` de refresco solo re-lee Room y actualiza en el sitio, sin
+/// recrear la suscripción ni desmontar la lista.
+class DownloadsNotifier extends Notifier<AsyncValue<List<DownloadEntity>>> {
+  StreamSubscription<List<DownloadEntity>>? _subscription;
+
+  @override
+  AsyncValue<List<DownloadEntity>> build() {
+    final host = ref.watch(hostChannelProvider);
+    // El refresco manual (encolar/borrar/cancelar/reintentar) re-lee
+    // Room SIN recrear este provider: la lista se actualiza en el
+    // sitio, sin spinner ni reinicio de la pantalla.
+    ref.listen(downloadsRefreshProvider, (previous, next) {
+      if (previous != next) unawaited(refresh());
+    });
+    _subscription?.cancel();
+    _subscription = host.downloadsStream.listen(
+      _apply,
+      onError: (Object error, StackTrace stackTrace) {
+        // Sin datos todavía, el error se muestra; con datos, se
+        // conserva la lista y el siguiente cambio la corrige.
+        if (state.value == null) state = AsyncError(error, stackTrace);
+      },
+    );
+    ref.onDispose(() => _subscription?.cancel());
+    unawaited(_seed(host));
+    return const AsyncLoading<List<DownloadEntity>>();
+  }
+
+  /// Siembra con la foto actual de Room (la fila aparece al abrir la
+  /// pantalla aunque el EventChannel no haya emitido todavía). No
+  /// pisa datos más recientes que ya haya traído el stream.
+  Future<void> _seed(HostChannel host) async {
+    try {
+      final items = await host.getDownloads();
+      if (state.value == null) _apply(items);
+    } catch (_) {
+      // Sin host conectado el stream corrige al emitir (replay=1).
+    }
+  }
+
+  /// Re-lectura manual de Room tras una acción (descargar/borrar/…):
+  /// actualiza la lista en el sitio, sin pasar por `loading`.
+  Future<void> refresh() async {
+    try {
+      _apply(await ref.read(hostChannelProvider).getDownloads());
+    } catch (_) {
+      // Si la re-lectura falla, el stream en vivo sigue mandando.
+    }
+  }
+
+  void _apply(List<DownloadEntity> items) {
+    final current = state.value;
+    if (current != null && _sameDownloads(current, items)) return;
+    state = AsyncData<List<DownloadEntity>>(items);
+  }
+
+  static bool _sameDownloads(List<DownloadEntity> a, List<DownloadEntity> b) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      final x = a[i];
+      final y = b[i];
+      if (x.id != y.id ||
+          x.status != y.status ||
+          x.progress != y.progress ||
+          x.title != y.title ||
+          x.channel != y.channel ||
+          x.thumbnailUrl != y.thumbnailUrl ||
+          x.filePath != y.filePath ||
+          x.fileUri != y.fileUri ||
+          x.errorMessage != y.errorMessage) {
+        return false;
+      }
+    }
+    return true;
+  }
+}
+
+final downloadsProvider =
+    NotifierProvider<DownloadsNotifier, AsyncValue<List<DownloadEntity>>>(
+      DownloadsNotifier.new,
+    );
 
 /// Orden/visibilidad de las secciones del inicio (Edit Home).
 ///
@@ -272,9 +358,9 @@ class SettingsOpenNotifier extends Notifier<bool> {
   void set(bool value) => state = value;
 }
 
-final settingsOpenProvider =
-    NotifierProvider<SettingsOpenNotifier, bool>(SettingsOpenNotifier.new);
-
+final settingsOpenProvider = NotifierProvider<SettingsOpenNotifier, bool>(
+  SettingsOpenNotifier.new,
+);
 
 class AppearanceSettingsNotifier extends Notifier<AppearanceSettings> {
   bool _disposed = false;
@@ -292,11 +378,10 @@ class AppearanceSettingsNotifier extends Notifier<AppearanceSettings> {
     state = AppearanceSettings(
       style: prefs.getString('appearance_style') ?? 'mornye',
       accent: mornyeAccentFromName(prefs.getString('appearance_accent')),
-      glassClarity:
-          (prefs.getDouble('appearance_glass_clarity') ?? 0.75).clamp(
-            0.0,
-            1.0,
-          ),
+      glassClarity: (prefs.getDouble('appearance_glass_clarity') ?? 0.75).clamp(
+        0.0,
+        1.0,
+      ),
       glassOutlines: prefs.getBool('appearance_glass_outlines') ?? true,
       themeMode: _themeModeFromName(prefs.getString('appearance_theme_mode')),
       useSystemFont: prefs.getBool('appearance_use_system_font') ?? true,

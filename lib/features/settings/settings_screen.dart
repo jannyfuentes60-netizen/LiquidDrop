@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show ScrollCacheExtent;
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -11,7 +12,6 @@ import '../../widgets/mornye_sheet.dart';
 import '../player/audio_output_sheet.dart';
 import '../update/update_controller.dart';
 import 'appearance_screen.dart';
-import 'mornye_server_screen.dart';
 import 'profile_screen.dart';
 import 'settings_layout.dart';
 
@@ -317,13 +317,6 @@ class _SettingsContentState extends ConsumerState<SettingsContent> {
           subtitle: 'Calidades y descargas',
           page: _DownloadSettingsPage(),
         ),
-        const _Category(
-          icon: CupertinoIcons.cloud,
-          color: Colors.teal,
-          title: 'Servidor Mornye',
-          subtitle: 'FLAC real desde tu servidor (Tidal, Qobuz…)',
-          page: MornyeServerScreen(),
-        ),
       ],
       <_Category>[
         const _Category(
@@ -360,6 +353,7 @@ class _SettingsContentState extends ConsumerState<SettingsContent> {
         'perfil'.contains(_query.toLowerCase()) ||
         profileName.toLowerCase().contains(_query.toLowerCase());
     return ListView(
+      scrollCacheExtent: const ScrollCacheExtent.pixels(600),
       // Fase 3.11: margen de página 16 en todos los lados (nada
       // pegado al borde: la 3.6 lo dejó a 0 y el usuario pidió aire).
       // El buscador, la tarjeta de perfil y los grupos heredan este
