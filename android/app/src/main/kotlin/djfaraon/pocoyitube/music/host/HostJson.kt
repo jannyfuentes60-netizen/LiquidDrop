@@ -4,6 +4,8 @@ import djfaraon.pocoyitube.music.data.local.DownloadEntity
 import djfaraon.pocoyitube.music.data.ytdlp.YoutubeDlRepository.HomeSection
 import djfaraon.pocoyitube.music.data.ytdlp.YoutubeDlRepository.LyricLine
 import djfaraon.pocoyitube.music.data.ytdlp.YoutubeDlRepository.LyricsResult
+import djfaraon.pocoyitube.music.data.ytdlp.YoutubeDlRepository.ArtistPage
+import djfaraon.pocoyitube.music.data.ytdlp.YoutubeDlRepository.CollectionPage
 import djfaraon.pocoyitube.music.data.ytdlp.YoutubeDlRepository.YtmSearchResult
 import djfaraon.pocoyitube.music.model.MediaItem
 import djfaraon.pocoyitube.music.player.PlayerState
@@ -22,9 +24,18 @@ fun mediaToMap(media: MediaItem): Map<String, Any?> = mapOf(
     "thumbnailUrl" to media.thumbnailUrl,
     "webpageUrl" to media.webpageUrl,
     "browseId" to media.browseId,
+    "browseParams" to media.browseParams,
     "durationMs" to media.durationSeconds * 1000L,
-    "isVideo" to false,
-    "isLocal" to false
+    "isVideo" to (media.isVideo || media.kind == "video"),
+    "isLocal" to false,
+    "explicit" to media.explicit,
+    "kind" to media.kind,
+    "pageType" to media.pageType,
+    "artistBrowseId" to media.artistBrowseId,
+    "albumBrowseId" to media.albumBrowseId,
+    "albumTitle" to media.albumTitle,
+    "year" to media.year,
+    "subtitle" to media.subtitle
 )
 
 // Archivo local descargado: id "local:<entityId>", sin duración
@@ -36,9 +47,19 @@ fun localToMap(entity: DownloadEntity): Map<String, Any?> = mapOf(
     "thumbnailUrl" to entity.thumbnailUrl,
     "webpageUrl" to (entity.fileUri ?: entity.filePath ?: ""),
     "browseId" to null,
+    "browseParams" to null,
     "durationMs" to 0L,
     "isVideo" to false,
-    "isLocal" to true
+    "isLocal" to true,
+    "explicit" to entity.explicit,
+    "kind" to "song",
+    "pageType" to null,
+    "artistBrowseId" to entity.artistBrowseId,
+    "albumBrowseId" to entity.albumBrowseId,
+    "albumTitle" to entity.albumTitle,
+    "year" to entity.year,
+    "subtitle" to null,
+    "videoId" to entity.videoId
 )
 
 fun homeCardToMap(item: HomeCardItem): Map<String, Any?> = when (item) {
@@ -69,7 +90,27 @@ fun homeSectionToMap(section: HomeSection): Map<String, Any?> = mapOf(
 fun ytmSearchResultToMap(result: YtmSearchResult): Map<String, Any?> = mapOf(
     "songs" to result.songs.map { mediaToMap(it) },
     "videos" to result.videos.map { mediaToMap(it) },
-    "lists" to result.lists.map { mediaToMap(it) }
+    "albums" to result.albums.map { mediaToMap(it) },
+    "playlists" to result.playlists.map { mediaToMap(it) },
+    "artists" to result.artists.map { mediaToMap(it) },
+    // Compatibilidad con lectores viejos de "lists".
+    "lists" to (result.albums + result.playlists + result.artists)
+        .map { mediaToMap(it) }
+)
+
+fun collectionPageToMap(page: CollectionPage): Map<String, Any?> = mapOf(
+    "item" to mediaToMap(page.item),
+    "tracks" to page.tracks.map { mediaToMap(it) },
+    "description" to page.description
+)
+
+fun artistPageToMap(page: ArtistPage): Map<String, Any?> = mapOf(
+    "item" to mediaToMap(page.item),
+    "monthlyListeners" to page.monthlyListeners,
+    "description" to page.description,
+    "topSongs" to page.topSongs.map { mediaToMap(it) },
+    "sections" to page.sections.map { homeSectionToMap(it) },
+    "latestRelease" to page.latestRelease?.let { mediaToMap(it) }
 )
 
 // Fila de Room para Dart (Descargas): los campos que espera
@@ -88,7 +129,13 @@ fun downloadEntityToMap(entity: DownloadEntity): Map<String, Any?> = mapOf(
     // archivos importados de la Kotlin.
     "fileUri" to entity.fileUri,
     "filePath" to entity.filePath,
-    "errorMessage" to entity.errorMessage
+    "errorMessage" to entity.errorMessage,
+    "videoId" to entity.videoId,
+    "explicit" to entity.explicit,
+    "artistBrowseId" to entity.artistBrowseId,
+    "albumBrowseId" to entity.albumBrowseId,
+    "albumTitle" to entity.albumTitle,
+    "year" to entity.year
 )
 
 // MediaItem que viene de Dart (resolveStreamUrl): el mapa trae
@@ -102,7 +149,17 @@ fun mediaFromJson(map: Map<String, Any?>): MediaItem {
         durationSeconds = durationMs / 1000L,
         thumbnailUrl = (map["thumbnailUrl"] as? String).orEmpty(),
         webpageUrl = (map["webpageUrl"] as? String).orEmpty(),
-        browseId = map["browseId"] as? String
+        browseId = map["browseId"] as? String,
+        browseParams = map["browseParams"] as? String,
+        explicit = map["explicit"] as? Boolean ?: false,
+        kind = (map["kind"] as? String)?.takeIf { it.isNotBlank() } ?: "song",
+        pageType = map["pageType"] as? String,
+        artistBrowseId = map["artistBrowseId"] as? String,
+        albumBrowseId = map["albumBrowseId"] as? String,
+        albumTitle = map["albumTitle"] as? String,
+        year = (map["year"] as? Number)?.toInt(),
+        subtitle = map["subtitle"] as? String,
+        isVideo = map["isVideo"] as? Boolean ?: false
     )
 }
 
@@ -114,7 +171,11 @@ fun playerTrackToMap(track: PlayerTrack): Map<String, Any?> = mapOf(
     "channel" to track.channel,
     "thumbnailUrl" to track.thumbnailUrl,
     "videoId" to track.videoId,
-    "isVideo" to track.isVideo
+    "isVideo" to track.isVideo,
+    "explicit" to track.explicit,
+    "artistBrowseId" to track.artistBrowseId,
+    "albumBrowseId" to track.albumBrowseId,
+    "albumTitle" to track.albumTitle
 )
 
 fun playerStateToMap(
@@ -127,6 +188,10 @@ fun playerStateToMap(
     "thumbnailUrl" to state.current?.thumbnailUrl,
     "videoId" to (state.current?.videoId ?: ""),
     "isVideo" to (state.current?.isVideo ?: false),
+    "explicit" to (state.current?.explicit ?: false),
+    "artistBrowseId" to state.current?.artistBrowseId,
+    "albumBrowseId" to state.current?.albumBrowseId,
+    "albumTitle" to state.current?.albumTitle,
     "durationMs" to state.durationMs,
     "positionMs" to positionMs,
     "isPlaying" to state.isPlaying,

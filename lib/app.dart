@@ -11,7 +11,11 @@ import 'core/providers/providers.dart';
 import 'core/settings/app_settings.dart';
 import 'core/theme/mornye_motion.dart';
 import 'core/theme/mornye_tokens.dart';
+import 'core/models/navigation_args.dart';
 import 'features/album/album_page.dart';
+import 'features/artist/artist_page.dart';
+import 'features/library/library_pages.dart';
+import 'features/library/library_song_page.dart';
 import 'features/downloads/download_sheet.dart';
 import 'features/downloads/downloads_screen.dart';
 import 'features/home/edit_home_screen.dart';
@@ -52,9 +56,31 @@ class PocoyiTubeApp extends ConsumerWidget {
           ),
           StatefulShellBranch(
             routes: <RouteBase>[
+              // Biblioteca es la raíz de la pestaña; Descargas y el
+              // detalle de rola viven en la MISMA rama: la barra y el
+              // mini-reproductor siguen visibles y atrás vuelve a
+              // Biblioteca (5.5).
+              GoRoute(
+                path: '/library',
+                builder: (context, state) => const DownloadsScreen(),
+              ),
               GoRoute(
                 path: '/downloads',
-                builder: (context, state) => const DownloadsScreen(),
+                pageBuilder: (context, state) =>
+                    _detailPage(context, state, const DownloadsPage()),
+              ),
+              GoRoute(
+                path: '/library-song',
+                pageBuilder: (context, state) {
+                  final args = state.extra as LibrarySongArgs?;
+                  return _detailPage(
+                    context,
+                    state,
+                    args == null
+                        ? const AlbumPageNoArgs()
+                        : LibrarySongPage(args: args),
+                  );
+                },
               ),
             ],
           ),
@@ -73,20 +99,77 @@ class PocoyiTubeApp extends ConsumerWidget {
         builder: (context, state) => const EditHomeScreen(),
       ),
       GoRoute(
-        // Página de álbum (fase 3.4): se abre con
-        // `context.push('/album', extra: AlbumPageArgs(album: item))`.
-        // Sin args muestra un aviso, no inventa un álbum.
-        path: '/album',
-        builder: (context, state) {
-          final args = state.extra as AlbumPageArgs?;
-          if (args == null) return const AlbumPageNoArgs();
-          return AlbumPage(args: args);
+        // Álbum/playlist (5.5). `/album` queda como alias.
+        path: '/collection',
+        pageBuilder: (context, state) {
+          final args = state.extra as CollectionPageArgs?;
+          return _detailPage(
+            context,
+            state,
+            args == null ? const AlbumPageNoArgs() : AlbumPage(args: args),
+          );
         },
+      ),
+      GoRoute(
+        path: '/album',
+        pageBuilder: (context, state) {
+          final args = state.extra as AlbumPageArgs?;
+          return _detailPage(
+            context,
+            state,
+            args == null ? const AlbumPageNoArgs() : AlbumPage(args: args),
+          );
+        },
+      ),
+      GoRoute(
+        path: '/artist',
+        pageBuilder: (context, state) {
+          final args = state.extra as ArtistPageArgs?;
+          return _detailPage(
+            context,
+            state,
+            args == null ? const AlbumPageNoArgs() : ArtistPage(args: args),
+          );
+        },
+      ),
+      GoRoute(
+        path: '/playlists',
+        builder: (context, state) => const UserPlaylistsPage(),
+      ),
+      GoRoute(
+        path: '/favorites',
+        builder: (context, state) => const SavedItemsPage(wishlist: false),
+      ),
+      GoRoute(
+        path: '/wishlist',
+        builder: (context, state) => const SavedItemsPage(wishlist: true),
+      ),
+      GoRoute(
+        path: '/library-artists',
+        builder: (context, state) => const LibraryArtistsPage(),
+      ),
+      GoRoute(
+        path: '/library-albums',
+        builder: (context, state) => const LibraryAlbumsPage(),
+      ),
+      GoRoute(
+        path: '/library-songs',
+        builder: (context, state) => const LibrarySongsPage(),
       ),
       GoRoute(
         path: '/player',
         pageBuilder: (context, state) => CustomTransitionPage<void>(
           fullscreenDialog: true,
+          // 5.5: ruta NO opaca y sin barrier. Al abrir, cerrar o
+          // arrastrar el reproductor hacia abajo se ve el contenido
+          // real de la app detrás (como Mornye), no un fondo negro
+          // sólido: con `opaque: true` (el default) la ruta de
+          // abajo dejaba de pintarse y el hueco era negro de
+          // ventana. El fondo del reproductor ya es opaco a pantalla
+          // completa en reposo, así que nada se transparenta mal.
+          opaque: false,
+          barrierColor: Colors.transparent,
+          maintainState: true,
           transitionDuration: MornyeMotion.sheetEnter,
           reverseTransitionDuration: MornyeMotion.playerClose,
           transitionsBuilder: (context, animation, secondaryAnimation, child) {
@@ -111,6 +194,45 @@ class PocoyiTubeApp extends ConsumerWidget {
       ),
     ],
   );
+
+  /// Transición de detalle (álbum/artista/rola/Descargas): la
+  /// portada vuela con Hero mientras la pantalla entra con un
+  /// desvanecido + subida corta. Sin blur nuevo durante el vuelo.
+  /// Con "reducir animaciones", duración cero (sin vuelo ni fade).
+  static Page<void> _detailPage(
+    BuildContext context,
+    GoRouterState state,
+    Widget child,
+  ) {
+    final reduceMotion = MediaQuery.disableAnimationsOf(context);
+    return CustomTransitionPage<void>(
+      key: state.pageKey,
+      transitionDuration: reduceMotion
+          ? Duration.zero
+          : const Duration(milliseconds: 400),
+      reverseTransitionDuration: reduceMotion
+          ? Duration.zero
+          : const Duration(milliseconds: 340),
+      transitionsBuilder: (context, animation, secondaryAnimation, child) {
+        final curved = CurvedAnimation(
+          parent: animation,
+          curve: Curves.easeOutCubic,
+          reverseCurve: Curves.easeInOutCubic,
+        );
+        return FadeTransition(
+          opacity: curved,
+          child: SlideTransition(
+            position: Tween<Offset>(
+              begin: const Offset(0, 0.035),
+              end: Offset.zero,
+            ).animate(curved),
+            child: child,
+          ),
+        );
+      },
+      child: child,
+    );
+  }
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -202,9 +324,11 @@ class _Shell extends ConsumerStatefulWidget {
     ),
     (
       label: '',
-      // Mornye usa arrow_down_circle para las filas de descarga.
-      icon: CupertinoIcons.arrow_down_circle,
-      activeIcon: CupertinoIcons.arrow_down_circle_fill,
+      // Biblioteca tipo pila/librería (captura 5.5). El SDK no trae
+      // square_stack_fill (verificado en cupertino icons): activa
+      // se distingue por el rojo de Mornye, mismo glifo.
+      icon: CupertinoIcons.square_stack,
+      activeIcon: CupertinoIcons.square_stack,
     ),
     (label: '', icon: CupertinoIcons.search, activeIcon: CupertinoIcons.search),
   ];
@@ -250,18 +374,32 @@ class _ShellState extends ConsumerState<_Shell> with TickerProviderStateMixin {
         .listen(_openShareSheet);
   }
 
+  bool _scrolling = false;
+
   bool _handleScroll(ScrollNotification notification) {
     if (notification.metrics.axis == Axis.vertical) {
       if (notification is ScrollStartNotification ||
           notification is ScrollUpdateNotification ||
           notification is OverscrollNotification) {
-        _scrollIdleTimer?.cancel();
-        ref.read(scrollingProvider.notifier).set(true);
+        // 5.5 fluidez: nada de cancelar/crear el timer en cada
+        // notificación (llegan por frame). Solo se toca al empezar
+        // de verdad y al terminar; el estado local evita escrituras
+        // repetidas al provider.
+        if (!_scrolling) {
+          _scrolling = true;
+          _scrollIdleTimer?.cancel();
+          _scrollIdleTimer = null;
+          ref.read(scrollingProvider.notifier).set(true);
+        }
       } else if (notification is ScrollEndNotification) {
-        _scrollIdleTimer?.cancel();
-        _scrollIdleTimer = Timer(const Duration(milliseconds: 140), () {
-          if (mounted) ref.read(scrollingProvider.notifier).set(false);
-        });
+        if (_scrolling && _scrollIdleTimer == null) {
+          // La calidad completa del vidrio vuelve ~90 ms tras parar.
+          _scrollIdleTimer = Timer(const Duration(milliseconds: 90), () {
+            _scrollIdleTimer = null;
+            _scrolling = false;
+            if (mounted) ref.read(scrollingProvider.notifier).set(false);
+          });
+        }
       }
     }
     return _chrome.handleScroll(notification);
@@ -432,6 +570,10 @@ class _ShellState extends ConsumerState<_Shell> with TickerProviderStateMixin {
                     onSelected: _goBranch,
                     onHome: () => _goBranch(0),
                     onSearch: () => _goBranch(2),
+                    // Bolita de la sección actual en compacto:
+                    // expandir el menú completo sin cambiar de
+                    // sección; al deslizar se encoge otra vez.
+                    onExpand: _chrome.expand,
                     glassEnabled: glassEnabled,
                   ),
                 ),

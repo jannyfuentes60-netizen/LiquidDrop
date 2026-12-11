@@ -1,0 +1,661 @@
+import 'dart:async';
+
+import 'package:flutter/cupertino.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
+
+import '../core/l10n/app_strings.dart';
+import '../core/models/media.dart';
+import '../core/models/navigation_args.dart';
+import '../core/providers/providers.dart';
+import '../features/downloads/download_sheet.dart';
+import 'cover_image.dart';
+import 'mornye_menu.dart';
+import 'mornye_sheet.dart';
+
+/// Acción extra al final del menú (p. ej. quitar de esta lista).
+class SongMenuExtraAction {
+  const SongMenuExtraAction({
+    required this.icon,
+    required this.label,
+    required this.onPressed,
+    this.destructive = false,
+  });
+
+  final IconData icon;
+  final String label;
+  final VoidCallback onPressed;
+  final bool destructive;
+}
+
+void _snack(BuildContext context, String message) {
+  if (!context.mounted) return;
+  ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
+}
+
+/// Abre lo que sea el ítem: artista registrado, álbum, playlist o
+/// canción. Un perfil/canal cualquiera no se abre como artista.
+void openMediaItem(
+  BuildContext context,
+  WidgetRef ref,
+  MediaItem item, {
+  List<MediaItem>? queue,
+  bool fromSearch = false,
+  String? heroTag,
+  double? heroFromRadius,
+}) {
+  if (item.isArtist && item.browseId != null) {
+    context.push(
+      '/artist',
+      extra: ArtistPageArgs(
+        item: item,
+        heroTag: heroTag,
+        heroFromRadius: heroFromRadius,
+      ),
+    );
+    return;
+  }
+  if ((item.isAlbum || item.isPlaylist) && item.browseId != null) {
+    context.push(
+      '/collection',
+      extra: CollectionPageArgs(
+        item: item,
+        heroTag: heroTag,
+        heroFromRadius: heroFromRadius,
+      ),
+    );
+    return;
+  }
+  if (item.browseId != null) {
+    _snack(context, context.s.unavailable);
+    return;
+  }
+  if (item.id.startsWith('deezer:')) {
+    showDownloadSheet(context, ref, track: item);
+    return;
+  }
+  ref
+      .read(hostChannelProvider)
+      .playStream(
+        item,
+        isVideo: item.isVideo,
+        queue: queue ?? const <MediaItem>[],
+        fromSearch: fromSearch,
+      );
+}
+
+Future<void> openAlbumForSong(
+  BuildContext context,
+  WidgetRef ref,
+  MediaItem item,
+) async {
+  final albumId = item.albumBrowseId;
+  if (albumId != null && albumId.isNotEmpty) {
+    if (!context.mounted) return;
+    context.push(
+      '/collection',
+      extra: CollectionPageArgs(
+        item: MediaItem(
+          id: albumId,
+          title: item.albumTitle ?? item.title,
+          channel: item.channel,
+          thumbnailUrl: item.thumbnailUrl,
+          browseId: albumId,
+          explicit: item.explicit,
+          kind: 'album',
+          pageType: 'MUSIC_PAGE_TYPE_ALBUM',
+          artistBrowseId: item.artistBrowseId,
+        ),
+      ),
+    );
+    return;
+  }
+  final query = '${item.channel} ${item.albumTitle ?? item.title}'.trim();
+  final results = await ref
+      .read(hostChannelProvider)
+      .searchYtmusicCategorized(query);
+  if (!context.mounted) return;
+  MediaItem? album;
+  for (final candidate in results.albums) {
+    if (item.albumTitle != null &&
+        candidate.title.toLowerCase() == item.albumTitle!.toLowerCase()) {
+      album = candidate;
+      break;
+    }
+  }
+  album ??= results.albums.isEmpty ? null : results.albums.first;
+  if (album == null) {
+    _snack(context, context.s.couldNotOpenAlbum);
+    return;
+  }
+  context.push('/collection', extra: CollectionPageArgs(item: album));
+}
+
+Future<void> openArtistForSong(
+  BuildContext context,
+  WidgetRef ref,
+  MediaItem item,
+) async {
+  final artistId = item.artistBrowseId;
+  if (artistId != null && artistId.isNotEmpty) {
+    if (!context.mounted) return;
+    context.push(
+      '/artist',
+      extra: ArtistPageArgs(
+        item: MediaItem(
+          id: artistId,
+          title: item.channel,
+          channel: context.s.artist,
+          browseId: artistId,
+          kind: 'artist',
+          pageType: 'MUSIC_PAGE_TYPE_ARTIST',
+        ),
+      ),
+    );
+    return;
+  }
+  final host = ref.read(hostChannelProvider);
+  final names = <String>[
+    item.channel.trim(),
+    item.channel
+        .split(RegExp(r'\s*,\s*|\s+&\s+|\s+feat\.?\s+|\s+ft\.?\s+'))
+        .first
+        .trim(),
+  ].where((name) => name.isNotEmpty).toSet();
+  MediaItem? artist;
+  for (final name in names) {
+    artist = await host.resolveArtist(name);
+    if (artist != null) break;
+  }
+  if (!context.mounted) return;
+  if (artist == null) {
+    _snack(context, context.s.couldNotOpenArtist);
+    return;
+  }
+  context.push('/artist', extra: ArtistPageArgs(item: artist));
+}
+
+Future<String?> resolveYoutubeMusicLink(WidgetRef ref, MediaItem item) async {
+  final direct = item.youtubeMusicUrl;
+  if (direct != null) return direct;
+  if (item.id.startsWith('deezer:') || item.isSong) {
+    final results = await ref
+        .read(hostChannelProvider)
+        .searchYtmusicCategorized('${item.title} ${item.channel}'.trim());
+    if (results.songs.isNotEmpty) return results.songs.first.youtubeMusicUrl;
+  }
+  return null;
+}
+
+Future<void> shareMediaItem(
+  BuildContext context,
+  WidgetRef ref,
+  MediaItem item,
+) async {
+  final link = await resolveYoutubeMusicLink(ref, item);
+  final heading = item.channel.isEmpty
+      ? item.title
+      : '${item.title} - ${item.channel}';
+  final text = link == null ? heading : '$heading\n$link';
+  final shared = await ref
+      .read(hostChannelProvider)
+      .shareText(text, title: item.title);
+  if (!context.mounted || shared) return;
+  await Clipboard.setData(ClipboardData(text: text));
+  if (!context.mounted) return;
+  _snack(context, link == null ? context.s.shareFailed : context.s.linkCopied);
+}
+
+Future<void> _copy(BuildContext context, String text, String message) async {
+  await Clipboard.setData(ClipboardData(text: text));
+  if (!context.mounted) return;
+  _snack(context, message);
+}
+
+/// Pide el nombre de una lista (crear o renombrar).
+Future<String?> promptPlaylistName(
+  BuildContext context, {
+  String initial = '',
+  bool rename = false,
+}) {
+  final controller = TextEditingController(text: initial);
+  return showDialog<String>(
+    context: context,
+    builder: (dialogContext) => AlertDialog(
+      title: Text(
+        rename ? dialogContext.s.renamePlaylist : dialogContext.s.newPlaylist,
+      ),
+      content: TextField(
+        controller: controller,
+        autofocus: true,
+        textInputAction: TextInputAction.done,
+        decoration: InputDecoration(
+          labelText: dialogContext.s.playlistName,
+          hintText: dialogContext.s.playlistNameHint,
+        ),
+        onSubmitted: (value) {
+          final name = value.trim();
+          if (name.isNotEmpty) Navigator.of(dialogContext).pop(name);
+        },
+      ),
+      actions: <Widget>[
+        TextButton(
+          onPressed: () => Navigator.of(dialogContext).pop(),
+          child: Text(dialogContext.s.cancel),
+        ),
+        FilledButton(
+          onPressed: () {
+            final name = controller.text.trim();
+            if (name.isNotEmpty) Navigator.of(dialogContext).pop(name);
+          },
+          child: Text(rename ? dialogContext.s.save : dialogContext.s.create),
+        ),
+      ],
+    ),
+  );
+}
+
+/// Hoja "Añadir a la lista": listas propias + crear una nueva.
+Future<void> showAddToPlaylistSheet(
+  BuildContext context,
+  WidgetRef ref,
+  List<MediaItem> tracks,
+) async {
+  if (tracks.isEmpty) return;
+  final messenger = ScaffoldMessenger.of(context);
+  final strings = context.s;
+  await showMornyeSheet<void>(
+    context,
+    glassEnabled: ref.read(glassActuallyEnabledProvider),
+    child: Consumer(
+      builder: (sheetContext, sheetRef, _) {
+        final library = sheetRef.watch(userLibraryProvider);
+        return SafeArea(
+          top: false,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              maxHeight: MediaQuery.sizeOf(sheetContext).height * 0.72,
+            ),
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  const MornyeSheetHandle(),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(20, 12, 20, 8),
+                    child: Text(
+                      strings.addToPlaylist,
+                      style: Theme.of(sheetContext).textTheme.titleMedium
+                          ?.copyWith(fontWeight: FontWeight.w700),
+                    ),
+                  ),
+                  ListTile(
+                    leading: const Icon(CupertinoIcons.add_circled_solid),
+                    title: Text(strings.createPlaylist),
+                    onTap: () async {
+                      Navigator.of(sheetContext).pop();
+                      final name = await promptPlaylistName(context);
+                      if (name == null || !context.mounted) return;
+                      final notifier = ref.read(userLibraryProvider.notifier);
+                      final playlist = notifier.createPlaylist(
+                        name,
+                        firstTrack: tracks.first,
+                      );
+                      for (final track in tracks.skip(1)) {
+                        notifier.addToPlaylist(playlist.id, track);
+                      }
+                      messenger.showSnackBar(
+                        SnackBar(
+                          content: Text(strings.addedToPlaylist(playlist.name)),
+                        ),
+                      );
+                    },
+                  ),
+                  for (final playlist in library.playlists)
+                    ListTile(
+                      leading: playlist.coverTrack == null
+                          ? const Icon(CupertinoIcons.music_note_list)
+                          : CoverImage.forItem(
+                              playlist.coverTrack!,
+                              width: 44,
+                              height: 44,
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                      title: Text(
+                        playlist.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      subtitle: Text(strings.songCount(playlist.tracks.length)),
+                      onTap: () {
+                        Navigator.of(sheetContext).pop();
+                        final notifier = ref.read(userLibraryProvider.notifier);
+                        var added = 0;
+                        for (final track in tracks) {
+                          if (notifier.addToPlaylist(playlist.id, track)) {
+                            added++;
+                          }
+                        }
+                        messenger.showSnackBar(
+                          SnackBar(
+                            content: Text(
+                              added == 0
+                                  ? strings.alreadyInPlaylist(playlist.name)
+                                  : strings.addedToPlaylist(playlist.name),
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                  const SizedBox(height: 16),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    ),
+  );
+}
+
+bool _canDownload(MediaItem item) =>
+    item.id.isNotEmpty &&
+    !item.id.startsWith('local:') &&
+    item.browseId == null;
+
+/// Menú de tres puntos de una canción, en el orden exacto pedido
+/// (5.5): Descargar / Favorito / Compartir; Ir al álbum, Añadir a
+/// la lista, Añadir a la lista de deseos, Copiar el nombre de la
+/// pista, Ir al artista, Copiar canción y artista, Copiar enlace.
+Future<void> showSongContextMenu(
+  BuildContext context,
+  WidgetRef ref,
+  MediaItem item, {
+  required Offset anchor,
+  List<MediaItem>? queue,
+  void Function(MediaItem item)? onDownload,
+  List<SongMenuExtraAction> extraActions = const <SongMenuExtraAction>[],
+}) async {
+  final library = ref.read(userLibraryProvider);
+  final isFavorite = library.isFavorite(item);
+  final isWishlisted = library.isWishlisted(item);
+  final strings = context.s;
+  await showMornyeContextMenu<void>(
+    context,
+    anchor: anchor,
+    width: 320,
+    quickActions: <MornyeMenuAction>[
+      MornyeMenuAction(
+        icon: CupertinoIcons.arrow_down_circle,
+        label: strings.download,
+        onPressed: _canDownload(item)
+            ? () {
+                final callback = onDownload;
+                if (callback != null) {
+                  callback(item);
+                } else {
+                  showDownloadSheet(context, ref, track: item);
+                }
+              }
+            : null,
+      ),
+      MornyeMenuAction(
+        icon: isFavorite ? CupertinoIcons.star_fill : CupertinoIcons.star,
+        label: strings.favorite,
+        selected: isFavorite,
+        onPressed: () {
+          final nowFavorite = ref
+              .read(userLibraryProvider.notifier)
+              .toggleFavorite(item);
+          _snack(
+            context,
+            nowFavorite
+                ? strings.addedToFavorites
+                : strings.removedFromFavorites,
+          );
+        },
+      ),
+      MornyeMenuAction(
+        icon: CupertinoIcons.share,
+        label: strings.share,
+        onPressed: () => unawaited(shareMediaItem(context, ref, item)),
+      ),
+    ],
+    groups: <List<MornyeMenuAction>>[
+      <MornyeMenuAction>[
+        MornyeMenuAction(
+          icon: CupertinoIcons.square_stack,
+          label: strings.goToAlbum,
+          onPressed: () => unawaited(openAlbumForSong(context, ref, item)),
+        ),
+        MornyeMenuAction(
+          icon: CupertinoIcons.music_note_list,
+          label: strings.addToPlaylist,
+          onPressed: () => unawaited(
+            showAddToPlaylistSheet(context, ref, <MediaItem>[item]),
+          ),
+        ),
+        MornyeMenuAction(
+          icon: isWishlisted ? CupertinoIcons.heart_fill : CupertinoIcons.heart,
+          label: isWishlisted
+              ? strings.removeFromWishlist
+              : strings.addToWishlist,
+          selected: isWishlisted,
+          onPressed: () {
+            final nowWishlisted = ref
+                .read(userLibraryProvider.notifier)
+                .toggleWishlist(item);
+            _snack(
+              context,
+              nowWishlisted
+                  ? strings.addedToWishlist
+                  : strings.removedFromWishlist,
+            );
+          },
+        ),
+        MornyeMenuAction(
+          icon: CupertinoIcons.doc_on_doc,
+          label: strings.copyTrackName,
+          onPressed: () =>
+              unawaited(_copy(context, item.title, strings.trackNameCopied)),
+        ),
+        MornyeMenuAction(
+          icon: CupertinoIcons.mic,
+          label: strings.goToArtist,
+          onPressed: () => unawaited(openArtistForSong(context, ref, item)),
+        ),
+        MornyeMenuAction(
+          icon: CupertinoIcons.text_quote,
+          label: strings.copySongAndArtist,
+          onPressed: () => unawaited(
+            _copy(
+              context,
+              item.channel.isEmpty
+                  ? item.title
+                  : '${item.title} - ${item.channel}',
+              strings.songAndArtistCopied,
+            ),
+          ),
+        ),
+        MornyeMenuAction(
+          icon: CupertinoIcons.link,
+          label: strings.copyLink,
+          onPressed: () async {
+            final link = await resolveYoutubeMusicLink(ref, item);
+            if (!context.mounted) return;
+            if (link == null) {
+              _snack(context, strings.unavailable);
+              return;
+            }
+            await _copy(context, link, strings.linkCopied);
+          },
+        ),
+        for (final extra in extraActions)
+          MornyeMenuAction(
+            icon: extra.icon,
+            label: extra.label,
+            destructive: extra.destructive,
+            onPressed: extra.onPressed,
+          ),
+      ],
+    ],
+  );
+}
+
+/// Menú de tres puntos de un álbum/playlist/artista.
+Future<void> showCollectionContextMenu(
+  BuildContext context,
+  WidgetRef ref,
+  MediaItem item, {
+  required Offset anchor,
+  List<MediaItem> tracks = const <MediaItem>[],
+  Future<List<MediaItem>> Function()? loadTracks,
+  List<SongMenuExtraAction> extraActions = const <SongMenuExtraAction>[],
+}) async {
+  final library = ref.read(userLibraryProvider);
+  final isFavorite = library.isFavorite(item);
+  final isWishlisted = library.isWishlisted(item);
+  final strings = context.s;
+
+  Future<List<MediaItem>> resolveTracks() async {
+    if (tracks.isNotEmpty) return tracks;
+    if (loadTracks != null) return loadTracks();
+    if (item.isArtist) {
+      final page = await ref.read(hostChannelProvider).getArtistPage(item);
+      return page?.topSongs ?? const <MediaItem>[];
+    }
+    final page = await ref.read(hostChannelProvider).getCollection(item);
+    return page?.tracks ?? const <MediaItem>[];
+  }
+
+  await showMornyeContextMenu<void>(
+    context,
+    anchor: anchor,
+    width: 320,
+    quickActions: <MornyeMenuAction>[
+      MornyeMenuAction(
+        icon: CupertinoIcons.arrow_down_circle,
+        label: strings.download,
+        onPressed: () async {
+          final resolved = await resolveTracks();
+          if (!context.mounted) return;
+          if (resolved.isEmpty) {
+            _snack(context, strings.noTracksHere);
+            return;
+          }
+          showDownloadSheet(
+            context,
+            ref,
+            track: resolved.first,
+            albumTracks: resolved,
+            albumTitle: item.title,
+          );
+        },
+      ),
+      MornyeMenuAction(
+        icon: isFavorite ? CupertinoIcons.star_fill : CupertinoIcons.star,
+        label: strings.favorite,
+        selected: isFavorite,
+        onPressed: () {
+          final nowFavorite = ref
+              .read(userLibraryProvider.notifier)
+              .toggleFavorite(item);
+          _snack(
+            context,
+            nowFavorite
+                ? strings.addedToFavorites
+                : strings.removedFromFavorites,
+          );
+        },
+      ),
+      MornyeMenuAction(
+        icon: CupertinoIcons.share,
+        label: strings.share,
+        onPressed: () => unawaited(shareMediaItem(context, ref, item)),
+      ),
+    ],
+    groups: <List<MornyeMenuAction>>[
+      <MornyeMenuAction>[
+        if (!item.isArtist)
+          MornyeMenuAction(
+            icon: CupertinoIcons.mic,
+            label: strings.goToArtist,
+            onPressed: () => unawaited(openArtistForSong(context, ref, item)),
+          ),
+        MornyeMenuAction(
+          icon: CupertinoIcons.music_note_list,
+          label: strings.addToPlaylist,
+          onPressed: () async {
+            final resolved = await resolveTracks();
+            if (!context.mounted) return;
+            if (resolved.isEmpty) {
+              _snack(context, strings.noTracksHere);
+              return;
+            }
+            await showAddToPlaylistSheet(context, ref, resolved);
+          },
+        ),
+        MornyeMenuAction(
+          icon: isWishlisted ? CupertinoIcons.heart_fill : CupertinoIcons.heart,
+          label: isWishlisted
+              ? strings.removeFromWishlist
+              : strings.addToWishlist,
+          selected: isWishlisted,
+          onPressed: () {
+            final nowWishlisted = ref
+                .read(userLibraryProvider.notifier)
+                .toggleWishlist(item);
+            _snack(
+              context,
+              nowWishlisted
+                  ? strings.addedToWishlist
+                  : strings.removedFromWishlist,
+            );
+          },
+        ),
+        MornyeMenuAction(
+          icon: CupertinoIcons.doc_on_doc,
+          label: strings.copyTrackName,
+          onPressed: () =>
+              unawaited(_copy(context, item.title, strings.trackNameCopied)),
+        ),
+        MornyeMenuAction(
+          icon: CupertinoIcons.text_quote,
+          label: strings.copySongAndArtist,
+          onPressed: () => unawaited(
+            _copy(
+              context,
+              item.channel.isEmpty
+                  ? item.title
+                  : '${item.title} - ${item.channel}',
+              strings.songAndArtistCopied,
+            ),
+          ),
+        ),
+        MornyeMenuAction(
+          icon: CupertinoIcons.link,
+          label: strings.copyLink,
+          onPressed: () async {
+            final link = await resolveYoutubeMusicLink(ref, item);
+            if (!context.mounted) return;
+            if (link == null) {
+              _snack(context, strings.unavailable);
+              return;
+            }
+            await _copy(context, link, strings.linkCopied);
+          },
+        ),
+        for (final extra in extraActions)
+          MornyeMenuAction(
+            icon: extra.icon,
+            label: extra.label,
+            destructive: extra.destructive,
+            onPressed: extra.onPressed,
+          ),
+      ],
+    ],
+  );
+}

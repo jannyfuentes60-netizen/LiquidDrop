@@ -27,7 +27,14 @@ data class DownloadEntity(
     val filePath: String? = null,
     val fileSizeBytes: Long = 0L,
     val errorMessage: String? = null,
-    val createdAt: Long = System.currentTimeMillis()
+    val createdAt: Long = System.currentTimeMillis(),
+    // 5.5: metadata para E y menú (ir a álbum/artista) también en
+    // la descarga ya guardada y al reintentar.
+    val explicit: Boolean = false,
+    val artistBrowseId: String? = null,
+    val albumBrowseId: String? = null,
+    val albumTitle: String? = null,
+    val year: Int? = null
 )
 
 @Entity(tableName = "search_history")

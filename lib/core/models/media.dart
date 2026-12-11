@@ -14,34 +14,63 @@ class MediaItem {
     this.thumbnailUrl,
     this.webpageUrl,
     this.browseId,
+    this.browseParams,
     this.durationMs,
     this.isVideo = false,
     this.isLocal = false,
+    this.explicit = false,
+    this.kind = 'song',
+    this.pageType,
+    this.artistBrowseId,
+    this.albumBrowseId,
+    this.albumTitle,
+    this.year,
+    this.subtitle,
   });
 
   factory MediaItem.fromJson(Map<String, dynamic> json) => MediaItem(
-        id: json['id'] as String? ?? '',
-        title: json['title'] as String? ?? '',
-        channel: json['channel'] as String? ?? '',
-        thumbnailUrl: json['thumbnailUrl'] as String?,
-        webpageUrl: json['webpageUrl'] as String?,
-        browseId: json['browseId'] as String?,
-        durationMs: (json['durationMs'] as num?)?.toInt(),
-        isVideo: json['isVideo'] as bool? ?? false,
-        isLocal: json['isLocal'] as bool? ?? false,
-      );
+    id: json['id'] as String? ?? '',
+    title: json['title'] as String? ?? '',
+    channel: json['channel'] as String? ?? '',
+    thumbnailUrl: json['thumbnailUrl'] as String?,
+    webpageUrl: json['webpageUrl'] as String?,
+    browseId: json['browseId'] as String?,
+    browseParams: json['browseParams'] as String?,
+    durationMs: (json['durationMs'] as num?)?.toInt(),
+    isVideo: json['isVideo'] as bool? ?? false,
+    isLocal: json['isLocal'] as bool? ?? false,
+    explicit: json['explicit'] as bool? ?? false,
+    kind:
+        json['kind'] as String? ??
+        ((json['browseId'] as String?) == null ? 'song' : 'playlist'),
+    pageType: json['pageType'] as String?,
+    artistBrowseId: json['artistBrowseId'] as String?,
+    albumBrowseId: json['albumBrowseId'] as String?,
+    albumTitle: json['albumTitle'] as String?,
+    year: (json['year'] as num?)?.toInt(),
+    subtitle: json['subtitle'] as String?,
+  );
 
   Map<String, dynamic> toJson() => <String, dynamic>{
-        'id': id,
-        'title': title,
-        'channel': channel,
-        'thumbnailUrl': thumbnailUrl,
-        'webpageUrl': webpageUrl,
-        'browseId': browseId,
-        'durationMs': durationMs,
-        'isVideo': isVideo,
-        'isLocal': isLocal,
-      };
+    'id': id,
+    'title': title,
+    'channel': channel,
+    'thumbnailUrl': thumbnailUrl,
+    'webpageUrl': webpageUrl,
+    'browseId': browseId,
+    'browseParams': browseParams,
+    'durationMs': durationMs,
+    'isVideo': isVideo,
+    'isLocal': isLocal,
+    'explicit': explicit,
+    'kind': kind,
+    'pageType': pageType,
+    'artistBrowseId': artistBrowseId,
+    'albumBrowseId': albumBrowseId,
+    'albumTitle': albumTitle,
+    'year': year,
+    'subtitle': subtitle,
+  };
 
   final String id;
   final String title;
@@ -49,22 +78,211 @@ class MediaItem {
   final String? thumbnailUrl;
   final String? webpageUrl;
   final String? browseId;
+  final String? browseParams;
   final int? durationMs;
   final bool isVideo;
   final bool isLocal;
 
+  /// Solo true cuando YouTube Music (o Deezer en su búsqueda) marca
+  /// ESTE ítem con su insignia de contenido explícito. Nunca se
+  /// deduce del título ni se pone a cualquier canción (5.5).
+  final bool explicit;
+
+  /// song, video, album, single, ep, playlist, artist o profile.
+  final String kind;
+  final String? pageType;
+  final String? artistBrowseId;
+  final String? albumBrowseId;
+  final String? albumTitle;
+  final int? year;
+  final String? subtitle;
+
+  bool get isArtist => kind == 'artist' || pageType == 'MUSIC_PAGE_TYPE_ARTIST';
+  bool get isAlbum => kind == 'album' || kind == 'single' || kind == 'ep';
+  bool get isPlaylist => kind == 'playlist';
+  bool get isCollection => browseId != null && !isLocal;
+  bool get isSong => kind == 'song' || kind == 'video';
+
+  /// Enlace público de YouTube Music para compartir/copiar. Nunca
+  /// Tidal ni el enlace de Deezer: si el id es de YouTube, el enlace
+  /// se construye de YouTube Music; álbumes y artistas usan su
+  /// browseId; playlists VL/PL usan list=.
+  String? get youtubeMusicUrl {
+    if (looksLikeYoutubeVideoId(id)) {
+      return 'https://music.youtube.com/watch?v=$id';
+    }
+    final browse = browseId;
+    if (browse != null && browse.isNotEmpty) {
+      if (isPlaylist) {
+        final list = browse.startsWith('VL') ? browse.substring(2) : browse;
+        return 'https://music.youtube.com/playlist?list=$list';
+      }
+      return 'https://music.youtube.com/browse/$browse';
+    }
+    final url = webpageUrl;
+    if (url != null && url.contains('music.youtube.com')) return url;
+    return null;
+  }
+
   /// La rola se puede descargar cuando es de streaming: no es una
-  /// lista/colección (`browseId`) ni un archivo ya local. Esas son las
-  /// que llevan el botón de descarga VISIBLE (4.1).
-  bool get isDownloadable => browseId == null && !isLocal;
+  /// lista/colección (`browseId`) ni un archivo ya local. La descarga
+  /// se pide desde el menú de tres puntos (5.5); en el reproductor
+  /// se mantiene su botón visible.
+  bool get isDownloadable => browseId == null && !isLocal && id.isNotEmpty;
+
+  MediaItem copyWith({
+    String? id,
+    String? title,
+    String? channel,
+    String? thumbnailUrl,
+    String? webpageUrl,
+    String? browseId,
+    String? browseParams,
+    int? durationMs,
+    bool? isVideo,
+    bool? isLocal,
+    bool? explicit,
+    String? kind,
+    String? pageType,
+    String? artistBrowseId,
+    String? albumBrowseId,
+    String? albumTitle,
+    int? year,
+    String? subtitle,
+  }) => MediaItem(
+    id: id ?? this.id,
+    title: title ?? this.title,
+    channel: channel ?? this.channel,
+    thumbnailUrl: thumbnailUrl ?? this.thumbnailUrl,
+    webpageUrl: webpageUrl ?? this.webpageUrl,
+    browseId: browseId ?? this.browseId,
+    browseParams: browseParams ?? this.browseParams,
+    durationMs: durationMs ?? this.durationMs,
+    isVideo: isVideo ?? this.isVideo,
+    isLocal: isLocal ?? this.isLocal,
+    explicit: explicit ?? this.explicit,
+    kind: kind ?? this.kind,
+    pageType: pageType ?? this.pageType,
+    artistBrowseId: artistBrowseId ?? this.artistBrowseId,
+    albumBrowseId: albumBrowseId ?? this.albumBrowseId,
+    albumTitle: albumTitle ?? this.albumTitle,
+    year: year ?? this.year,
+    subtitle: subtitle ?? this.subtitle,
+  );
+}
+
+/// Resultados de Buscar ya separados por tipo (5.5). Los artistas
+/// vienen filtrados a páginas de artista registradas en YouTube
+/// Music; los perfiles/canales cualquiera no entran aquí.
+class CategorizedSearchResults {
+  const CategorizedSearchResults({
+    this.songs = const <MediaItem>[],
+    this.videos = const <MediaItem>[],
+    this.albums = const <MediaItem>[],
+    this.playlists = const <MediaItem>[],
+    this.artists = const <MediaItem>[],
+  });
+
+  factory CategorizedSearchResults.fromJson(Map<String, dynamic> json) {
+    List<MediaItem> items(String key) =>
+        (json[key] as List<dynamic>? ?? <dynamic>[])
+            .map((e) => MediaItem.fromJson(Map<String, dynamic>.from(e as Map)))
+            .toList();
+    return CategorizedSearchResults(
+      songs: items('songs'),
+      videos: items('videos'),
+      albums: items('albums'),
+      playlists: items('playlists'),
+      artists: items('artists')
+          .where((item) => item.isArtist)
+          .toList(growable: false),
+    );
+  }
+
+  final List<MediaItem> songs;
+  final List<MediaItem> videos;
+  final List<MediaItem> albums;
+  final List<MediaItem> playlists;
+  final List<MediaItem> artists;
+
+  bool get isEmpty =>
+      songs.isEmpty &&
+      videos.isEmpty &&
+      albums.isEmpty &&
+      playlists.isEmpty &&
+      artists.isEmpty;
+}
+
+/// Álbum o playlist de YouTube Music ya abierto (encabezado + pistas).
+class CollectionPageData {
+  const CollectionPageData({
+    required this.item,
+    this.tracks = const <MediaItem>[],
+    this.description,
+  });
+
+  factory CollectionPageData.fromJson(Map<String, dynamic> json) {
+    final rawItem = json['item'] as Map? ?? <String, dynamic>{};
+    final rawTracks = json['tracks'] as List<dynamic>? ?? <dynamic>[];
+    return CollectionPageData(
+      item: MediaItem.fromJson(Map<String, dynamic>.from(rawItem)),
+      tracks: rawTracks
+          .map((e) => MediaItem.fromJson(Map<String, dynamic>.from(e as Map)))
+          .toList(),
+      description: json['description'] as String?,
+    );
+  }
+
+  final MediaItem item;
+  final List<MediaItem> tracks;
+  final String? description;
+}
+
+/// Perfil de artista de YouTube Music (browse real del artista).
+class ArtistPageData {
+  const ArtistPageData({
+    required this.item,
+    this.monthlyListeners = '',
+    this.description = '',
+    this.topSongs = const <MediaItem>[],
+    this.sections = const <HomeSection>[],
+    this.latestRelease,
+  });
+
+  factory ArtistPageData.fromJson(Map<String, dynamic> json) {
+    final rawItem = json['item'] as Map? ?? <String, dynamic>{};
+    final rawTop = json['topSongs'] as List<dynamic>? ?? <dynamic>[];
+    final rawSections = json['sections'] as List<dynamic>? ?? <dynamic>[];
+    final rawLatest = json['latestRelease'] as Map?;
+    return ArtistPageData(
+      item: MediaItem.fromJson(Map<String, dynamic>.from(rawItem)),
+      monthlyListeners: json['monthlyListeners'] as String? ?? '',
+      description: json['description'] as String? ?? '',
+      topSongs: rawTop
+          .map((e) => MediaItem.fromJson(Map<String, dynamic>.from(e as Map)))
+          .toList(),
+      sections: rawSections
+          .map((e) => HomeSection.fromJson(Map<String, dynamic>.from(e as Map)))
+          .toList(),
+      latestRelease: rawLatest == null
+          ? null
+          : MediaItem.fromJson(Map<String, dynamic>.from(rawLatest)),
+    );
+  }
+
+  final MediaItem item;
+  final String monthlyListeners;
+  final String description;
+  final List<MediaItem> topSongs;
+  final List<HomeSection> sections;
+  final MediaItem? latestRelease;
 }
 
 /// Un id de video de YouTube (11 caracteres, letras/dígitos/`-`/`_`).
 /// Sirve para saber si una rola que suena es de streaming (descargable)
 /// o un archivo local (cuyo videoId no es un id de YouTube), y para el
 /// fallback de portada de `CoverImage`.
-bool looksLikeYoutubeVideoId(String id) =>
-    _youtubeVideoIdPattern.hasMatch(id);
+bool looksLikeYoutubeVideoId(String id) => _youtubeVideoIdPattern.hasMatch(id);
 
 final _youtubeVideoIdPattern = RegExp(r'^[A-Za-z0-9_-]{11}$');
 
@@ -116,29 +334,61 @@ class PlayerTrack {
     this.thumbnailUrl,
     this.videoId = '',
     this.isVideo = false,
+    this.explicit = false,
+    this.artistBrowseId,
+    this.albumBrowseId,
+    this.albumTitle,
   });
 
   factory PlayerTrack.fromJson(Map<String, dynamic> json) => PlayerTrack(
-        title: json['title'] as String? ?? '',
-        channel: json['channel'] as String? ?? '',
-        thumbnailUrl: json['thumbnailUrl'] as String?,
-        videoId: json['videoId'] as String? ?? '',
-        isVideo: json['isVideo'] as bool? ?? false,
-      );
+    title: json['title'] as String? ?? '',
+    channel: json['channel'] as String? ?? '',
+    thumbnailUrl: json['thumbnailUrl'] as String?,
+    videoId: json['videoId'] as String? ?? '',
+    isVideo: json['isVideo'] as bool? ?? false,
+    explicit: json['explicit'] as bool? ?? false,
+    artistBrowseId: json['artistBrowseId'] as String?,
+    albumBrowseId: json['albumBrowseId'] as String?,
+    albumTitle: json['albumTitle'] as String?,
+  );
 
   Map<String, dynamic> toJson() => <String, dynamic>{
-        'title': title,
-        'channel': channel,
-        'thumbnailUrl': thumbnailUrl,
-        'videoId': videoId,
-        'isVideo': isVideo,
-      };
+    'title': title,
+    'channel': channel,
+    'thumbnailUrl': thumbnailUrl,
+    'videoId': videoId,
+    'isVideo': isVideo,
+    'explicit': explicit,
+    'artistBrowseId': artistBrowseId,
+    'albumBrowseId': albumBrowseId,
+    'albumTitle': albumTitle,
+  };
 
   final String title;
   final String channel;
   final String? thumbnailUrl;
   final String videoId;
   final bool isVideo;
+  final bool explicit;
+  final String? artistBrowseId;
+  final String? albumBrowseId;
+  final String? albumTitle;
+
+  MediaItem toMediaItem() => MediaItem(
+    id: videoId,
+    title: title,
+    channel: channel,
+    thumbnailUrl: thumbnailUrl,
+    webpageUrl: looksLikeYoutubeVideoId(videoId)
+        ? 'https://music.youtube.com/watch?v=$videoId'
+        : null,
+    isVideo: isVideo,
+    explicit: explicit,
+    kind: isVideo ? 'video' : 'song',
+    artistBrowseId: artistBrowseId,
+    albumBrowseId: albumBrowseId,
+    albumTitle: albumTitle,
+  );
 }
 
 /// Metadata de formato de un archivo (para la pastilla de formato).
@@ -201,6 +451,10 @@ class PlayerState {
     this.thumbnailUrl,
     this.videoId = '',
     this.isVideo = false,
+    this.explicit = false,
+    this.artistBrowseId,
+    this.albumBrowseId,
+    this.albumTitle,
     this.durationMs = 0,
     this.positionMs = 0,
     this.isPlaying = false,
@@ -226,6 +480,10 @@ class PlayerState {
       thumbnailUrl: json['thumbnailUrl'] as String?,
       videoId: json['videoId'] as String? ?? '',
       isVideo: json['isVideo'] as bool? ?? false,
+      explicit: json['explicit'] as bool? ?? false,
+      artistBrowseId: json['artistBrowseId'] as String?,
+      albumBrowseId: json['albumBrowseId'] as String?,
+      albumTitle: json['albumTitle'] as String?,
       durationMs: (json['durationMs'] as num?)?.toInt() ?? 0,
       positionMs: (json['positionMs'] as num?)?.toInt() ?? 0,
       isPlaying: json['isPlaying'] as bool? ?? false,
@@ -241,8 +499,9 @@ class PlayerState {
       queue: rawQueue
           .map((e) => PlayerTrack.fromJson(e as Map<String, dynamic>))
           .toList(),
-      formatInfo:
-          rawFormat != null ? AudioFormatInfo.fromJson(rawFormat) : null,
+      formatInfo: rawFormat != null
+          ? AudioFormatInfo.fromJson(rawFormat)
+          : null,
     );
   }
 
@@ -252,6 +511,10 @@ class PlayerState {
     String? thumbnailUrl,
     String? videoId,
     bool? isVideo,
+    bool? explicit,
+    String? artistBrowseId,
+    String? albumBrowseId,
+    String? albumTitle,
     int? durationMs,
     int? positionMs,
     bool? isPlaying,
@@ -266,28 +529,31 @@ class PlayerState {
     int? currentIndex,
     List<PlayerTrack>? queue,
     AudioFormatInfo? formatInfo,
-  }) =>
-      PlayerState(
-        title: title ?? this.title,
-        channel: channel ?? this.channel,
-        thumbnailUrl: thumbnailUrl ?? this.thumbnailUrl,
-        videoId: videoId ?? this.videoId,
-        isVideo: isVideo ?? this.isVideo,
-        durationMs: durationMs ?? this.durationMs,
-        positionMs: positionMs ?? this.positionMs,
-        isPlaying: isPlaying ?? this.isPlaying,
-        isBuffering: isBuffering ?? this.isBuffering,
-        isLoadingStream: isLoadingStream ?? this.isLoadingStream,
-        isSeeking: isSeeking ?? this.isSeeking,
-        repeatMode: repeatMode ?? this.repeatMode,
-        shuffle: shuffle ?? this.shuffle,
-        playbackSpeed: playbackSpeed ?? this.playbackSpeed,
-        volume: volume ?? this.volume,
-        isLiked: isLiked ?? this.isLiked,
-        currentIndex: currentIndex ?? this.currentIndex,
-        queue: queue ?? this.queue,
-        formatInfo: formatInfo ?? this.formatInfo,
-      );
+  }) => PlayerState(
+    title: title ?? this.title,
+    channel: channel ?? this.channel,
+    thumbnailUrl: thumbnailUrl ?? this.thumbnailUrl,
+    videoId: videoId ?? this.videoId,
+    isVideo: isVideo ?? this.isVideo,
+    explicit: explicit ?? this.explicit,
+    artistBrowseId: artistBrowseId ?? this.artistBrowseId,
+    albumBrowseId: albumBrowseId ?? this.albumBrowseId,
+    albumTitle: albumTitle ?? this.albumTitle,
+    durationMs: durationMs ?? this.durationMs,
+    positionMs: positionMs ?? this.positionMs,
+    isPlaying: isPlaying ?? this.isPlaying,
+    isBuffering: isBuffering ?? this.isBuffering,
+    isLoadingStream: isLoadingStream ?? this.isLoadingStream,
+    isSeeking: isSeeking ?? this.isSeeking,
+    repeatMode: repeatMode ?? this.repeatMode,
+    shuffle: shuffle ?? this.shuffle,
+    playbackSpeed: playbackSpeed ?? this.playbackSpeed,
+    volume: volume ?? this.volume,
+    isLiked: isLiked ?? this.isLiked,
+    currentIndex: currentIndex ?? this.currentIndex,
+    queue: queue ?? this.queue,
+    formatInfo: formatInfo ?? this.formatInfo,
+  );
 
   /// No hay pista cargada: la pastilla no se muestra.
   bool get hasTrack => title != null && title!.isNotEmpty;
@@ -295,14 +561,18 @@ class PlayerState {
   /// Rola actual de la cola (la que suena o sonará).
   PlayerTrack? get currentTrack =>
       currentIndex >= 0 && currentIndex < queue.length
-          ? queue[currentIndex]
-          : null;
+      ? queue[currentIndex]
+      : null;
 
   final String? title;
   final String? channel;
   final String? thumbnailUrl;
   final String videoId;
   final bool isVideo;
+  final bool explicit;
+  final String? artistBrowseId;
+  final String? albumBrowseId;
+  final String? albumTitle;
   final int durationMs;
   final int positionMs;
   final bool isPlaying;
@@ -420,20 +690,40 @@ class DownloadEntity {
     this.fileUri,
     this.filePath,
     this.errorMessage,
+    this.videoId = '',
+    this.explicit = false,
+    this.artistBrowseId,
+    this.albumBrowseId,
+    this.albumTitle,
+    this.durationMs,
+    this.format,
+    this.bitrateKbps,
+    this.createdAtMs,
   });
 
-  factory DownloadEntity.fromJson(Map<String, dynamic> json) =>
-      DownloadEntity(
-        id: json['id'] as String? ?? '',
-        title: json['title'] as String? ?? '',
-        channel: json['channel'] as String? ?? '',
-        thumbnailUrl: json['thumbnailUrl'] as String?,
-        status: json['status'] as String? ?? 'QUEUED',
-        progress: (json['progress'] as num?)?.toInt() ?? 0,
-        fileUri: json['fileUri'] as String?,
-        filePath: json['filePath'] as String?,
-        errorMessage: json['errorMessage'] as String?,
-      );
+  factory DownloadEntity.fromJson(Map<String, dynamic> json) => DownloadEntity(
+    id: json['id'] as String? ?? '',
+    title: json['title'] as String? ?? '',
+    channel: json['channel'] as String? ?? '',
+    thumbnailUrl: json['thumbnailUrl'] as String?,
+    status: json['status'] as String? ?? 'QUEUED',
+    progress: (json['progress'] as num?)?.toInt() ?? 0,
+    fileUri: json['fileUri'] as String?,
+    filePath: json['filePath'] as String?,
+    errorMessage: json['errorMessage'] as String?,
+    videoId: json['videoId'] as String? ?? '',
+    explicit: json['explicit'] as bool? ?? false,
+    artistBrowseId: json['artistBrowseId'] as String?,
+    albumBrowseId: json['albumBrowseId'] as String?,
+    albumTitle: json['albumTitle'] as String?,
+    durationMs: (json['durationMs'] as num?)?.toInt(),
+    format: json['format'] as String?,
+    bitrateKbps: (json['bitrateKbps'] as num?)?.toInt(),
+    createdAtMs:
+        (json['createdAtMs'] as num?)?.toInt() ??
+        (json['downloadedAtMs'] as num?)?.toInt() ??
+        (json['dateAddedMs'] as num?)?.toInt(),
+  );
 
   final String id;
   final String title;
@@ -447,6 +737,38 @@ class DownloadEntity {
   final String? fileUri;
   final String? filePath;
   final String? errorMessage;
+  final String videoId;
+  final bool explicit;
+  final String? artistBrowseId;
+  final String? albumBrowseId;
+  final String? albumTitle;
+
+  /// Datos reales del archivo SOLO si el host los manda; hoy no los
+  /// mapea, así que vienen null y el detalle de Biblioteca los pide
+  /// a `getLocalAudioInfo` o los omite. Nunca se inventan.
+  final int? durationMs;
+  final String? format;
+  final int? bitrateKbps;
+  final int? createdAtMs;
+
+  /// La misma rola como MediaItem para el menú de tres puntos: si se
+  /// conoce su id de YouTube, compartir/copiar/ir al álbum o artista
+  /// funcionan igual que en una rola de streaming.
+  MediaItem toMediaItem() => MediaItem(
+    id: videoId.isNotEmpty ? videoId : 'local:$id',
+    title: title,
+    channel: channel,
+    thumbnailUrl: thumbnailUrl,
+    webpageUrl: videoId.isNotEmpty
+        ? 'https://music.youtube.com/watch?v=$videoId'
+        : (fileUri ?? filePath),
+    explicit: explicit,
+    kind: 'song',
+    artistBrowseId: artistBrowseId,
+    albumBrowseId: albumBrowseId,
+    albumTitle: albumTitle,
+    isLocal: true,
+  );
 }
 
 /// Una ruta de salida de audio (MediaRouter real: teléfono,
@@ -462,12 +784,12 @@ class AudioRoute {
   });
 
   factory AudioRoute.fromJson(Map<String, dynamic> json) => AudioRoute(
-        id: json['id'] as String? ?? '',
-        name: json['name'] as String? ?? '',
-        kind: json['kind'] as String? ?? 'PHONE',
-        isSelected: json['isSelected'] as bool? ?? false,
-        isCast: json['isCast'] as bool? ?? false,
-      );
+    id: json['id'] as String? ?? '',
+    name: json['name'] as String? ?? '',
+    kind: json['kind'] as String? ?? 'PHONE',
+    isSelected: json['isSelected'] as bool? ?? false,
+    isCast: json['isCast'] as bool? ?? false,
+  );
 
   final String id;
   final String name;
@@ -498,7 +820,6 @@ class AudioRoutes {
   final AudioRoute current;
   final List<AudioRoute> routes;
 
-  List<AudioRoute> get deviceRoutes =>
-      routes.where((r) => !r.isCast).toList();
+  List<AudioRoute> get deviceRoutes => routes.where((r) => !r.isCast).toList();
   List<AudioRoute> get castRoutes => routes.where((r) => r.isCast).toList();
 }

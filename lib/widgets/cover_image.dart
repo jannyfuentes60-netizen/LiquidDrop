@@ -115,6 +115,16 @@ class CoverImage extends StatelessWidget {
     r'^(https://i\.ytimg\.com/vi/[^/]+/)[a-z0-9]+\.jpg$',
   );
 
+  /// Cubeta de decodificación: el siguiente tamaño estable >= [px].
+  @visibleForTesting
+  static int decodeBucket(int px) {
+    const buckets = <int>[96, 192, 320, 512, 768, 1080, 1440];
+    for (final bucket in buckets) {
+      if (px <= bucket) return bucket;
+    }
+    return buckets.last;
+  }
+
   Widget _placeholder(BuildContext context) {
     return Container(
       width: width,
@@ -158,8 +168,16 @@ class CoverImage extends StatelessWidget {
 
   Widget _buildSized(BuildContext context, double displayW, double displayH) {
     final dpr = MediaQuery.devicePixelRatioOf(context);
-    final cacheWidth = (displayW * dpr).ceil().clamp(64, 1440);
-    final cacheHeight = (displayH * dpr).ceil().clamp(64, 1440);
+    // 5.5 anti-parpadeo: el tamaño de decodificación va en CUBETAS
+    // estables, no exacto al tamaño mostrado. La portada del
+    // reproductor cambia de tamaño por frame durante el morph a
+    // header compacto (y en el vuelo Hero desde la pastilla): con
+    // el tamaño exacto, cada frame creaba un proveedor de imagen
+    // nuevo, la imagen se recargaba y el placeholder parpadeaba
+    // (desaparecía y reaparecía). En cubetas el proveedor solo
+    // cambia unas pocas veces y el frame anterior se conserva.
+    final cacheWidth = decodeBucket((displayW * dpr).ceil());
+    final cacheHeight = decodeBucket((displayH * dpr).ceil());
     final resolved = _resolvedUrl;
     Widget child;
     if (resolved == null) {
@@ -172,6 +190,9 @@ class CoverImage extends StatelessWidget {
         fit: fit,
         cacheWidth: cacheWidth,
         cacheHeight: cacheHeight,
+        // Al cambiar de rola se conserva el frame anterior hasta
+        // que la nueva portada decodifica: sin hueco en blanco.
+        gaplessPlayback: true,
         errorBuilder: (_, _, _) => _placeholder(context),
       );
     } else {
@@ -259,6 +280,16 @@ class _NetworkCoverImageState extends State<_NetworkCoverImage> {
       fit: widget.fit,
       memCacheWidth: widget.memCacheWidth,
       memCacheHeight: widget.memCacheHeight,
+      // 5.5 anti-parpadeo: el default del paquete es fade-in de
+      // 500 ms desde el placeholder en CADA carga (cambio de rola,
+      // de cubeta de decodificación, reintento hq): la portada se
+      // quitaba y se ponía. Con el frame anterior conservado y un
+      // crossfade corto, la imagen ya cargada nunca desaparece y
+      // el cambio de rola es suave sin blanco.
+      useOldImageOnUrlChange: true,
+      fadeInDuration: const Duration(milliseconds: 180),
+      fadeOutDuration: const Duration(milliseconds: 180),
+      placeholderFadeInDuration: Duration.zero,
       placeholder: (_, _) => widget.placeholder,
       errorWidget: (_, _, _) => widget.placeholder,
       errorListener: (_) {

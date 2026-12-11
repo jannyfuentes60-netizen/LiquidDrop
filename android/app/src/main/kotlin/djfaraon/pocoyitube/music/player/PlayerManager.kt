@@ -46,7 +46,13 @@ data class PlayerTrack(
     val isVideo: Boolean,
     // Id de YouTube de la rola (vacío en locales): con él se pide la
     // letra (transcript de YouTube Music) y el radio. Sin él no hay letra.
-    val videoId: String = ""
+    val videoId: String = "",
+    // 5.5: E y enlaces de álbum/artista para reproductor, mini y
+    // cola. La E solo viene marcada desde YouTube Music.
+    val explicit: Boolean = false,
+    val artistBrowseId: String? = null,
+    val albumBrowseId: String? = null,
+    val albumTitle: String? = null
 )
 
 enum class RepeatMode { OFF, ALL, ONE }
@@ -848,14 +854,18 @@ class PlayerManager(private val context: Context) {
         )
     }
 
-    fun playStream(url: String, title: String, channel: String, thumbnail: String, isVideo: Boolean, videoId: String = "", resolveMs: Long = -1, bitrateTier: Int = 0) {
+    fun playStream(url: String, title: String, channel: String, thumbnail: String, isVideo: Boolean, videoId: String = "", resolveMs: Long = -1, bitrateTier: Int = 0, explicit: Boolean = false, artistBrowseId: String? = null, albumBrowseId: String? = null, albumTitle: String? = null) {
         val track = PlayerTrack(
             title = title,
             channel = channel,
             thumbnailUrl = thumbnail,
             uri = url,
             isVideo = isVideo,
-            videoId = videoId
+            videoId = videoId,
+            explicit = explicit,
+            artistBrowseId = artistBrowseId,
+            albumBrowseId = albumBrowseId,
+            albumTitle = albumTitle
         )
         endedAtMs = 0L
         streamRefreshAttempts = 0
@@ -914,8 +924,11 @@ class PlayerManager(private val context: Context) {
     // stream: el reproductor completo se abre al instante con la imagen
     // y "Cargando…", y la reproducción arranca cuando llega la URL. No
     // toca el ExoPlayer (uri vacía): solo es el estado visible.
-    fun showLoadingTrack(title: String, channel: String, thumbnail: String, isVideo: Boolean, videoId: String = "") {
-        val track = PlayerTrack(title, channel, thumbnail, "", isVideo, videoId)
+    fun showLoadingTrack(title: String, channel: String, thumbnail: String, isVideo: Boolean, videoId: String = "", explicit: Boolean = false, artistBrowseId: String? = null, albumBrowseId: String? = null, albumTitle: String? = null) {
+        val track = PlayerTrack(
+            title, channel, thumbnail, "", isVideo, videoId,
+            explicit, artistBrowseId, albumBrowseId, albumTitle
+        )
         endedAtMs = 0L
         streamRefreshAttempts = 0
         streamRefreshInFlight = false
@@ -937,7 +950,7 @@ class PlayerManager(private val context: Context) {
     // Agrega una rola resuelta por stream al final de la cola sin cortar
     // la que está sonando (para las playlists de YT Music, que se van
     // resolviendo en segundo plano mientras suena la primera).
-    fun appendStreamTrack(url: String, title: String, channel: String, thumbnail: String, isVideo: Boolean, videoId: String = "") {
+    fun appendStreamTrack(url: String, title: String, channel: String, thumbnail: String, isVideo: Boolean, videoId: String = "", explicit: Boolean = false, artistBrowseId: String? = null, albumBrowseId: String? = null, albumTitle: String? = null) {
         // Fase 3.2 (dedupe): el tailJob de playStream y un refill
         // pueden traer el mismo videoId a la vez (el filtro de
         // resolveAndAppendTail se toma al entrar, antes de que el
@@ -947,7 +960,10 @@ class PlayerManager(private val context: Context) {
             AppLog.logAction(context, "player append duplicado, se ignora: $title")
             return
         }
-        val track = PlayerTrack(title, channel, thumbnail, url, isVideo, videoId)
+        val track = PlayerTrack(
+            title, channel, thumbnail, url, isVideo, videoId,
+            explicit, artistBrowseId, albumBrowseId, albumTitle
+        )
         val queue = _state.value.queue + track
         val index = queue.size - 1
         originalQueue = originalQueue + track
@@ -1399,6 +1415,17 @@ class PlayerManager(private val context: Context) {
         val key = likeKey(current)
         if (key in likedKeys) likedKeys.remove(key) else likedKeys.add(key)
         _state.update { it.copy(isLiked = key in likedKeys) }
+    }
+
+    // 5.5: favorito persistente vive en la biblioteca de Dart; esto
+    // solo sincroniza la estrella/MediaSession sin alternar a ciegas.
+    fun setLiked(title: String, channel: String, liked: Boolean) {
+        val key = "$title|$channel"
+        if (liked) likedKeys.add(key) else likedKeys.remove(key)
+        val current = _state.value.current
+        if (current != null && likeKey(current) == key) {
+            _state.update { it.copy(isLiked = liked) }
+        }
     }
 
     fun seekRelative(seconds: Long) {

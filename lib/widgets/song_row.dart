@@ -1,0 +1,274 @@
+import 'package:flutter/cupertino.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../core/l10n/app_strings.dart';
+import '../core/models/media.dart';
+import 'cover_hero.dart';
+import 'cover_image.dart';
+import 'mornye_chrome.dart';
+import 'song_actions.dart';
+
+/// Insignia E de contenido explícito. Solo se construye cuando el
+/// ítem trae `explicit == true` desde YouTube Music (5.5).
+class ExplicitBadge extends StatelessWidget {
+  const ExplicitBadge({super.key, this.onDark = false});
+
+  final bool onDark;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Semantics(
+      label: context.s.explicit,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minWidth: 18, minHeight: 18),
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            color: onDark
+                ? Colors.white.withValues(alpha: 0.85)
+                : theme.colorScheme.onSurfaceVariant.withValues(alpha: 0.85),
+            borderRadius: BorderRadius.circular(4),
+          ),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 4),
+            child: Center(
+              widthFactor: 1,
+              heightFactor: 1,
+              child: Text(
+                'E',
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                  color: onDark ? Colors.black : theme.colorScheme.surface,
+                  height: 1,
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Título + E (solo si es explícita) en una línea.
+class ExplicitTitle extends StatelessWidget {
+  const ExplicitTitle({
+    super.key,
+    required this.title,
+    required this.explicit,
+    this.style,
+    this.onDark = false,
+    this.maxLines = 1,
+  });
+
+  final String title;
+  final bool explicit;
+  final TextStyle? style;
+  final bool onDark;
+  final int maxLines;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: <Widget>[
+        Flexible(
+          child: Text(
+            title,
+            maxLines: maxLines,
+            overflow: TextOverflow.ellipsis,
+            style: style,
+          ),
+        ),
+        if (explicit) ...<Widget>[
+          const SizedBox(width: 6),
+          ExplicitBadge(onDark: onDark),
+        ],
+      ],
+    );
+  }
+}
+
+/// Botón circular de tres puntos (liquid glass si se pide).
+class SongMenuButton extends ConsumerWidget {
+  const SongMenuButton({
+    super.key,
+    required this.item,
+    this.queue,
+    this.glass = false,
+    this.onDownload,
+    this.extraActions = const <SongMenuExtraAction>[],
+  });
+
+  final MediaItem item;
+  final List<MediaItem>? queue;
+  final bool glass;
+  final void Function(MediaItem item)? onDownload;
+  final List<SongMenuExtraAction> extraActions;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final button = IconButton(
+      icon: Icon(
+        CupertinoIcons.ellipsis,
+        size: 22,
+        color: glass ? Colors.white : null,
+      ),
+      tooltip: context.s.moreOptions,
+      onPressed: () {
+        final box = context.findRenderObject();
+        final anchor = box is RenderBox
+            ? box.localToGlobal(box.size.center(Offset.zero))
+            : Offset(MediaQuery.sizeOf(context).width - 32, 120);
+        showSongContextMenu(
+          context,
+          ref,
+          item,
+          anchor: anchor,
+          queue: queue,
+          onDownload: onDownload,
+          extraActions: extraActions,
+        );
+      },
+    );
+    if (!glass) return button;
+    return MornyeGlass.navigation(
+      radius: 22,
+      blurEnabled: true,
+      child: SizedBox.square(dimension: 44, child: button),
+    );
+  }
+}
+
+/// Fila de canción como la captura del usuario (5.5): portada,
+/// título, artista, E solo si YouTube la marca explícita y menú de
+/// tres puntos a la derecha. La descarga sale de ese menú.
+class SongRow extends ConsumerWidget {
+  const SongRow({
+    super.key,
+    required this.item,
+    required this.onTap,
+    this.queue,
+    this.number,
+    this.subtitle,
+    this.onDownload,
+    this.extraActions = const <SongMenuExtraAction>[],
+    this.showMenu = true,
+    this.heroTag,
+  });
+
+  final MediaItem item;
+  final VoidCallback onTap;
+  final List<MediaItem>? queue;
+  final int? number;
+  final String? subtitle;
+  final void Function(MediaItem item)? onDownload;
+  final List<SongMenuExtraAction> extraActions;
+  final bool showMenu;
+
+  /// Transición compartida de la portada al abrir álbum/artista/
+  /// detalle desde esta fila. Null = sin vuelo (rolas que suenan).
+  final String? heroTag;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final theme = Theme.of(context);
+    final subtitleText = subtitle ?? item.channel;
+    return GestureDetector(
+      onLongPressStart: showMenu
+          ? (details) => showSongContextMenu(
+              context,
+              ref,
+              item,
+              anchor: details.globalPosition,
+              queue: queue,
+              onDownload: onDownload,
+              extraActions: extraActions,
+            )
+          : null,
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          onTap: () {
+            HapticFeedback.selectionClick();
+            onTap();
+          },
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 6),
+            child: Row(
+              children: <Widget>[
+                if (number != null) ...<Widget>[
+                  SizedBox(
+                    width: 28,
+                    child: Text(
+                      '$number',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        fontSize: 15,
+                        color: theme.colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 4),
+                ],
+                RepaintBoundary(
+                  child: CoverHero(
+                    tag: heroTag,
+                    radius: item.isArtist ? 26 : 8,
+                    otherRadius: item.isArtist ? 0 : 16,
+                    imageUrl: item.thumbnailUrl,
+                    child: CoverImage.forItem(
+                      item,
+                      width: 52,
+                      height: 52,
+                      borderRadius: BorderRadius.circular(
+                        item.isArtist ? 26 : 8,
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      ExplicitTitle(
+                        title: item.title,
+                        explicit: item.explicit,
+                        style: const TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                      if (subtitleText.isNotEmpty)
+                        Text(
+                          subtitleText,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 14,
+                            color: theme.colorScheme.onSurfaceVariant,
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+                if (showMenu)
+                  SongMenuButton(
+                    item: item,
+                    queue: queue,
+                    onDownload: onDownload,
+                    extraActions: extraActions,
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}

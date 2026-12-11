@@ -57,6 +57,9 @@ class UserPreferencesRepository(private val context: Context) {
         val RECENTLY_PLAYED = stringPreferencesKey("recently_played_v1")
         val DOWNLOAD_FOLDER_URI = stringPreferencesKey("download_folder_uri_v1")
         val DOWNLOAD_FOLDER_NAME = stringPreferencesKey("download_folder_name_v1")
+        // 5.5: favoritos, lista de deseos y listas propias (JSON
+        // que arma Dart; el host solo lo guarda en DataStore).
+        val USER_LIBRARY = stringPreferencesKey("user_library_v1")
         // Importar las descargas de la versión Kotlin (fase 4): una
         // sola vez, al abrir la app por primera vez con la 4.0.
         val KOTLIN_IMPORT_DONE = booleanPreferencesKey("kotlin_import_done")
@@ -155,6 +158,14 @@ class UserPreferencesRepository(private val context: Context) {
             it[Keys.DOWNLOAD_FOLDER_URI] = uri
             it[Keys.DOWNLOAD_FOLDER_NAME] = name
         }
+    }
+
+    suspend fun getUserLibraryJson(): String? {
+        return context.dataStore.data.first()[Keys.USER_LIBRARY]
+    }
+
+    suspend fun saveUserLibraryJson(json: String) {
+        context.dataStore.edit { it[Keys.USER_LIBRARY] = json }
     }
 
     suspend fun clearDownloadFolder() {

@@ -1,0 +1,618 @@
+import 'dart:async';
+import 'dart:math' as math;
+
+import 'package:flutter/cupertino.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../../core/l10n/app_strings.dart';
+import '../../core/models/media.dart';
+import '../../core/models/navigation_args.dart';
+import '../../core/providers/providers.dart';
+import '../../widgets/bottom_clearance.dart';
+import '../../widgets/collection_chrome.dart';
+import '../../widgets/cover_hero.dart';
+import '../../widgets/cover_image.dart';
+import '../../widgets/song_actions.dart';
+import '../../widgets/song_row.dart';
+import '../downloads/download_sheet.dart';
+
+/// Perfil de artista (5.5), como el video del usuario: foto grande
+/// de cabecera, botones liquid glass arriba, nombre centrado,
+/// oyentes mensuales si YouTube Music los da, aleatorio / descargar
+/// / favorito, último lanzamiento, Populares y álbumes/sencillos
+/// reales del browse del artista.
+class ArtistPage extends ConsumerStatefulWidget {
+  const ArtistPage({super.key, required this.args});
+
+  final ArtistPageArgs args;
+
+  @override
+  ConsumerState<ArtistPage> createState() => _ArtistPageState();
+}
+
+class _ArtistPageState extends ConsumerState<ArtistPage> {
+  ArtistPageData? _page;
+  bool _loading = true;
+  bool _failed = false;
+
+  MediaItem get _seed => widget.args.item;
+  MediaItem get _item => _page?.item ?? _seed;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_load());
+  }
+
+  Future<void> _load() async {
+    setState(() {
+      _loading = true;
+      _failed = false;
+    });
+    final page = await ref.read(hostChannelProvider).getArtistPage(_seed);
+    if (!mounted) return;
+    setState(() {
+      _loading = false;
+      _failed = page == null;
+      _page = page;
+    });
+  }
+
+  void _shuffle() {
+    final songs = _page?.topSongs ?? const <MediaItem>[];
+    if (songs.isEmpty) return;
+    final queue = List<MediaItem>.of(songs)..shuffle(math.Random());
+    ref
+        .read(hostChannelProvider)
+        .playStream(queue.first, isVideo: queue.first.isVideo, queue: queue);
+  }
+
+  void _downloadPopular() {
+    final songs = _page?.topSongs ?? const <MediaItem>[];
+    if (songs.isEmpty) return;
+    showDownloadSheet(
+      context,
+      ref,
+      track: songs.first,
+      albumTracks: songs,
+      albumTitle: _item.title,
+    );
+  }
+
+  Future<void> _downloadLatest(MediaItem latest) async {
+    if (latest.browseId == null) {
+      showDownloadSheet(context, ref, track: latest);
+      return;
+    }
+    final page = await ref.read(hostChannelProvider).getCollection(latest);
+    if (!mounted) return;
+    final tracks = page?.tracks ?? const <MediaItem>[];
+    if (tracks.isEmpty) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(context.s.noTracksHere)));
+      return;
+    }
+    showDownloadSheet(
+      context,
+      ref,
+      track: tracks.first,
+      albumTracks: tracks,
+      albumTitle: latest.title,
+      collectionExplicit: latest.explicit,
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final library = ref.watch(userLibraryProvider);
+    final item = _item;
+    final isFavorite = library.isFavorite(item);
+    final topSongs = _page?.topSongs ?? const <MediaItem>[];
+    final latest = _page?.latestRelease;
+    final headerUrl = item.thumbnailUrl;
+    final monthly = _page?.monthlyListeners.trim() ?? '';
+
+    return Scaffold(
+      body: CustomScrollView(
+        slivers: <Widget>[
+          SliverToBoxAdapter(
+            child: Stack(
+              children: <Widget>[
+                SizedBox(
+                  height: 372,
+                  width: double.infinity,
+                  // La foto vuela desde la fila/tarjeta y se acomoda
+                  // como cabecera ancha (radio -> 0). Si el browse
+                  // trae otra foto, entra al cargar como antes.
+                  child: CoverHero(
+                    tag: widget.args.heroTag,
+                    radius: 0,
+                    otherRadius: widget.args.heroFromRadius ?? 26,
+                    imageUrl: headerUrl,
+                    child: CoverImage(
+                      url: headerUrl,
+                      iconSize: 84,
+                      fit: BoxFit.cover,
+                    ),
+                  ),
+                ),
+                Positioned.fill(
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.topCenter,
+                        end: Alignment.bottomCenter,
+                        colors: <Color>[
+                          Colors.black.withValues(alpha: 0.28),
+                          Colors.transparent,
+                          theme.scaffoldBackgroundColor.withValues(alpha: 0.72),
+                          theme.scaffoldBackgroundColor,
+                        ],
+                        stops: const <double>[0, 0.34, 0.78, 1],
+                      ),
+                    ),
+                  ),
+                ),
+                CollectionTopBar(
+                  onShare: () => unawaited(shareMediaItem(context, ref, item)),
+                  onMenu: (anchor) => showCollectionContextMenu(
+                    context,
+                    ref,
+                    item,
+                    anchor: anchor,
+                    tracks: topSongs,
+                  ),
+                ),
+                Positioned(
+                  left: 24,
+                  right: 24,
+                  bottom: 18,
+                  child: Column(
+                    children: <Widget>[
+                      Text(
+                        item.title,
+                        textAlign: TextAlign.center,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.headlineMedium?.copyWith(
+                          fontSize: 34,
+                          fontWeight: FontWeight.w800,
+                          letterSpacing: -0.6,
+                        ),
+                      ),
+                      if (monthly.isNotEmpty) ...<Widget>[
+                        const SizedBox(height: 4),
+                        Text(
+                          monthly,
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            fontSize: 15,
+                            color: theme.colorScheme.onSurfaceVariant,
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+          SliverToBoxAdapter(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(24, 6, 24, 8),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: <Widget>[
+                  _ArtistAction(
+                    icon: CupertinoIcons.shuffle,
+                    label: context.s.shuffle,
+                    onPressed: topSongs.isEmpty ? null : _shuffle,
+                  ),
+                  const SizedBox(width: 28),
+                  _ArtistAction(
+                    icon: CupertinoIcons.arrow_down_circle,
+                    label: context.s.download,
+                    onPressed: topSongs.isEmpty ? null : _downloadPopular,
+                  ),
+                  const SizedBox(width: 28),
+                  _ArtistAction(
+                    icon: isFavorite
+                        ? CupertinoIcons.star_fill
+                        : CupertinoIcons.star,
+                    label: context.s.favorite,
+                    selected: isFavorite,
+                    onPressed: () {
+                      final nowFavorite = ref
+                          .read(userLibraryProvider.notifier)
+                          .toggleFavorite(item);
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(
+                          content: Text(
+                            nowFavorite
+                                ? context.s.addedToFavorites
+                                : context.s.removedFromFavorites,
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                ],
+              ),
+            ),
+          ),
+          if (_loading)
+            SliverToBoxAdapter(
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 36),
+                child: Column(
+                  children: <Widget>[
+                    const CircularProgressIndicator(),
+                    const SizedBox(height: 12),
+                    Text(context.s.loadingArtist),
+                  ],
+                ),
+              ),
+            )
+          else if (_failed)
+            SliverToBoxAdapter(
+              child: Padding(
+                padding: const EdgeInsets.all(24),
+                child: Column(
+                  children: <Widget>[
+                    Text(
+                      context.s.couldNotOpenArtist,
+                      textAlign: TextAlign.center,
+                    ),
+                    const SizedBox(height: 12),
+                    FilledButton(
+                      onPressed: _load,
+                      child: Text(context.s.retry),
+                    ),
+                  ],
+                ),
+              ),
+            )
+          else ...<Widget>[
+            if (latest != null) ...<Widget>[
+              SliverToBoxAdapter(child: _SectionTitle(context.s.latestRelease)),
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 20),
+                  child: Material(
+                    color: theme.colorScheme.surfaceContainerHigh.withValues(
+                      alpha: 0.55,
+                    ),
+                    borderRadius: BorderRadius.circular(18),
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(18),
+                      onTap: () => openMediaItem(
+                        context,
+                        ref,
+                        latest,
+                        heroTag: coverHeroTag('artist-latest', latest),
+                        heroFromRadius: 12,
+                      ),
+                      child: Padding(
+                        padding: const EdgeInsets.all(14),
+                        child: Row(
+                          children: <Widget>[
+                            CoverHero(
+                              tag: latest.browseId == null
+                                  ? null
+                                  : coverHeroTag('artist-latest', latest),
+                              radius: 12,
+                              otherRadius: 16,
+                              imageUrl: latest.thumbnailUrl,
+                              child: CoverImage.forItem(
+                                latest,
+                                width: 76,
+                                height: 76,
+                                borderRadius: BorderRadius.circular(12),
+                              ),
+                            ),
+                            const SizedBox(width: 14),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: <Widget>[
+                                  ExplicitTitle(
+                                    title: latest.title,
+                                    explicit: latest.explicit,
+                                    maxLines: 2,
+                                    style: const TextStyle(
+                                      fontSize: 17,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 3),
+                                  Text(
+                                    <String>[
+                                      if (latest.year != null) '${latest.year}',
+                                      if (latest.kind == 'single')
+                                        context.s.single
+                                      else if (latest.isAlbum)
+                                        context.s.album,
+                                      if (latest.channel.isNotEmpty)
+                                        latest.channel,
+                                    ].join(' • '),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      color: theme.colorScheme.onSurfaceVariant,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            IconButton(
+                              icon: const Icon(
+                                CupertinoIcons.arrow_down_circle,
+                              ),
+                              tooltip: context.s.download,
+                              onPressed: () =>
+                                  unawaited(_downloadLatest(latest)),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+            if (topSongs.isNotEmpty) ...<Widget>[
+              SliverToBoxAdapter(child: _SectionTitle(context.s.popular)),
+              SliverList.builder(
+                itemCount: topSongs.length,
+                itemBuilder: (context, index) {
+                  final song = topSongs[index];
+                  return SongRow(
+                    key: ValueKey('artist-top-${song.id}-$index'),
+                    item: song,
+                    number: index + 1,
+                    queue: topSongs,
+                    onTap: () => ref
+                        .read(hostChannelProvider)
+                        .playStream(
+                          song,
+                          isVideo: song.isVideo,
+                          queue: topSongs,
+                        ),
+                  );
+                },
+              ),
+            ],
+            for (final section in _page?.sections ?? const <HomeSection>[])
+              if (!_isTopSongsSection(section.title)) ...<Widget>[
+                SliverToBoxAdapter(child: _SectionTitle(section.title)),
+                SliverToBoxAdapter(
+                  child: section.isList
+                      ? Column(
+                          children: <Widget>[
+                            for (
+                              var entryIndex = 0;
+                              entryIndex < section.items.length;
+                              entryIndex++
+                            )
+                              SongRow(
+                                item: section.items[entryIndex],
+                                heroTag:
+                                    section.items[entryIndex].browseId == null
+                                    ? null
+                                    : coverHeroTag(
+                                        'artist-section-${identityHashCode(section)}:$entryIndex',
+                                        section.items[entryIndex],
+                                      ),
+                                queue: section.items
+                                    .where((e) => e.browseId == null)
+                                    .toList(),
+                                onTap: () => openMediaItem(
+                                  context,
+                                  ref,
+                                  section.items[entryIndex],
+                                  heroTag: coverHeroTag(
+                                    'artist-section-${identityHashCode(section)}:$entryIndex',
+                                    section.items[entryIndex],
+                                  ),
+                                  heroFromRadius:
+                                      section.items[entryIndex].isArtist
+                                      ? 26
+                                      : 8,
+                                ),
+                              ),
+                          ],
+                        )
+                      : SizedBox(
+                          height: 176,
+                          child: ListView.separated(
+                            scrollDirection: Axis.horizontal,
+                            padding: const EdgeInsets.symmetric(horizontal: 20),
+                            itemCount: section.items.length,
+                            separatorBuilder: (_, _) =>
+                                const SizedBox(width: 14),
+                            itemBuilder: (context, index) {
+                              final entry = section.items[index];
+                              return _ArtistShelfCard(
+                                item: entry,
+                                origin:
+                                    'artist-shelf-${identityHashCode(section)}:$index',
+                              );
+                            },
+                          ),
+                        ),
+                ),
+              ],
+            if ((_page?.description.trim().isNotEmpty ?? false)) ...<Widget>[
+              SliverToBoxAdapter(child: _SectionTitle(context.s.aboutArtist)),
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+                  child: Text(
+                    _page!.description.trim(),
+                    style: TextStyle(
+                      fontSize: 14,
+                      height: 1.45,
+                      color: theme.colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ],
+          const SliverToBoxAdapter(child: BottomClearanceSpace(extra: 24)),
+        ],
+      ),
+    );
+  }
+
+  bool _isTopSongsSection(String title) {
+    final lower = title.toLowerCase();
+    return lower.contains('escuchadas') || lower.contains('top songs');
+  }
+}
+
+class _ArtistAction extends StatelessWidget {
+  const _ArtistAction({
+    required this.icon,
+    required this.label,
+    required this.onPressed,
+    this.selected = false,
+  });
+
+  final IconData icon;
+  final String label;
+  final VoidCallback? onPressed;
+  final bool selected;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: <Widget>[
+        GlassCircleButton(
+          icon: icon,
+          tooltip: label,
+          selected: selected,
+          onPressed: onPressed,
+        ),
+        const SizedBox(height: 5),
+        Text(label, style: const TextStyle(fontSize: 12)),
+      ],
+    );
+  }
+}
+
+class _SectionTitle extends StatelessWidget {
+  const _SectionTitle(this.title);
+
+  final String title;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(20, 22, 20, 10),
+      child: Text(
+        title,
+        style: const TextStyle(
+          fontSize: 20,
+          fontWeight: FontWeight.w700,
+          letterSpacing: -0.3,
+        ),
+      ),
+    );
+  }
+}
+
+class _ArtistShelfCard extends ConsumerWidget {
+  const _ArtistShelfCard({required this.item, required this.origin});
+
+  final MediaItem item;
+  final String origin;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final theme = Theme.of(context);
+    return SizedBox(
+      width: 132,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(12),
+        onTap: () => openMediaItem(
+          context,
+          ref,
+          item,
+          heroTag: coverHeroTag(origin, item),
+          heroFromRadius: item.isArtist ? 66 : 12,
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Stack(
+              children: <Widget>[
+                CoverHero(
+                  tag: item.browseId == null
+                      ? null
+                      : coverHeroTag(origin, item),
+                  radius: item.isArtist ? 66 : 12,
+                  otherRadius: item.isArtist ? 0 : 16,
+                  imageUrl: item.thumbnailUrl,
+                  child: CoverImage.forItem(
+                    item,
+                    width: 132,
+                    height: 132,
+                    borderRadius: BorderRadius.circular(
+                      item.isArtist ? 66 : 12,
+                    ),
+                  ),
+                ),
+                Positioned(
+                  top: 4,
+                  right: 4,
+                  child: item.browseId == null
+                      ? SongMenuButton(item: item, glass: true)
+                      : Builder(
+                          builder: (buttonContext) => GlassCircleButton(
+                            icon: CupertinoIcons.ellipsis,
+                            tooltip: context.s.moreOptions,
+                            onPressed: () {
+                              final box = buttonContext.findRenderObject();
+                              final anchor = box is RenderBox
+                                  ? box.localToGlobal(
+                                      box.size.center(Offset.zero),
+                                    )
+                                  : const Offset(320, 300);
+                              showCollectionContextMenu(
+                                context,
+                                ref,
+                                item,
+                                anchor: anchor,
+                              );
+                            },
+                          ),
+                        ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 7),
+            ExplicitTitle(
+              title: item.title,
+              explicit: item.explicit,
+              style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+            ),
+            Text(
+              item.subtitle ??
+                  (item.year != null ? '${item.year}' : item.channel),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 13,
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}

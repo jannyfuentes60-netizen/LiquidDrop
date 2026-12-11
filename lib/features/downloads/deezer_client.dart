@@ -35,7 +35,7 @@ class DeezerClient {
   /// Busca rolas por texto. Devuelve [MediaItem] con id `deezer:<id>`
   /// (NO descargable directo), título, artista, portada del álbum,
   /// duración y el enlace a Deezer.
-  Future<List<MediaItem>> search(String query, {int limit = 25}) async {
+  Future<List<MediaItem>> search(String query, {int limit = 40}) async {
     final trimmed = query.trim();
     if (trimmed.isEmpty) return <MediaItem>[];
     try {
@@ -56,6 +56,11 @@ class DeezerClient {
           thumbnailUrl: album?['cover_medium'] as String?,
           webpageUrl: track['link'] as String?,
           durationMs: duration * 1000,
+          // Deezer marca explícito con explicit_lyrics: la E solo
+          // sale cuando el proveedor lo dice (5.5).
+          explicit: track['explicit_lyrics'] as bool? ?? false,
+          kind: 'song',
+          albumTitle: album?['title'] as String?,
         );
       }).toList();
     } on DioException catch (e) {

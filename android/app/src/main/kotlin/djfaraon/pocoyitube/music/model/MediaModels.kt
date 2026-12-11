@@ -42,7 +42,20 @@ data class MediaItem(
     // null, el tap abre su lista (segundo browse) en vez de reproducir
     // directo; browseParams es el "params" del endpoint, si venía.
     val browseId: String? = null,
-    val browseParams: String? = null
+    val browseParams: String? = null,
+    // 5.5: insignia E SOLO cuando YouTube Music marca este ítem
+    // como explícito; tipo real (song/video/album/single/ep/
+    // playlist/artist/profile) y enlaces de artista/álbum para el
+    // menú de tres puntos. Nunca se deduce la E del título.
+    val explicit: Boolean = false,
+    val kind: String = "song",
+    val pageType: String? = null,
+    val artistBrowseId: String? = null,
+    val albumBrowseId: String? = null,
+    val albumTitle: String? = null,
+    val year: Int? = null,
+    val subtitle: String? = null,
+    val isVideo: Boolean = false
 )
 
 data class DownloadConfig(

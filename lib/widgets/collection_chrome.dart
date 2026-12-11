@@ -1,0 +1,265 @@
+import 'dart:ui' as ui;
+
+import 'package:flutter/cupertino.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../core/l10n/app_strings.dart';
+import '../core/providers/providers.dart';
+import 'mornye_chrome.dart';
+
+/// Promedio de color de píxeles RGBA, pesando más los píxeles con
+/// color (no grises) para que el tinte se parezca a la portada.
+Color averageColorFromRgba(Uint8List bytes, int width, int height) {
+  if (width <= 0 || height <= 0 || bytes.length < 4) {
+    return const Color(0xFF2A1215);
+  }
+  var r = 0.0;
+  var g = 0.0;
+  var b = 0.0;
+  var weightTotal = 0.0;
+  final pixels = width * height;
+  final step = pixels > 4096 ? pixels ~/ 4096 : 1;
+  for (var pixel = 0; pixel < pixels; pixel += step) {
+    final offset = pixel * 4;
+    if (offset + 3 >= bytes.length) break;
+    final alpha = bytes[offset + 3] / 255;
+    if (alpha < 0.5) continue;
+    final pr = bytes[offset].toDouble();
+    final pg = bytes[offset + 1].toDouble();
+    final pb = bytes[offset + 2].toDouble();
+    final maxChannel = [pr, pg, pb].reduce((a, b) => a > b ? a : b);
+    final minChannel = [pr, pg, pb].reduce((a, b) => a < b ? a : b);
+    final saturation = maxChannel == 0
+        ? 0.0
+        : (maxChannel - minChannel) / maxChannel;
+    final weight = 0.35 + saturation;
+    r += pr * weight;
+    g += pg * weight;
+    b += pb * weight;
+    weightTotal += weight;
+  }
+  if (weightTotal == 0) return const Color(0xFF2A1215);
+  return Color.fromARGB(
+    255,
+    (r / weightTotal).round().clamp(0, 255),
+    (g / weightTotal).round().clamp(0, 255),
+    (b / weightTotal).round().clamp(0, 255),
+  );
+}
+
+/// Fondo teñido del color de la portada (álbum/playlist, 5.5):
+/// degradado del color promedio oscurecido hacia el fondo.
+class CoverTintBackground extends StatefulWidget {
+  const CoverTintBackground({
+    super.key,
+    required this.imageUrl,
+    required this.child,
+  });
+
+  final String? imageUrl;
+  final Widget child;
+
+  static final Map<String, Color> _cache = <String, Color>{};
+
+  @override
+  State<CoverTintBackground> createState() => _CoverTintBackgroundState();
+}
+
+class _CoverTintBackgroundState extends State<CoverTintBackground> {
+  Color _color = const Color(0xFF2A1215);
+  ImageStream? _stream;
+  ImageStreamListener? _listener;
+
+  @override
+  void initState() {
+    super.initState();
+    _resolve();
+  }
+
+  @override
+  void didUpdateWidget(covariant CoverTintBackground oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.imageUrl != widget.imageUrl) _resolve();
+  }
+
+  @override
+  void dispose() {
+    _detach();
+    super.dispose();
+  }
+
+  void _detach() {
+    final stream = _stream;
+    final listener = _listener;
+    if (stream != null && listener != null) {
+      stream.removeListener(listener);
+    }
+    _stream = null;
+    _listener = null;
+  }
+
+  void _resolve() {
+    _detach();
+    final url = widget.imageUrl?.trim();
+    if (url == null || url.isEmpty || !url.startsWith('http')) return;
+    final cached = CoverTintBackground._cache[url];
+    if (cached != null) {
+      _color = cached;
+      return;
+    }
+    final stream = NetworkImage(url)
+        .resolve(const ImageConfiguration(size: Size(96, 96)));
+    _stream = stream;
+    _listener = ImageStreamListener((info, _) async {
+      final data = await info.image.toByteData(
+        format: ui.ImageByteFormat.rawRgba,
+      );
+      if (!mounted || data == null) return;
+      final color = averageColorFromRgba(
+        data.buffer.asUint8List(),
+        info.image.width,
+        info.image.height,
+      );
+      CoverTintBackground._cache[url] = color;
+      setState(() => _color = color);
+    }, onError: (_, _) {});
+    stream.addListener(_listener!);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final base = dark ? Colors.black : const Color(0xFFF6F2F2);
+    final tint = Color.lerp(_color, Colors.black, dark ? 0.45 : 0.18)!;
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: <Color>[
+            tint.withValues(alpha: dark ? 0.92 : 0.55),
+            Color.lerp(tint, base, 0.72)!,
+            base,
+          ],
+          stops: const <double>[0, 0.42, 0.78],
+        ),
+      ),
+      child: widget.child,
+    );
+  }
+}
+
+/// Botón circular liquid glass (atrás/compartir/tres puntos).
+class GlassCircleButton extends ConsumerWidget {
+  const GlassCircleButton({
+    super.key,
+    required this.icon,
+    required this.tooltip,
+    required this.onPressed,
+    this.selected = false,
+  });
+
+  final IconData icon;
+  final String tooltip;
+  final VoidCallback? onPressed;
+  final bool selected;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final glassEnabled = ref.watch(glassActuallyEnabledProvider);
+    return MornyeGlass.navigation(
+      radius: 22,
+      blurEnabled: glassEnabled,
+      child: SizedBox.square(
+        dimension: 44,
+        child: IconButton(
+          icon: Icon(icon, size: 22),
+          color: selected ? Theme.of(context).colorScheme.primary : null,
+          tooltip: tooltip,
+          onPressed: onPressed == null
+              ? null
+              : () {
+                  HapticFeedback.selectionClick();
+                  onPressed!();
+                },
+        ),
+      ),
+    );
+  }
+}
+
+/// Barra superior de álbum/playlist/artista/detalle de rola: atrás
+/// a la izquierda en su círculo; compartir + tres puntos a la
+/// derecha dentro de UNA pastilla liquid glass (captura 5.5).
+class CollectionTopBar extends ConsumerWidget {
+  const CollectionTopBar({
+    super.key,
+    required this.onShare,
+    required this.onMenu,
+  });
+
+  final VoidCallback onShare;
+  final void Function(Offset anchor) onMenu;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final glassEnabled = ref.watch(glassActuallyEnabledProvider);
+    return Padding(
+      padding: EdgeInsets.fromLTRB(
+        16,
+        MediaQuery.paddingOf(context).top + 8,
+        16,
+        8,
+      ),
+      child: Row(
+        children: <Widget>[
+          GlassCircleButton(
+            icon: CupertinoIcons.chevron_back,
+            tooltip: context.s.back,
+            onPressed: () => Navigator.of(context).maybePop(),
+          ),
+          const Spacer(),
+          MornyeGlass.navigation(
+            radius: 22,
+            blurEnabled: glassEnabled,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                SizedBox.square(
+                  dimension: 44,
+                  child: IconButton(
+                    icon: const Icon(CupertinoIcons.share, size: 22),
+                    tooltip: context.s.share,
+                    onPressed: () {
+                      HapticFeedback.selectionClick();
+                      onShare();
+                    },
+                  ),
+                ),
+                Builder(
+                  builder: (buttonContext) => SizedBox.square(
+                    dimension: 44,
+                    child: IconButton(
+                      icon: const Icon(CupertinoIcons.ellipsis, size: 22),
+                      tooltip: context.s.moreOptions,
+                      onPressed: () {
+                        HapticFeedback.selectionClick();
+                        final box = buttonContext.findRenderObject();
+                        final anchor = box is RenderBox
+                            ? box.localToGlobal(box.size.center(Offset.zero))
+                            : Offset(MediaQuery.sizeOf(context).width - 38, 90);
+                        onMenu(anchor);
+                      },
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}

@@ -189,18 +189,91 @@ class HostChannel {
         .toList();
   }
 
-  Future<List<MediaItem>> searchYtmusic(String query) async {
+  Future<List<MediaItem>> searchYtmusic(String query, {int limit = 40}) async {
+    final result = await searchYtmusicCategorized(query, limit: limit);
+    return result.songs;
+  }
+
+  /// Buscar por categorías (5.5): canciones (más de 25, con
+  /// continuación en el host), videos, álbumes/sencillos, playlists
+  /// y SOLO artistas registrados en YouTube Music.
+  Future<CategorizedSearchResults> searchYtmusicCategorized(
+    String query, {
+    int limit = 40,
+  }) async {
     final result = await _call<Map<Object?, Object?>>(
       'searchYtmusic',
-      <String, dynamic>{'query': query, 'limit': 12},
+      <String, dynamic>{'query': query, 'limit': limit},
     );
-    if (result == null) return <MediaItem>[];
-    final decoded = _deepCast(result) as Map<String, dynamic>;
-    final songs = decoded['songs'] as List<dynamic>? ?? <dynamic>[];
-    return songs
-        .map((e) => MediaItem.fromJson(e as Map<String, dynamic>))
-        .toList();
+    if (result == null) return const CategorizedSearchResults();
+    return CategorizedSearchResults.fromJson(
+      _deepCast(result) as Map<String, dynamic>,
+    );
   }
+
+  /// Abre un álbum/playlist por su browseId: encabezado real
+  /// (título, artista, año, portada, E) + pistas numerables.
+  Future<CollectionPageData?> getCollection(MediaItem item) async {
+    final browseId = item.browseId;
+    if (browseId == null || browseId.isEmpty) return null;
+    final result = await _call<Map<Object?, Object?>>(
+      'getCollection',
+      <String, dynamic>{
+        ...item.toJson(),
+        'browseId': browseId,
+        'browseParams': item.browseParams,
+      },
+    );
+    if (result == null) return null;
+    return CollectionPageData.fromJson(
+      _deepCast(result) as Map<String, dynamic>,
+    );
+  }
+
+  /// Perfil real del artista (browse de YouTube Music).
+  Future<ArtistPageData?> getArtistPage(MediaItem item) async {
+    final browseId = item.browseId ?? item.artistBrowseId;
+    if (browseId == null || browseId.isEmpty) return null;
+    final result = await _call<Map<Object?, Object?>>(
+      'getArtistPage',
+      <String, dynamic>{...item.toJson(), 'browseId': browseId},
+    );
+    if (result == null) return null;
+    return ArtistPageData.fromJson(_deepCast(result) as Map<String, dynamic>);
+  }
+
+  /// Resuelve un artista registrado por nombre exacto cuando la
+  /// rola no traía su browseId. Null si no hay match exacto.
+  Future<MediaItem?> resolveArtist(String name) async {
+    if (name.trim().isEmpty) return null;
+    final result = await _call<Map<Object?, Object?>>(
+      'resolveArtist',
+      <String, dynamic>{'name': name.trim()},
+    );
+    if (result == null) return null;
+    final decoded = _deepCast(result) as Map<String, dynamic>;
+    if (decoded.isEmpty) return null;
+    final item = MediaItem.fromJson(decoded);
+    return item.browseId == null ? null : item;
+  }
+
+  /// Compartir real con el selector del sistema (ACTION_SEND).
+  Future<bool> shareText(String text, {String? title}) async {
+    if (text.trim().isEmpty) return false;
+    return await _call<bool>('shareText', <String, dynamic>{
+          'text': text,
+          'title': title,
+        }) ??
+        false;
+  }
+
+  /// Biblioteca del usuario (favoritos, deseos y listas propias)
+  /// como JSON guardado en DataStore nativo (5.5).
+  Future<String?> getUserLibraryJson() => _call<String>('getUserLibrary');
+
+  Future<bool> saveUserLibraryJson(String json) async =>
+      await _call<bool>('saveUserLibrary', <String, dynamic>{'json': json}) ??
+      false;
 
   Future<List<({String id, bool visible})>> getHomeLayout() async {
     final result = await _call<List<Object?>>('getHomeLayout');
@@ -258,6 +331,16 @@ class HostChannel {
   Future<void> playAt(int index) =>
       _call<void>('playAt', <String, dynamic>{'index': index});
   Future<void> toggleLike() => _call<void>('toggleLike');
+
+  Future<void> setLiked({
+    required String title,
+    required String channel,
+    required bool liked,
+  }) => _call<void>('setLiked', <String, dynamic>{
+    'title': title,
+    'channel': channel,
+    'liked': liked,
+  });
   Future<void> stopPlayback() => _call<void>('stopPlayback');
 
   /// Letra de la rola (5 proveedores en paralelo en el repo; gana el

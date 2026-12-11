@@ -14,12 +14,13 @@ import '../../core/providers/providers.dart';
 import '../../core/theme/mornye_motion.dart';
 import '../../core/theme/mornye_tokens.dart';
 import '../../widgets/bottom_clearance.dart';
+import '../../widgets/cover_hero.dart';
 import '../../widgets/cover_image.dart';
 import '../../widgets/mornye_chrome.dart';
 import '../../widgets/mornye_glass_press.dart';
-import '../../widgets/mornye_menu.dart';
 import '../../widgets/mornye_sheet.dart';
-import '../../widgets/song_download_button.dart';
+import '../../widgets/song_actions.dart';
+import '../../widgets/song_row.dart';
 import '../downloads/download_sheet.dart';
 import '../settings/settings_screen.dart';
 import 'visible_songs.dart';
@@ -197,10 +198,7 @@ class HomeScreen extends ConsumerWidget {
                       context.s.home,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: Theme.of(context).textTheme.titleLarge?.copyWith(
-                        fontSize: 28,
-                        fontWeight: FontWeight.w700,
-                        letterSpacing: -0.7,
+                      style: PocoyiDesign.tabTitle.copyWith(
                         color: Theme.of(context).colorScheme.onSurface,
                       ),
                     ),
@@ -342,7 +340,9 @@ class HomeScreen extends ConsumerWidget {
         kind == 'recentlyPlayed' ||
         kind == 'recentlyAdded' ||
         kind == 'recommended';
+    var sectionIndex = 0;
     for (final section in sections) {
+      final currentSectionIndex = sectionIndex++;
       if (section.items.isEmpty) continue;
       if (isCuratedKind(section.kind) && !visibleKinds.contains(section.kind)) {
         continue;
@@ -362,6 +362,7 @@ class HomeScreen extends ConsumerWidget {
           key: ValueKey<String>('home:${section.kind}:${section.title}'),
           section: section,
           top: topForNext(),
+          origin: 'home:$currentSectionIndex:${section.kind}',
         ),
       );
     }
@@ -372,14 +373,22 @@ class HomeScreen extends ConsumerWidget {
     BuildContext context,
     WidgetRef ref,
     MediaItem item,
-    List<MediaItem>? queue,
-  ) {
+    List<MediaItem>? queue, {
+    String? heroTag,
+    double? heroFromRadius,
+  }) {
     // Una playlist/álbum/artista (browseId) no es una rola: en Kotlin
     // abre su pantalla de lista; aquí todavía no hay pantalla de
     // lista (fase 6), así que se avisa en vez de intentar sonar.
     if (item.browseId != null) {
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text(context.s.listsOpenElsewhere)));
+      openMediaItem(
+        context,
+        ref,
+        item,
+        queue: queue,
+        heroTag: heroTag,
+        heroFromRadius: heroFromRadius,
+      );
       return;
     }
     // Un archivo local suena solo, sin cola de respaldo (como en
@@ -436,7 +445,6 @@ class _CuratedSection extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
     return Padding(
       padding: EdgeInsets.only(top: top),
       child: AnimatedSize(
@@ -452,9 +460,10 @@ class _CuratedSection extends StatelessWidget {
                 header: true,
                 child: Text(
                   title,
-                  style: theme.textTheme.titleMedium?.copyWith(
-                    color: theme.colorScheme.onSurface,
-                    fontWeight: FontWeight.w600,
+                  style: const TextStyle(
+                    fontSize: 20,
+                    fontWeight: FontWeight.w700,
+                    letterSpacing: -0.3,
                   ),
                 ),
               ),
@@ -506,7 +515,9 @@ class _RecentlyAddedSection extends ConsumerWidget {
       top: top,
       child: _ShelfRow(
         items: recentlyAdded,
-        onTap: (item) => HomeScreen._play(context, ref, item, null),
+        origin: 'home-recently-added',
+        onTap: (item, heroTag, heroRadius) =>
+            HomeScreen._play(context, ref, item, null),
         onLongPress: null,
       ),
     );
@@ -587,16 +598,23 @@ class _EditHomeButton extends StatelessWidget {
 }
 
 class _HomeSectionView extends ConsumerWidget {
-  const _HomeSectionView({super.key, required this.section, this.top = 16});
+  const _HomeSectionView({
+    super.key,
+    required this.section,
+    this.top = 16,
+    required this.origin,
+  });
 
   final HomeSection section;
+
+  /// Origen único de la sección para los tags Hero de portada.
+  final String origin;
 
   /// Margen superior (8 la primera sección, 16 el resto — 4.1).
   final double top;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final theme = Theme.of(context);
     return Padding(
       padding: EdgeInsets.only(top: top),
       child: AnimatedSize(
@@ -619,9 +637,10 @@ class _HomeSectionView extends ConsumerWidget {
                     'recommended' => context.s.recommendedForYou,
                     _ => section.title,
                   },
-                  style: theme.textTheme.titleMedium?.copyWith(
-                    color: theme.colorScheme.onSurface,
-                    fontWeight: FontWeight.w600,
+                  style: const TextStyle(
+                    fontSize: 20,
+                    fontWeight: FontWeight.w700,
+                    letterSpacing: -0.3,
                   ),
                 ),
               ),
@@ -629,45 +648,45 @@ class _HomeSectionView extends ConsumerWidget {
             switch (section.kind) {
               'topPicks' => _TopPicksRow(
                 items: section.items,
-                onTap: (item) =>
-                    HomeScreen._play(context, ref, item, section.items),
-                onLongPress: (item, anchor) => showSongContextMenu(
+                origin: origin,
+                onTap: (item, heroTag, heroRadius) => HomeScreen._play(
                   context,
                   ref,
                   item,
-                  anchor: anchor,
-                  queue: section.items,
-                  onDownload: (downloadItem) =>
-                      showDownloadSheet(context, ref, track: downloadItem),
+                  section.items,
+                  heroTag: heroTag,
+                  heroFromRadius: heroRadius,
                 ),
+                onLongPress: (item, anchor) =>
+                    _showItemMenu(context, ref, item, anchor, section.items),
               ),
               'quickPlay' => _QuickPlayGrid(
                 items: section.items,
-                onTap: (item) =>
-                    HomeScreen._play(context, ref, item, section.items),
-                onLongPress: (item, anchor) => showSongContextMenu(
+                origin: origin,
+                onTap: (item, heroTag, heroRadius) => HomeScreen._play(
                   context,
                   ref,
                   item,
-                  anchor: anchor,
-                  queue: section.items,
-                  onDownload: (downloadItem) =>
-                      showDownloadSheet(context, ref, track: downloadItem),
+                  section.items,
+                  heroTag: heroTag,
+                  heroFromRadius: heroRadius,
                 ),
+                onLongPress: (item, anchor) =>
+                    _showItemMenu(context, ref, item, anchor, section.items),
               ),
               'ytmList' => _YtmList(
                 items: section.items,
-                onTap: (item) =>
-                    HomeScreen._play(context, ref, item, section.items),
-                onLongPress: (item, anchor) => showSongContextMenu(
+                origin: origin,
+                onTap: (item, heroTag, heroRadius) => HomeScreen._play(
                   context,
                   ref,
                   item,
-                  anchor: anchor,
-                  queue: section.items,
-                  onDownload: (downloadItem) =>
-                      showDownloadSheet(context, ref, track: downloadItem),
+                  section.items,
+                  heroTag: heroTag,
+                  heroFromRadius: heroRadius,
                 ),
+                onLongPress: (item, anchor) =>
+                    _showItemMenu(context, ref, item, anchor, section.items),
               ),
               // 'recentlyPlayed', 'recentlyAdded', 'recommended',
               // 'ytmShelf' y cualquier kind desconocido: estantería
@@ -677,36 +696,40 @@ class _HomeSectionView extends ConsumerWidget {
                 section.isList
                     ? _YtmList(
                         items: section.items,
-                        onTap: (item) =>
-                            HomeScreen._play(context, ref, item, section.items),
-                        onLongPress: (item, anchor) => showSongContextMenu(
+                        origin: origin,
+                        onTap: (item, heroTag, heroRadius) => HomeScreen._play(
                           context,
                           ref,
                           item,
-                          anchor: anchor,
-                          queue: section.items,
-                          onDownload: (downloadItem) => showDownloadSheet(
-                            context,
-                            ref,
-                            track: downloadItem,
-                          ),
+                          section.items,
+                          heroTag: heroTag,
+                          heroFromRadius: heroRadius,
+                        ),
+                        onLongPress: (item, anchor) => _showItemMenu(
+                          context,
+                          ref,
+                          item,
+                          anchor,
+                          section.items,
                         ),
                       )
                     : _ShelfRow(
                         items: section.items,
-                        onTap: (item) =>
-                            HomeScreen._play(context, ref, item, section.items),
-                        onLongPress: (item, anchor) => showSongContextMenu(
+                        origin: origin,
+                        onTap: (item, heroTag, heroRadius) => HomeScreen._play(
                           context,
                           ref,
                           item,
-                          anchor: anchor,
-                          queue: section.items,
-                          onDownload: (downloadItem) => showDownloadSheet(
-                            context,
-                            ref,
-                            track: downloadItem,
-                          ),
+                          section.items,
+                          heroTag: heroTag,
+                          heroFromRadius: heroRadius,
+                        ),
+                        onLongPress: (item, anchor) => _showItemMenu(
+                          context,
+                          ref,
+                          item,
+                          anchor,
+                          section.items,
                         ),
                       ),
             },
@@ -726,27 +749,34 @@ Widget _coverImage(
   required double width,
   required double height,
   required double radius,
+  String? heroTag,
 }) {
   // RepaintBoundary: el scroll no repinta la portada con cada frame.
   return RepaintBoundary(
-    child: CoverImage.forItem(
-      item,
-      width: width,
-      height: height,
-      borderRadius: BorderRadius.circular(radius),
-      iconSize: 40,
+    child: CoverHero(
+      // Solo vuela lo que abre página (álbum/playlist/artista).
+      tag: item.browseId == null ? null : heroTag,
+      radius: radius,
+      otherRadius: item.isArtist ? 0 : 16,
+      imageUrl: item.thumbnailUrl,
+      child: CoverImage.forItem(
+        item,
+        width: width,
+        height: height,
+        borderRadius: BorderRadius.circular(radius),
+        iconSize: 40,
+      ),
     ),
   );
 }
 
 /// Título bajo una portada de estantería: `labelLarge` 13 w400 `onSurface`
 /// (Mornye `_HomeShelfTile`, home_tab_intro.dart:1608).
-Widget _titleText(BuildContext context, String text) {
+Widget _titleText(BuildContext context, MediaItem item) {
   final theme = Theme.of(context);
-  return Text(
-    text,
-    maxLines: 1,
-    overflow: TextOverflow.ellipsis,
+  return ExplicitTitle(
+    title: item.title,
+    explicit: item.explicit,
     style: theme.textTheme.labelLarge?.copyWith(
       color: theme.colorScheme.onSurface,
       fontSize: 13,
@@ -778,7 +808,7 @@ Widget _withSongMenu(
   void Function(MediaItem item, Offset anchor)? onLongPress, {
   required Widget child,
 }) {
-  if (onLongPress == null || item.browseId != null || item.isLocal) {
+  if (onLongPress == null) {
     return child;
   }
   return GestureDetector(
@@ -797,10 +827,12 @@ class _TopPicksRow extends StatelessWidget {
     required this.items,
     required this.onTap,
     required this.onLongPress,
+    required this.origin,
   });
 
   final List<MediaItem> items;
-  final void Function(MediaItem item) onTap;
+  final String origin;
+  final void Function(MediaItem item, String heroTag, double heroRadius) onTap;
   final void Function(MediaItem item, Offset anchor) onLongPress;
 
   @override
@@ -829,7 +861,8 @@ class _TopPicksRow extends StatelessWidget {
               child: SizedBox(
                 width: cardWidth,
                 child: InkWell(
-                  onTap: () => onTap(item),
+                  onTap: () =>
+                      onTap(item, coverHeroTag('$origin:$index', item), 12),
                   borderRadius: BorderRadius.circular(12),
                   child: ClipRRect(
                     borderRadius: BorderRadius.circular(12),
@@ -855,11 +888,19 @@ class _TopPicksRow extends StatelessWidget {
                         ),
                         // 4.1: portada con caché + fallback de YouTube
                         // (las recuperadas ya no caen al ♪).
-                        CoverImage.forItem(
-                          item,
-                          width: cardWidth,
-                          height: cardHeight,
-                          iconSize: 40,
+                        CoverHero(
+                          tag: item.browseId == null
+                              ? null
+                              : coverHeroTag('$origin:$index', item),
+                          radius: 12,
+                          otherRadius: item.isArtist ? 0 : 16,
+                          imageUrl: item.thumbnailUrl,
+                          child: CoverImage.forItem(
+                            item,
+                            width: cardWidth,
+                            height: cardHeight,
+                            iconSize: 40,
+                          ),
                         ),
                         Container(
                           decoration: BoxDecoration(
@@ -885,12 +926,11 @@ class _TopPicksRow extends StatelessWidget {
                         ),
                         // Botón de descarga VISIBLE arriba a la derecha
                         // (4.1): abre la hoja directo.
-                        if (item.isDownloadable)
-                          Positioned(
-                            top: 12,
-                            right: 12,
-                            child: SongDownloadButton(item: item),
-                          ),
+                        Positioned(
+                          top: 12,
+                          right: 12,
+                          child: _HomeMenuButton(item: item),
+                        ),
                         PositionedDirectional(
                           start: 16,
                           end: 16,
@@ -913,10 +953,11 @@ class _TopPicksRow extends StatelessWidget {
                                   fontWeight: FontWeight.w500,
                                 ),
                               ),
-                              Text(
-                                item.title,
+                              ExplicitTitle(
+                                title: item.title,
+                                explicit: item.explicit,
+                                onDark: true,
                                 maxLines: 2,
-                                overflow: TextOverflow.ellipsis,
                                 style: theme.textTheme.bodyMedium?.copyWith(
                                   color: Colors.white,
                                   fontSize: 13,
@@ -958,10 +999,12 @@ class _ShelfRow extends StatelessWidget {
     required this.items,
     required this.onTap,
     required this.onLongPress,
+    required this.origin,
   });
 
   final List<MediaItem> items;
-  final void Function(MediaItem item) onTap;
+  final String origin;
+  final void Function(MediaItem item, String heroTag, double heroRadius) onTap;
   final void Function(MediaItem item, Offset anchor)? onLongPress;
 
   @override
@@ -982,7 +1025,8 @@ class _ShelfRow extends StatelessWidget {
             child: SizedBox(
               width: 120,
               child: InkWell(
-                onTap: () => onTap(item),
+                onTap: () =>
+                    onTap(item, coverHeroTag('$origin:$index', item), 10),
                 borderRadius: BorderRadius.circular(10),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -991,18 +1035,28 @@ class _ShelfRow extends StatelessWidget {
                     // la derecha (4.1): abre la hoja directo.
                     Stack(
                       children: <Widget>[
-                        _coverImage(item, width: 120, height: 120, radius: 10),
-                        if (item.isDownloadable)
-                          Positioned(
-                            top: 6,
-                            right: 6,
-                            child: SongDownloadButton(item: item),
-                          ),
+                        _coverImage(
+                          item,
+                          width: 120,
+                          height: 120,
+                          radius: 10,
+                          heroTag: coverHeroTag('$origin:$index', item),
+                        ),
+                        Positioned(
+                          top: 6,
+                          right: 6,
+                          child: _HomeMenuButton(item: item),
+                        ),
                       ],
                     ),
                     const SizedBox(height: 8),
-                    _titleText(context, item.title),
-                    _artistText(context, item.channel),
+                    _titleText(context, item),
+                    _artistText(
+                      context,
+                      item.year == null
+                          ? item.channel
+                          : '${item.channel} • ${item.year}',
+                    ),
                   ],
                 ),
               ),
@@ -1022,10 +1076,12 @@ class _QuickPlayGrid extends StatelessWidget {
     required this.items,
     required this.onTap,
     required this.onLongPress,
+    required this.origin,
   });
 
   final List<MediaItem> items;
-  final void Function(MediaItem item) onTap;
+  final String origin;
+  final void Function(MediaItem item, String heroTag, double heroRadius) onTap;
   final void Function(MediaItem item, Offset anchor) onLongPress;
 
   @override
@@ -1040,152 +1096,184 @@ class _QuickPlayGrid extends StatelessWidget {
         shrinkWrap: true,
         physics: const NeverScrollableScrollPhysics(),
         children: <Widget>[
-          for (final item in items)
-            _withSongMenu(
-              item,
-              onLongPress,
-              child: RepaintBoundary(
-                child: InkWell(
-                  onTap: () => onTap(item),
-                  borderRadius: BorderRadius.circular(10),
-                  child: ClipRRect(
+          for (var index = 0; index < items.length; index++)
+            () {
+              final item = items[index];
+              return _withSongMenu(
+                item,
+                onLongPress,
+                child: RepaintBoundary(
+                  child: InkWell(
+                    onTap: () =>
+                        onTap(item, coverHeroTag('$origin:$index', item), 10),
                     borderRadius: BorderRadius.circular(10),
-                    child: Stack(
-                      fit: StackFit.expand,
-                      children: <Widget>[
-                        // Base teñida que nunca es negro vacío, igual
-                        // que en Top Picks: mientras la portada carga
-                        // (o si falla) el cuadro es una superficie
-                        // diseñada, no un hueco.
-                        Container(
-                          color: Theme.of(context)
-                              .colorScheme
-                              .surfaceContainerHigh,
-                        ),
-                        // 4.1: portada con caché + fallback de YouTube
-                        // (las recuperadas ya no caen al ♪). Sin tamaño:
-                        // llena la celda del grid.
-                        CoverImage.forItem(item, iconSize: 40),
-                        Container(
-                          decoration: BoxDecoration(
-                            gradient: const LinearGradient(
-                              begin: Alignment.topCenter,
-                              end: Alignment.bottomCenter,
-                              colors: <Color>[
-                                Colors.transparent,
-                                Color(0x99000000),
-                              ],
-                              stops: <double>[0.45, 1.0],
-                            ),
-                            // Borde fino que define el cuadro sobre arte
-                            // oscuro, igual que en Top Picks.
-                            border: Border.all(
-                              color: Colors.white.withValues(alpha: 0.08),
-                            ),
-                            borderRadius: BorderRadius.circular(10),
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(10),
+                      child: Stack(
+                        fit: StackFit.expand,
+                        children: <Widget>[
+                          // Base teñida que nunca es negro vacío, igual
+                          // que en Top Picks: mientras la portada carga
+                          // (o si falla) el cuadro es una superficie
+                          // diseñada, no un hueco.
+                          Container(
+                            color: Theme.of(context)
+                                .colorScheme
+                                .surfaceContainerHigh,
                           ),
-                        ),
-                        // Botón de descarga VISIBLE arriba a la derecha
-                        // (4.1): abre la hoja directo.
-                        if (item.isDownloadable)
+                          // 4.1: portada con caché + fallback de YouTube
+                          // (las recuperadas ya no caen al ♪). Sin tamaño:
+                          // llena la celda del grid.
+                          CoverHero(
+                            tag: item.browseId == null
+                                ? null
+                                : coverHeroTag('$origin:$index', item),
+                            radius: 10,
+                            otherRadius: item.isArtist ? 0 : 16,
+                            imageUrl: item.thumbnailUrl,
+                            child: CoverImage.forItem(item, iconSize: 40),
+                          ),
+                          Container(
+                            decoration: BoxDecoration(
+                              gradient: const LinearGradient(
+                                begin: Alignment.topCenter,
+                                end: Alignment.bottomCenter,
+                                colors: <Color>[
+                                  Colors.transparent,
+                                  Color(0x99000000),
+                                ],
+                                stops: <double>[0.45, 1.0],
+                              ),
+                              // Borde fino que define el cuadro sobre arte
+                              // oscuro, igual que en Top Picks.
+                              border: Border.all(
+                                color: Colors.white.withValues(alpha: 0.08),
+                              ),
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                          ),
+                          // Botón de descarga VISIBLE arriba a la derecha
+                          // (4.1): abre la hoja directo.
                           Positioned(
                             top: 6,
                             right: 6,
-                            child: SongDownloadButton(item: item),
+                            child: _HomeMenuButton(item: item),
                           ),
-                        Align(
-                          alignment: Alignment.bottomLeft,
-                          child: Padding(
-                            padding: const EdgeInsets.fromLTRB(8, 0, 8, 7),
-                            child: Text(
-                              item.title,
-                              maxLines: 2,
-                              overflow: TextOverflow.ellipsis,
-                              style: Theme.of(context).textTheme.labelLarge
-                                  ?.copyWith(
-                                    color: Colors.white,
-                                    fontSize: 13,
-                                    height: 1.2,
-                                    fontWeight: FontWeight.w600,
-                                  ),
+                          Align(
+                            alignment: Alignment.bottomLeft,
+                            child: Padding(
+                              padding: const EdgeInsets.fromLTRB(8, 0, 8, 7),
+                              child: Text(
+                                item.title,
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: Theme.of(context).textTheme.labelLarge
+                                    ?.copyWith(
+                                      color: Colors.white,
+                                      fontSize: 13,
+                                      height: 1.2,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                              ),
                             ),
                           ),
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
                   ),
                 ),
-              ),
-            ),
+              );
+            }(),
         ],
       ),
     );
   }
 }
 
-/// 'ytmList': lista vertical de filas compactas.
-///
-/// Tipografía de la portada de álbum de la biblioteca de Mornye
-/// (`_buildAlbumTile`, mornye_library_screen.dart:1769): título 16,
-/// subtítulo 14 `onSurfaceVariant`, portada radio 8. Filas alineadas
-/// al margen de página 20.
+/// 'ytmList': filas de canción como la captura (5.5).
 class _YtmList extends StatelessWidget {
   const _YtmList({
     required this.items,
     required this.onTap,
     required this.onLongPress,
+    required this.origin,
   });
 
   final List<MediaItem> items;
-  final void Function(MediaItem item) onTap;
+  final String origin;
+  final void Function(MediaItem item, String heroTag, double heroRadius) onTap;
   final void Function(MediaItem item, Offset anchor) onLongPress;
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
     return Column(
       children: <Widget>[
-        for (final item in items)
-          _withSongMenu(
-            item,
-            onLongPress,
-            child: ListTile(
-              contentPadding: const EdgeInsets.symmetric(
-                horizontal: 20,
-                vertical: 4,
-              ),
-              leading: RepaintBoundary(
-                child: CoverImage.forItem(
-                  item,
-                  width: 48,
-                  height: 48,
-                  borderRadius: BorderRadius.circular(8),
-                ),
-              ),
-              title: Text(
-                item.title,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(fontSize: 16),
-              ),
-              subtitle: Text(
-                item.channel,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 14,
-                  color: theme.colorScheme.onSurfaceVariant,
-                ),
-              ),
-              // Botón de descarga VISIBLE en la fila (4.1): abre la
-              // hoja directo, sin long-press ni menú "•••".
-              trailing: item.isDownloadable
-                  ? SongDownloadButton(item: item)
-                  : null,
-              onTap: () => onTap(item),
+        for (var index = 0; index < items.length; index++)
+          SongRow(
+            item: items[index],
+            heroTag: items[index].browseId == null
+                ? null
+                : coverHeroTag('$origin:$index', items[index]),
+            queue: items,
+            subtitle: items[index].year == null
+                ? items[index].channel
+                : '${items[index].channel} • ${items[index].year}',
+            onTap: () => onTap(
+              items[index],
+              coverHeroTag('$origin:$index', items[index]),
+              items[index].isArtist ? 26 : 8,
             ),
           ),
       ],
+    );
+  }
+}
+
+void _showItemMenu(
+  BuildContext context,
+  WidgetRef ref,
+  MediaItem item,
+  Offset anchor,
+  List<MediaItem> queue,
+) {
+  if (item.browseId != null) {
+    showCollectionContextMenu(context, ref, item, anchor: anchor);
+  } else {
+    showSongContextMenu(
+      context,
+      ref,
+      item,
+      anchor: anchor,
+      queue: queue,
+      onDownload: (downloadItem) =>
+          showDownloadSheet(context, ref, track: downloadItem),
+    );
+  }
+}
+
+/// Tres puntos sobre una tarjeta de Inicio (5.5).
+class _HomeMenuButton extends ConsumerWidget {
+  const _HomeMenuButton({required this.item});
+
+  final MediaItem item;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    if (item.browseId == null) {
+      return SongMenuButton(item: item, glass: true);
+    }
+    return Builder(
+      builder: (buttonContext) => IconButton(
+        icon: const Icon(CupertinoIcons.ellipsis, color: Colors.white),
+        tooltip: context.s.moreOptions,
+        onPressed: () {
+          final box = buttonContext.findRenderObject();
+          final anchor = box is RenderBox
+              ? box.localToGlobal(box.size.center(Offset.zero))
+              : const Offset(320, 200);
+          showCollectionContextMenu(context, ref, item, anchor: anchor);
+        },
+      ),
     );
   }
 }

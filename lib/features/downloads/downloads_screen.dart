@@ -5,72 +5,42 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show ScrollCacheExtent;
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 
 import '../../core/l10n/app_strings.dart';
 import '../../core/models/media.dart';
 import '../../core/providers/providers.dart';
 import '../../widgets/bottom_clearance.dart';
+import '../../core/models/navigation_args.dart';
+import '../../core/theme/mornye_tokens.dart';
+import '../../widgets/collection_chrome.dart';
+import '../../widgets/cover_hero.dart';
 import '../../widgets/cover_image.dart';
 import '../../widgets/mornye_menu.dart';
+import '../../widgets/song_actions.dart';
+import '../../widgets/song_row.dart';
 
-/// Descargas (= Biblioteca): vista general de Mornye + lista de descargas.
+/// Biblioteca (raíz de la pestaña, ruta `/library`): filas de
+/// sección reales + "Agregados recientemente". La lista de
+/// descargas vive en [DownloadsPage] (ruta `/downloads`, misma
+/// rama del shell) y el detalle de rola en `/library-song`.
 ///
-/// Diseño de la biblioteca de Mornye (verificado contra
-/// mornyeapp/Mornye, clon fresco 2026-12-09, y contra los fotogramas
-/// del video original):
-/// - Cabecera grande de pestaña (`AppSliverHeader.tabRoot`,
-///   `lib/widgets/app_sliver_header.dart`): título `titleLarge` (22),
-///   contenido alineado al margen de página 20
-///   (`mornyePageMargin`, `lib/utils/adaptive_layout.dart:245`).
-/// - Filas de sección de la vista general
-///   (`MornyeLibrarySectionRow`, mornye_library_sections.dart:148):
-///   altura 51, icono 26, gap 13, etiqueta 17, chevron 18
-///   `onSurfaceVariant` 0.6, padding interno 12 (así la fila se alinea
-///   al margen 20 con un padding exterior de 8), badge con el conteo
-///   antes del chevron en la fila de Descargas. Orden exacto del
-///   video: Listas de reproducción, Artistas, Álbumes, Canciones,
-///   Genres, Folders, Descargas, Open audio.
-/// - "Agregados recientemente": cuadrícula de 2 columnas
-///   (`_buildAlbumGrid`, mornye_library_screen.dart:908-955: ~160 pt,
-///   gap 20, mainAxisSpacing 16) con las descargas COMPLETED reales
-///   del host (Room, vía EventChannel).
-/// - Lista de Descargas del video: encabezado "Descargando (N)" en
-///   rojo, fila con anillo de progreso sobre la portada
-///   ("Se están recuperando los metad…" con 0%, "Descargando… N%" con
-///   progreso), botón rojo de parar. Sin bytes en el modelo Dart
-///   (el host no los mapea), el "0.5 MB / 2.5 MB" del video no se
-///   puede mostrar: solo el porcentaje.
-/// - Filas de álbum (`_buildAlbumTile`, mornye_library_screen.dart:1769):
-///   portada 48 radio 8, título 16, subtítulo 14 `onSurfaceVariant`,
-///   filas alineadas al margen 20.
-/// - Estado vacío (`EmptyState`, error_card.dart:120): icono 52
-///   `onSurfaceVariant`, gap 16, título `titleLarge` 22 w700, mensaje
-///   gap 8, `bodyLarge` 17 `onSurfaceVariant`, padding 24.
+/// Diseño Mornye + captura del usuario (5.5):
+/// - Título grande de pestaña y filas de sección de 51 con icono
+///   26, etiqueta 17, chevron y divisor fino; la fila Descargas
+///   lleva la insignia rosa con las descargas activas. Solo
+///   entradas reales: Listas, Artistas, Álbumes, Canciones,
+///   Descargas, Favoritos y Lista de deseos.
+/// - "Agregados recientemente": cuadrícula de 2 columnas de
+///   portadas grandes con título (E si explícita) y artista; tocar
+///   abre el detalle de la rola con transición compartida de la
+///   portada.
 ///
-/// 90 fps: la pantalla solo observa el `downloadsProvider` con
-/// `select` a valores estables (el estado vista: loading/error/
-/// empty/data, y el conteo de activas), así los ticks de progreso
-/// NO reconstruyen los slivers. La cuadrícula y la lista se suscriben
-/// por su cuenta al EventChannel y solo hacen `setState` cuando
-/// cambia lo que muestran: la cuadrícula solo cuando cambia el
-/// conjunto de completadas, la lista solo cuando cambia la lista de
-/// ids o algún estado, y cada fila solo cuando cambia SU descarga.
-/// Cada portada va en `RepaintBoundary` con `ValueKey` por id.
-///
-/// Qué está completo y qué queda pendiente (biblioteca local):
-/// - COMPLETO (fase 4.0): las filas de sección de la vista general,
-///   la cuadrícula de Agregados recientemente (descargas completadas)
-///   y la lista de descargas (con su badge de descargas activas y su
-///   menú contextual: Reproducir / Cancelar / Borrar / Reintentar).
-///   Las descargas con yt-dlp funcionan (audio a Music/PocoyiTUBE
-///   Music, video a Movies/PocoyiTUBE Music) y al abrir la app por
-///   primera vez se importan los archivos ya descargados con la
-///   versión Kotlin (escaneo de MediaStore, una sola vez).
-/// - PENDIENTE (anotado, no inventado): las páginas de Canciones,
-///   Álbumes, Artistas, Listas, Géneros, Carpetas y "Open audio":
-///   sus filas están visibles (para que la vista general se vea como
-///   la de Mornye) pero avisan que llegan con la biblioteca local en
-///   vez de abrir una página vacía o inventar contenido.
+/// Fluidez: la pantalla observa `downloadsProvider` con `select` a
+/// valores estables (estado de vista y conteo de activas); los
+/// ticks de progreso no reconstruyen los slivers. La cuadrícula se
+/// suscribe por su cuenta y solo hace `setState` cuando cambia el
+/// conjunto de completadas.
 class DownloadsScreen extends ConsumerWidget {
   const DownloadsScreen({super.key});
 
@@ -100,9 +70,6 @@ class DownloadsScreen extends ConsumerWidget {
             0,
       ),
     );
-    // Ancla de la lista de descargas: la fila "Descargas" de la vista
-    // general baja hasta aquí.
-    final downloadsKey = GlobalKey();
     return CustomScrollView(
       scrollCacheExtent: const ScrollCacheExtent.pixels(600),
       slivers: <Widget>[
@@ -125,10 +92,7 @@ class DownloadsScreen extends ConsumerWidget {
                 context.s.library,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: Theme.of(context).textTheme.titleLarge?.copyWith(
-                  fontSize: 28,
-                  fontWeight: FontWeight.w700,
-                  letterSpacing: -0.7,
+                style: PocoyiDesign.tabTitle.copyWith(
                   color: Theme.of(context).colorScheme.onSurface,
                 ),
               ),
@@ -136,38 +100,26 @@ class DownloadsScreen extends ConsumerWidget {
           ),
         ),
         SliverToBoxAdapter(
-          child: _LibraryOverviewRows(
-            activeDownloads: activeCount,
-            onOpenDownloads: () {
-              final target = downloadsKey.currentContext;
-              if (target != null) {
-                Scrollable.ensureVisible(
-                  target,
-                  duration: const Duration(milliseconds: 350),
-                  curve: Curves.easeOut,
-                );
-              }
-            },
-          ),
+          child: _LibraryOverviewRows(activeDownloads: activeCount),
         ),
         switch (viewState) {
-          'loading' => const SliverFillRemaining(
-            hasScrollBody: false,
-            child: Center(child: CircularProgressIndicator()),
+          'loading' => const SliverToBoxAdapter(
+            child: SizedBox(
+              height: 240,
+              child: Center(child: CircularProgressIndicator()),
+            ),
           ),
-          'error' => SliverFillRemaining(
-            hasScrollBody: false,
-            child: Center(child: Text(context.s.downloadsLoadFailed)),
+          'error' => SliverToBoxAdapter(
+            child: SizedBox(
+              height: 240,
+              child: Center(child: Text(context.s.downloadsLoadFailed)),
+            ),
           ),
-          'empty' => const SliverFillRemaining(
-            hasScrollBody: false,
-            child: _EmptyDownloads(),
+          'empty' => const SliverToBoxAdapter(
+            child: SizedBox(height: 320, child: _EmptyDownloads()),
           ),
           _ => _RecentlyAddedSection(key: const ValueKey('recently-added')),
         },
-        if (viewState == 'data') ...<Widget>[
-          _DownloadsListSection(downloadsKey: downloadsKey),
-        ],
         // 4.2: la deslizada se extiende hasta abajo DENTRO del scroll
         // (el despeje de la pastilla/barra vive aquí, no en un padding
         // exterior que recorte la pantalla): la última descarga puede
@@ -197,7 +149,7 @@ class _EmptyDownloads extends StatelessWidget {
           mainAxisSize: MainAxisSize.min,
           children: <Widget>[
             Icon(
-              Icons.download_done,
+              CupertinoIcons.arrow_down_circle,
               size: 52,
               color: theme.colorScheme.onSurfaceVariant,
             ),
@@ -226,51 +178,60 @@ class _EmptyDownloads extends StatelessWidget {
   }
 }
 
-/// Filas de sección de la vista general de Mornye
-/// (`MornyeLibrarySectionRow`): orden exacto del video: Listas de
-/// reproducción, Artistas, Álbumes, Canciones, Genres, Folders,
-/// Descargas (con badge de activas) y Open audio.
-///
-/// Solo "Descargas" tiene datos reales hoy: baja a la lista. Las
-/// demás avisan que llegan con la biblioteca local (fase 4); no abren
-/// páginas vacías ni inventan contenido.
-class _LibraryOverviewRows extends StatelessWidget {
-  const _LibraryOverviewRows({
-    required this.activeDownloads,
-    required this.onOpenDownloads,
-  });
+/// Filas de sección reales de Biblioteca. Todas abren su página;
+/// Descargas abre `/downloads` dentro de la misma rama.
+class _LibraryOverviewRows extends ConsumerWidget {
+  const _LibraryOverviewRows({required this.activeDownloads});
 
   final int activeDownloads;
-  final VoidCallback onOpenDownloads;
 
-  List<({IconData icon, String label})> _rows(BuildContext context) =>
-      <({IconData icon, String label})>[
-        (icon: CupertinoIcons.music_note_list, label: context.s.playlists),
-        (icon: CupertinoIcons.mic, label: context.s.artists),
-        (icon: CupertinoIcons.square_stack, label: context.s.albums),
-        (icon: CupertinoIcons.music_note, label: context.s.songs),
-        (icon: CupertinoIcons.tag, label: context.s.genres),
-        (icon: CupertinoIcons.folder, label: context.s.folders),
-      ];
-  void _phase4Notice(BuildContext context, String label) {
-    HapticFeedback.selectionClick();
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(context.s.comingWithLocalLibrary(label))),
-    );
-  }
-
+  List<({IconData icon, String label, String? route, int badge})> _rows(
+    BuildContext context,
+    UserLibraryState library,
+  ) => <({IconData icon, String label, String? route, int badge})>[
+    (
+      icon: CupertinoIcons.music_note_list,
+      label: context.s.playlists,
+      route: '/playlists',
+      badge: library.playlists.length,
+    ),
+    (
+      icon: CupertinoIcons.mic,
+      label: context.s.artists,
+      route: '/library-artists',
+      badge: 0,
+    ),
+    (
+      icon: CupertinoIcons.square_stack,
+      label: context.s.albums,
+      route: '/library-albums',
+      badge: 0,
+    ),
+    (
+      icon: CupertinoIcons.music_note,
+      label: context.s.songs,
+      route: '/library-songs',
+      badge: 0,
+    ),
+  ];
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
+    final library = ref.watch(userLibraryProvider);
     return Padding(
       // Padding exterior 8: 8 + padding interno 12 = margen 20 (Mornye).
       padding: const EdgeInsets.symmetric(horizontal: 8),
       child: Column(
         children: <Widget>[
-          for (final row in _rows(context))
+          for (final row in _rows(context, library))
             _LibrarySectionRow(
               icon: row.icon,
               label: row.label,
-              onOpen: () => _phase4Notice(context, row.label),
+              badge: row.badge,
+              onOpen: () {
+                HapticFeedback.selectionClick();
+                final route = row.route;
+                if (route != null) context.push(route);
+              },
             ),
           _LibrarySectionRow(
             icon: CupertinoIcons.arrow_down_circle,
@@ -278,13 +239,20 @@ class _LibraryOverviewRows extends StatelessWidget {
             badge: activeDownloads,
             onOpen: () {
               HapticFeedback.selectionClick();
-              onOpenDownloads();
+              context.push('/downloads');
             },
           ),
           _LibrarySectionRow(
-            icon: CupertinoIcons.folder_open,
-            label: context.s.openAudio,
-            onOpen: () => _phase4Notice(context, context.s.openAudio),
+            icon: CupertinoIcons.star,
+            label: context.s.favorites,
+            badge: library.favorites.length,
+            onOpen: () => context.push('/favorites'),
+          ),
+          _LibrarySectionRow(
+            icon: CupertinoIcons.heart,
+            label: context.s.wishlist,
+            badge: library.wishlist.length,
+            onOpen: () => context.push('/wishlist'),
           ),
         ],
       ),
@@ -314,8 +282,16 @@ class _LibrarySectionRow extends StatelessWidget {
       color: Colors.transparent,
       child: InkWell(
         onTap: onOpen,
-        child: SizedBox(
+        child: Container(
           height: 51,
+          decoration: BoxDecoration(
+            border: Border(
+              bottom: BorderSide(
+                color: theme.colorScheme.onSurface.withValues(alpha: 0.10),
+                width: 0.5,
+              ),
+            ),
+          ),
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 12),
             child: Row(
@@ -331,7 +307,30 @@ class _LibrarySectionRow extends StatelessWidget {
                   ),
                 ),
                 if (badge > 0) ...<Widget>[
-                  Badge(label: Text('$badge')),
+                  Container(
+                    constraints: const BoxConstraints(
+                      minWidth: 20,
+                      minHeight: 20,
+                    ),
+                    padding: const EdgeInsets.symmetric(horizontal: 6),
+                    decoration: const BoxDecoration(
+                      color: PocoyiDesign.badgeBackground,
+                      borderRadius: BorderRadius.all(Radius.circular(10)),
+                    ),
+                    child: Center(
+                      widthFactor: 1,
+                      heightFactor: 1,
+                      child: Text(
+                        '$badge',
+                        style: const TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
+                          color: PocoyiDesign.badgeForeground,
+                          height: 1,
+                        ),
+                      ),
+                    ),
+                  ),
                   const SizedBox(width: 8),
                 ],
                 Icon(
@@ -404,28 +403,28 @@ class _RecentlyAddedSectionState extends ConsumerState<_RecentlyAddedSection> {
     final completed = items
         .where((d) => d.status == 'COMPLETED')
         .toList(growable: false);
-    final signature = completed.map((d) => d.id).join(',');
+    final signature = completed
+        .map((d) => '${d.id}:${d.explicit}:${d.title}')
+        .join(',');
     if (signature == _signature) return;
     _signature = signature;
     if (!mounted) return;
     setState(() => _completed = completed);
   }
 
-  void _play(DownloadEntity item) {
-    final uri = item.fileUri ?? item.filePath;
-    if (uri == null || uri.isEmpty) return;
-    ref
-        .read(hostChannelProvider)
-        .playStream(
-          MediaItem(
-            id: 'local:${item.id}',
-            title: item.title,
-            channel: item.channel,
-            thumbnailUrl: item.thumbnailUrl,
-            webpageUrl: uri,
-            isLocal: true,
-          ),
-        );
+  void _openDetail(DownloadEntity item, int index) {
+    // Tocar una rola agregada abre su detalle (captura LOBA), con la
+    // portada volando desde la cuadrícula. Reproducir vive dentro
+    // del detalle (botón Reproducir / aleatorio / fila numerada).
+    final heroTag = coverHeroTag('library-recent:$index', item.toMediaItem());
+    context.push(
+      '/library-song',
+      extra: LibrarySongArgs(
+        downloadId: item.id,
+        heroTag: heroTag,
+        heroFromRadius: PocoyiDesign.coverRadius,
+      ),
+    );
   }
 
   @override
@@ -451,8 +450,8 @@ class _RecentlyAddedSectionState extends ConsumerState<_RecentlyAddedSection> {
             padding: const EdgeInsets.fromLTRB(20, 16, 20, 12),
             child: Text(
               context.s.addedRecently,
-              style: theme.textTheme.titleMedium?.copyWith(
-                fontWeight: FontWeight.w600,
+              style: PocoyiDesign.sectionTitle.copyWith(
+                color: theme.colorScheme.onSurface,
               ),
             ),
           ),
@@ -472,7 +471,11 @@ class _RecentlyAddedSectionState extends ConsumerState<_RecentlyAddedSection> {
               return _RecentlyAddedTile(
                 key: ValueKey('recent-${item.id}'),
                 item: item,
-                onTap: () => _play(item),
+                heroTag: coverHeroTag(
+                  'library-recent:$index',
+                  item.toMediaItem(),
+                ),
+                onTap: () => _openDetail(item, index),
               );
             },
           ),
@@ -490,10 +493,12 @@ class _RecentlyAddedTile extends StatelessWidget {
     super.key,
     required this.item,
     required this.onTap,
+    required this.heroTag,
   });
 
   final DownloadEntity item;
   final VoidCallback onTap;
+  final String heroTag;
 
   @override
   Widget build(BuildContext context) {
@@ -509,22 +514,40 @@ class _RecentlyAddedTile extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
             Expanded(
-              child: RepaintBoundary(
-                // 4.1: portada con caché + archivo local (las
-                // importadas guardan la carátula incrustada como
-                // archivo). Sin tamaño: llena la tarjeta.
-                child: CoverImage(
-                  url: item.thumbnailUrl,
-                  borderRadius: BorderRadius.circular(12),
-                ),
+              child: Stack(
+                fit: StackFit.expand,
+                children: <Widget>[
+                  RepaintBoundary(
+                    child: CoverHero(
+                      tag: heroTag,
+                      radius: PocoyiDesign.coverRadius,
+                      otherRadius: PocoyiDesign.detailCoverRadius,
+                      imageUrl: item.thumbnailUrl,
+                      child: CoverImage(
+                        url: item.thumbnailUrl,
+                        borderRadius: BorderRadius.circular(
+                          PocoyiDesign.coverRadius,
+                        ),
+                      ),
+                    ),
+                  ),
+                  Positioned(
+                    top: 6,
+                    right: 6,
+                    child: SongMenuButton(
+                      item: item.toMediaItem(),
+                      glass: true,
+                    ),
+                  ),
+                ],
               ),
             ),
             const SizedBox(height: 8),
-            Text(
-              item.title,
+            ExplicitTitle(
+              title: item.title,
+              explicit: item.explicit,
               maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+              style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w500),
             ),
             Text(
               item.channel,
@@ -542,82 +565,184 @@ class _RecentlyAddedTile extends StatelessWidget {
   }
 }
 
-/// La lista de descargas (sección "Descargas" de Mornye).
-///
-/// Rebuild acotado: se suscribe por su cuenta al EventChannel y solo
-/// hace `setState` cuando cambia la lista de ids o el estado de
-/// alguna descarga. El progreso de cada fila lo maneja la propia
-/// fila ([_DownloadRow]), no esta lista.
-class _DownloadsListSection extends ConsumerStatefulWidget {
-  const _DownloadsListSection({required this.downloadsKey});
-
-  final GlobalKey downloadsKey;
+/// Ventana aparte de Descargas (5.5, captura del usuario):
+/// atrás liquid glass, título grande, "Descargando (n)" con
+/// progreso en vivo y botón detener, fallidas con motivo real y
+/// reintento, y completadas. Sin pausa falsa: el motor no soporta
+/// pausar/reanudar de verdad, solo cancelar y reintentar.
+class DownloadsPage extends ConsumerStatefulWidget {
+  const DownloadsPage({super.key});
 
   @override
-  ConsumerState<_DownloadsListSection> createState() =>
-      _DownloadsListSectionState();
+  ConsumerState<DownloadsPage> createState() => _DownloadsPageState();
 }
 
-class _DownloadsListSectionState extends ConsumerState<_DownloadsListSection> {
+class _DownloadsPageState extends ConsumerState<DownloadsPage> {
   List<DownloadEntity> _items = const <DownloadEntity>[];
   String _signature = '';
+  bool _loading = true;
+  bool _error = false;
 
   @override
   void initState() {
     super.initState();
-    // 4.2: del provider, no del canal directo (ver
-    // `_RecentlyAddedSectionState`): la lista se actualiza en vivo
-    // al descargar, al terminar y al borrar, sin reiniciar.
-    _onDownloads(ref.read(downloadsProvider).value ?? const <DownloadEntity>[]);
-    // 5.1: listenManual, no listen (ver _RecentlyAddedSectionState).
-    ref.listenManual(downloadsProvider, (_, next) {
-      _onDownloads(next.value ?? const <DownloadEntity>[]);
-    });
-    // 5.0: sin bump() al montar. Antes cada sección hacía bump() en
-    // initState y eso recreaba el provider (loading -> desmonte ->
-    // remonte -> bump...): el parpadeo/reinicio de Biblioteca. El
-    // provider ya trae la lista en vivo (siembra + stream replay=1).
+    _onDownloads(ref.read(downloadsProvider));
+    ref.listenManual(downloadsProvider, (_, next) => _onDownloads(next));
   }
 
-  void _onDownloads(List<DownloadEntity> items) {
+  void _onDownloads(AsyncValue<List<DownloadEntity>> async) {
+    final items = async.value;
+    if (items == null) {
+      if (!mounted) return;
+      setState(() {
+        _loading = !async.hasError;
+        _error = async.hasError;
+      });
+      return;
+    }
+    // La estructura solo cambia con ids/estados; el porcentaje lo
+    // actualiza cada fila por su cuenta (rebuild acotado).
     final signature = items.map((d) => '${d.id}:${d.status}').join(',');
-    if (signature == _signature) return;
+    if (signature == _signature && !_loading && !_error) return;
     _signature = signature;
     if (!mounted) return;
-    setState(() => _items = items);
+    setState(() {
+      _items = items;
+      _loading = false;
+      _error = false;
+    });
   }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final active = _items
+        .where((d) => d.status == 'DOWNLOADING' || d.status == 'QUEUED')
+        .toList();
+    final failed = _items
+        .where(
+          (d) =>
+              d.status == 'FAILED' ||
+              d.status == 'ERROR' ||
+              d.status == 'CANCELLED',
+        )
+        .toList();
+    final completed = _items.where((d) => d.status == 'COMPLETED').toList();
+    return CustomScrollView(
+      scrollCacheExtent: const ScrollCacheExtent.pixels(600),
+      slivers: <Widget>[
+        SliverToBoxAdapter(
+          child: Padding(
+            padding: EdgeInsets.only(
+              top: MediaQuery.paddingOf(context).top + 8,
+              left: 20,
+              right: 20,
+            ),
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: GlassCircleButton(
+                icon: CupertinoIcons.chevron_left,
+                tooltip: context.s.back,
+                onPressed: () =>
+                    context.canPop() ? context.pop() : context.go('/library'),
+              ),
+            ),
+          ),
+        ),
+        SliverToBoxAdapter(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(20, 18, 20, 8),
+            child: Semantics(
+              header: true,
+              child: Text(
+                context.s.downloads,
+                style: PocoyiDesign.tabTitle.copyWith(
+                  color: theme.colorScheme.onSurface,
+                ),
+              ),
+            ),
+          ),
+        ),
+        if (_loading)
+          const SliverFillRemaining(
+            hasScrollBody: false,
+            child: Center(child: CircularProgressIndicator()),
+          )
+        else if (_error)
+          SliverFillRemaining(
+            hasScrollBody: false,
+            child: Center(child: Text(context.s.downloadsLoadFailed)),
+          )
+        else if (_items.isEmpty)
+          const SliverFillRemaining(
+            hasScrollBody: false,
+            child: _EmptyDownloads(),
+          )
+        else ...<Widget>[
+          if (active.isNotEmpty) ...<Widget>[
+            _DownloadsSectionHeader(
+              title: context.s.downloadingCount(active.length),
+              active: true,
+            ),
+            _downloadRows(active),
+          ],
+          if (failed.isNotEmpty) ...<Widget>[
+            _DownloadsSectionHeader(title: context.s.failed),
+            _downloadRows(failed),
+          ],
+          if (completed.isNotEmpty) ...<Widget>[
+            _DownloadsSectionHeader(title: context.s.completed),
+            _downloadRows(completed),
+          ],
+          const SliverToBoxAdapter(child: BottomClearanceSpace()),
+        ],
+      ],
+    );
+  }
+
+  SliverList _downloadRows(List<DownloadEntity> items) {
+    return SliverList.builder(
+      itemCount: items.length,
+      itemBuilder: (context, index) {
+        final item = items[index];
+        return _DownloadRow(key: ValueKey('download-${item.id}'), item: item);
+      },
+    );
+  }
+}
+
+class _DownloadsSectionHeader extends StatelessWidget {
+  const _DownloadsSectionHeader({required this.title, this.active = false});
+
+  final String title;
+  final bool active;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final dark = theme.brightness == Brightness.dark;
     final red = dark ? const Color(0xFFFF453A) : const Color(0xFFFF3B30);
-    final activeCount = _items
-        .where((d) => d.status == 'DOWNLOADING' || d.status == 'QUEUED')
-        .length;
-    return SliverList(
-      delegate: SliverChildBuilderDelegate((context, index) {
-        if (index == 0) {
-          return Padding(
-            key: widget.downloadsKey,
-            padding: const EdgeInsets.fromLTRB(20, 16, 20, 12),
-            child: Semantics(
-              header: true,
-              child: Text(
-                activeCount > 0
-                    ? context.s.downloadingCount(activeCount)
-                    : context.s.downloads,
-                style: theme.textTheme.titleMedium?.copyWith(
-                  color: activeCount > 0 ? red : theme.colorScheme.onSurface,
-                  fontWeight: FontWeight.w600,
-                ),
+    return SliverToBoxAdapter(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(20, 16, 20, 10),
+        child: Row(
+          children: <Widget>[
+            if (active) ...<Widget>[
+              Icon(CupertinoIcons.arrow_down_circle, size: 18, color: red),
+              const SizedBox(width: 8),
+            ],
+            Text(
+              title,
+              style: theme.textTheme.titleMedium?.copyWith(
+                color: active
+                    ? theme.colorScheme.onSurfaceVariant
+                    : theme.colorScheme.onSurface,
+                fontWeight: FontWeight.w600,
               ),
             ),
-          );
-        }
-        final item = _items[index - 1];
-        return _DownloadRow(key: ValueKey('download-${item.id}'), item: item);
-      }, childCount: _items.length + 1),
+          ],
+        ),
+      ),
     );
   }
 }
@@ -690,6 +815,8 @@ class _DownloadRowState extends ConsumerState<_DownloadRow> {
     if (next.progress == _item.progress &&
         next.status == _item.status &&
         next.title == _item.title &&
+        next.explicit == _item.explicit &&
+        next.videoId == _item.videoId &&
         next.filePath == _item.filePath &&
         next.errorMessage == _item.errorMessage) {
       return;
@@ -705,6 +832,21 @@ class _DownloadRowState extends ConsumerState<_DownloadRow> {
       ((_item.fileUri?.isNotEmpty ?? false) ||
           (_item.filePath?.isNotEmpty ?? false));
 
+  void _openDetail() {
+    final heroTag = coverHeroTag(
+      'downloads-page:${_item.id}',
+      _item.toMediaItem(),
+    );
+    context.push(
+      '/library-song',
+      extra: LibrarySongArgs(
+        downloadId: _item.id,
+        heroTag: heroTag,
+        heroFromRadius: 8,
+      ),
+    );
+  }
+
   void _play() {
     // Fase 3: una descarga completada suena como archivo
     // local (pastilla de formato con datos reales).
@@ -718,6 +860,10 @@ class _DownloadRowState extends ConsumerState<_DownloadRow> {
             thumbnailUrl: _item.thumbnailUrl,
             webpageUrl: _item.fileUri ?? _item.filePath,
             isLocal: true,
+            explicit: _item.explicit,
+            artistBrowseId: _item.artistBrowseId,
+            albumBrowseId: _item.albumBrowseId,
+            albumTitle: _item.albumTitle,
           ),
         );
   }
@@ -763,6 +909,25 @@ class _DownloadRowState extends ConsumerState<_DownloadRow> {
   }
 
   Future<void> _showMenu(Offset anchor) async {
+    // Completada = fila de canción: menú exacto de tres puntos,
+    // con Borrar al final (5.5).
+    if (_item.status == 'COMPLETED') {
+      await showSongContextMenu(
+        context,
+        ref,
+        _item.toMediaItem(),
+        anchor: anchor,
+        extraActions: <SongMenuExtraAction>[
+          SongMenuExtraAction(
+            icon: CupertinoIcons.trash,
+            label: context.s.delete,
+            destructive: true,
+            onPressed: _delete,
+          ),
+        ],
+      );
+      return;
+    }
     final failed = _item.status == 'FAILED' || _item.status == 'ERROR';
     await showMornyeContextMenu<void>(
       context,
@@ -825,16 +990,17 @@ class _DownloadRowState extends ConsumerState<_DownloadRow> {
     );
   }
 
-  String _subtitle(BuildContext context) {
+  String? _statusLine(BuildContext context) {
     if (_item.status == 'DOWNLOADING') {
-      if (_item.progress <= 0) return context.s.recoveringMetadata;
+      if (_item.progress <= 0) return context.s.startingDownload;
       return context.s.downloadingPercent(_item.progress);
     }
     if (_item.status == 'QUEUED') return context.s.queued;
     if (_item.status == 'FAILED' || _item.status == 'ERROR') {
       return _item.errorMessage ?? context.s.downloadFailed;
     }
-    return _item.channel;
+    if (_item.status == 'CANCELLED') return context.s.cancelled;
+    return null;
   }
 
   @override
@@ -848,7 +1014,7 @@ class _DownloadRowState extends ConsumerState<_DownloadRow> {
       child: Material(
         color: Colors.transparent,
         child: InkWell(
-          onTap: _playable ? _play : null,
+          onTap: _playable ? _openDetail : null,
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 4),
             child: Row(
@@ -863,10 +1029,22 @@ class _DownloadRowState extends ConsumerState<_DownloadRow> {
                         fit: StackFit.expand,
                         children: <Widget>[
                           // 4.1: portada con caché + archivo local.
-                          CoverImage(
-                            url: _item.thumbnailUrl,
-                            width: 48,
-                            height: 48,
+                          // Completada: vuela al detalle al tocarla.
+                          CoverHero(
+                            tag: _item.status == 'COMPLETED'
+                                ? coverHeroTag(
+                                    'downloads-page:${_item.id}',
+                                    _item.toMediaItem(),
+                                  )
+                                : null,
+                            radius: 8,
+                            otherRadius: PocoyiDesign.detailCoverRadius,
+                            imageUrl: _item.thumbnailUrl,
+                            child: CoverImage(
+                              url: _item.thumbnailUrl,
+                              width: 48,
+                              height: 48,
+                            ),
                           ),
                           if (_active && _item.status == 'DOWNLOADING')
                             Container(
@@ -908,29 +1086,50 @@ class _DownloadRowState extends ConsumerState<_DownloadRow> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: <Widget>[
-                      Text(
-                        _item.title,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
+                      ExplicitTitle(
+                        title: _item.title,
+                        explicit: _item.explicit,
                         style: const TextStyle(fontSize: 16),
                       ),
                       Text(
-                        _subtitle(context),
+                        _item.channel,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
                           fontSize: 14,
-                          color: _item.status == 'DOWNLOADING'
-                              ? red
-                              : theme.colorScheme.onSurfaceVariant,
+                          color: theme.colorScheme.onSurfaceVariant,
                         ),
                       ),
+                      if (_statusLine(context) != null)
+                        Text(
+                          _statusLine(context)!,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 13,
+                            color:
+                                _item.status == 'DOWNLOADING' ||
+                                    _item.status == 'QUEUED' ||
+                                    _item.status == 'FAILED' ||
+                                    _item.status == 'ERROR'
+                                ? red
+                                : theme.colorScheme.onSurfaceVariant,
+                          ),
+                        ),
                     ],
                   ),
                 ),
                 if (_active)
                   _StopButton(onPressed: _stop)
-                else
+                else ...<Widget>[
+                  if (_item.status == 'FAILED' ||
+                      _item.status == 'ERROR' ||
+                      _item.status == 'CANCELLED')
+                    IconButton(
+                      icon: const Icon(CupertinoIcons.arrow_clockwise),
+                      tooltip: context.s.retry,
+                      onPressed: _retry,
+                    ),
                   IconButton(
                     icon: const Icon(CupertinoIcons.ellipsis, size: 22),
                     tooltip: context.s.options,
@@ -944,6 +1143,7 @@ class _DownloadRowState extends ConsumerState<_DownloadRow> {
                       unawaited(_showMenu(anchor));
                     },
                   ),
+                ],
               ],
             ),
           ),

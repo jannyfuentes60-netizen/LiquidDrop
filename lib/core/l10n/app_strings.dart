@@ -128,6 +128,8 @@ class AppStrings {
   String downloadingPercent(int percent) =>
       _t('Descargando… $percent%', 'Downloading… $percent%');
   String get queued => _t('En cola', 'Queued');
+  String get startingDownload => _t('Comenzando…', 'Starting…');
+  String get cancelled => _t('Cancelada', 'Cancelled');
   String get downloading => _t('Descargando', 'Downloading');
   String get completed => _t('Completadas', 'Completed');
   String get failed => _t('Fallidas', 'Failed');
@@ -136,6 +138,51 @@ class AppStrings {
     count == 1 ? '1 descarga' : '$count descargas',
     count == 1 ? '1 download' : '$count downloads',
   );
+
+  /// Insignia de la pestaña Biblioteca (lectores de pantalla).
+  String activeDownloadsSemantics(int count) => _t(
+    count == 1 ? '1 descarga activa' : '$count descargas activas',
+    count == 1 ? '1 active download' : '$count active downloads',
+  );
+
+  /// Duración corta del detalle de rola: "2 min".
+  String durationMinutes(int minutes) => '$minutes min';
+
+  /// Fecha larga real (descarga): "16 de julio de 2026" /
+  /// "July 16, 2026". Sin paquete intl: meses a mano es/en.
+  String longDate(DateTime date) {
+    const esMonths = <String>[
+      'enero',
+      'febrero',
+      'marzo',
+      'abril',
+      'mayo',
+      'junio',
+      'julio',
+      'agosto',
+      'septiembre',
+      'octubre',
+      'noviembre',
+      'diciembre',
+    ];
+    const enMonths = <String>[
+      'January',
+      'February',
+      'March',
+      'April',
+      'May',
+      'June',
+      'July',
+      'August',
+      'September',
+      'October',
+      'November',
+      'December',
+    ];
+    return _en
+        ? '${enMonths[date.month - 1]} ${date.day}, ${date.year}'
+        : '${date.day} de ${esMonths[date.month - 1]} de ${date.year}';
+  }
 
   // Buscar.
   String get searchHint =>
@@ -314,11 +361,10 @@ class AppStrings {
       _t('Paso $step de $total', 'Step $step of $total');
   String get continueLabel => _t('Continuar', 'Continue');
   String get finishSetup => _t('Terminar', 'Finish');
-  String get finalWelcomeTitle =>
-      _t('¡Ya quedó, faraón!', 'You’re all set, Pharaoh!');
+  String get finalWelcomeTitle => _t('¡Ya quedó!', 'You’re all set!');
   String get finalWelcomeMessage => _t(
-    'Tu música, tus reglas. Ponte la corona, sube el volumen y a darle play.',
-    'Your music, your rules. Crown on, volume up—now hit play.',
+    'Tu música, tus reglas. Sube el volumen y a darle play.',
+    'Your music, your rules. Volume up—now hit play.',
   );
   String get finalWelcomeHint => _t(
     'Si luego quieres moverle a algo, todo queda en Ajustes. Sin dramas.',
@@ -489,6 +535,7 @@ class AppStrings {
     'Temporizador: reproducción detenida',
     'Sleep timer: playback stopped',
   );
+  String get copied => _t('Copiado', 'Copied');
   String get linkCopied => _t('Enlace copiado', 'Link copied');
   String get noLyrics => _t('Sin letra', 'No lyrics');
   String get lyricsCopied => _t('Letra copiada', 'Lyrics copied');
@@ -662,6 +709,75 @@ class AppStrings {
   );
   String updateDownloadFailedReason(String reason) =>
       _t('Falló la descarga: $reason.', 'Download failed: $reason.');
+
+  // Menú de tres puntos, listas propias, álbum/playlist y artista (5.5).
+  String get goToAlbum => _t('Ir al álbum', 'Go to album');
+  String get addToPlaylist => _t('Añadir a la lista', 'Add to playlist');
+  String get addToWishlist =>
+      _t('Añadir a la lista de deseos', 'Add to wishlist');
+  String get removeFromWishlist =>
+      _t('Quitar de la lista de deseos', 'Remove from wishlist');
+  String get copyTrackName =>
+      _t('Copiar el nombre de la pista', 'Copy track name');
+  String get goToArtist => _t('Ir al artista', 'Go to artist');
+  String get copySongAndArtist =>
+      _t('Copiar canción y artista', 'Copy song and artist');
+  String get copyLink => _t('Copiar enlace', 'Copy link');
+  String get trackNameCopied =>
+      _t('Nombre de la pista copiado', 'Track name copied');
+  String get songAndArtistCopied =>
+      _t('Canción y artista copiados', 'Song and artist copied');
+  String get addedToFavorites =>
+      _t('Añadido a favoritos', 'Added to favorites');
+  String get removedFromFavorites =>
+      _t('Quitado de favoritos', 'Removed from favorites');
+  String get addedToWishlist =>
+      _t('Añadido a la lista de deseos', 'Added to wishlist');
+  String get removedFromWishlist =>
+      _t('Quitado de la lista de deseos', 'Removed from wishlist');
+  String get favorites => _t('Favoritos', 'Favorites');
+  String get wishlist => _t('Lista de deseos', 'Wishlist');
+  String get myPlaylists => _t('Mis listas', 'My playlists');
+  String get createPlaylist => _t('Crear lista', 'Create playlist');
+  String get newPlaylist => _t('Nueva lista', 'New playlist');
+  String get playlistName => _t('Nombre de la lista', 'Playlist name');
+  String get playlistNameHint => _t('Ej. Para el camino', 'E.g. For the road');
+  String get create => _t('Crear', 'Create');
+  String addedToPlaylist(String name) =>
+      _t('Añadida a $name', 'Added to $name');
+  String alreadyInPlaylist(String name) =>
+      _t('Ya está en $name', 'Already in $name');
+  String get noPlaylistsYet =>
+      _t('Todavía no tienes listas', 'You do not have playlists yet');
+  String get noPlaylistsHint => _t(
+    'Crea una lista y añade rolas desde su menú de tres puntos.',
+    'Create a playlist and add songs from their three-dot menu.',
+  );
+  String get deletePlaylist => _t('Borrar lista', 'Delete playlist');
+  String get renamePlaylist => _t('Renombrar lista', 'Rename playlist');
+  String get removeFromPlaylist =>
+      _t('Quitar de esta lista', 'Remove from this playlist');
+  String get listen => _t('Escuchar', 'Listen');
+  String get popular => _t('Populares', 'Popular');
+  String get latestRelease => _t('Último lanzamiento', 'Latest release');
+  String get viewAll => _t('Ver todos', 'See all');
+  String get videos => _t('Videos', 'Videos');
+  String get single => _t('Sencillo', 'Single');
+  String get playlist => _t('Lista de reproducción', 'Playlist');
+  String get monthlyListenersFallback =>
+      _t('oyentes mensuales', 'monthly listeners');
+  String get couldNotOpenAlbum =>
+      _t('No se pudo abrir ese álbum.', 'That album could not be opened.');
+  String get couldNotOpenArtist =>
+      _t('No se pudo abrir ese artista.', 'That artist could not be opened.');
+  String get couldNotOpenPlaylist =>
+      _t('No se pudo abrir esa lista.', 'That playlist could not be opened.');
+  String get noTracksHere =>
+      _t('Aquí no hay rolas todavía.', 'There are no songs here yet.');
+  String get loadingTracks => _t('Cargando rolas…', 'Loading songs…');
+  String get loadingArtist => _t('Cargando artista…', 'Loading artist…');
+  String get shareFailed => _t('No se pudo compartir.', 'Sharing failed.');
+  String get aboutArtist => _t('Acerca de', 'About');
   String get deezerTimeout => _t(
     'Deezer tardó demasiado en responder. Revisa tu conexión e inténtalo de nuevo.',
     'Deezer took too long to respond. Check your connection and try again.',

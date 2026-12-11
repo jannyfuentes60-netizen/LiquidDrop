@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:pocoyitube_music/core/channels/host_channel.dart';
+import 'package:pocoyitube_music/core/l10n/app_strings.dart';
 import 'package:pocoyitube_music/core/models/media.dart';
 import 'package:pocoyitube_music/core/providers/providers.dart';
 import 'package:pocoyitube_music/core/settings/app_settings.dart';
@@ -209,7 +210,8 @@ void main() {
       await _tapText(tester, 'Continuar');
 
       expect(find.text('Paso 5 de 5'), findsOneWidget);
-      expect(find.text('¡Ya quedó, faraón!'), findsOneWidget);
+      expect(find.text('¡Ya quedó!'), findsOneWidget);
+      expect(find.textContaining('faraón'), findsNothing);
       expect(find.textContaining('Tu música, tus reglas'), findsOneWidget);
       expect(container.read(initialSetupCompletedProvider), isFalse);
 
@@ -239,8 +241,9 @@ void main() {
     expect(find.text('Permission ready'), findsOneWidget);
     await _tapText(tester, 'Continue');
     await _tapText(tester, 'Continue');
-    expect(find.text('You’re all set, Pharaoh!'), findsOneWidget);
-    expect(find.textContaining('Crown on, volume up'), findsOneWidget);
+    expect(find.text('You’re all set!'), findsOneWidget);
+    expect(find.textContaining('Pharaoh'), findsNothing);
+    expect(find.textContaining('Volume up'), findsOneWidget);
     expect(find.text('Enter and hit play'), findsOneWidget);
   });
 
@@ -378,4 +381,47 @@ void main() {
     expect(find.textContaining('Apoya el desarrollo'), findsNothing);
     expect(find.text('Podcasts'), findsNothing);
   });
+
+  test(
+    '5.5 bienvenida neutra y bandera estable entre actualizaciones',
+    () async {
+      const spanish = AppStrings('es');
+      const english = AppStrings('en');
+      expect(spanish.finalWelcomeTitle, '¡Ya quedó!');
+      expect(
+        spanish.finalWelcomeMessage,
+        'Tu música, tus reglas. Sube el volumen y a darle play.',
+      );
+      expect(english.finalWelcomeTitle, 'You’re all set!');
+      expect(
+        english.finalWelcomeMessage,
+        'Your music, your rules. Volume up—now hit play.',
+      );
+      expect(
+        '${spanish.finalWelcomeTitle} ${spanish.finalWelcomeMessage}'
+            .toLowerCase(),
+        isNot(contains('faraón')),
+      );
+      expect(
+        '${english.finalWelcomeTitle} ${english.finalWelcomeMessage}'
+            .toLowerCase(),
+        isNot(contains('pharaoh')),
+      );
+
+      // La clave es parte del contrato entre versiones: si cambiara,
+      // quien ya configuró volvería a ver la pantalla al actualizar.
+      expect(
+        InitialSetupNotifier.preferenceKey,
+        'initial_setup_completed_v1',
+      );
+      SharedPreferences.setMockInitialValues(<String, Object>{
+        InitialSetupNotifier.preferenceKey: true,
+      });
+      final prefs = await SharedPreferences.getInstance();
+      final restored =
+          prefs.getBool(InitialSetupNotifier.preferenceKey) ?? false;
+      final container = _container(_FakeHost(), setupCompleted: restored);
+      expect(container.read(initialSetupCompletedProvider), isTrue);
+    },
+  );
 }

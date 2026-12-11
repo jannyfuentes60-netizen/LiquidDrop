@@ -3,6 +3,7 @@ package djfaraon.pocoyitube.music
 import android.Manifest
 import android.app.Activity
 import android.app.Dialog
+import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ContentValues
 import android.content.ContentUris
@@ -30,6 +31,8 @@ import djfaraon.pocoyitube.music.data.local.DownloadDao
 import djfaraon.pocoyitube.music.data.local.DownloadEntity
 import djfaraon.pocoyitube.music.data.local.SearchHistoryEntity
 import djfaraon.pocoyitube.music.service.DownloadForegroundService
+import djfaraon.pocoyitube.music.host.artistPageToMap
+import djfaraon.pocoyitube.music.host.collectionPageToMap
 import djfaraon.pocoyitube.music.host.composeHomeSections
 import djfaraon.pocoyitube.music.host.composedSectionToMap
 import djfaraon.pocoyitube.music.host.homeSectionToMap
@@ -234,6 +237,22 @@ class MainActivity : FlutterFragmentActivity() {
                 "ensureEngineReady" -> ensureEngineReady(result)
                 "getHomeSections" -> getHomeSections(result)
                 "searchYtmusic" -> searchYtmusic(call, result)
+                // 5.5: colección/artista reales, compartir del
+                // sistema, biblioteca del usuario y favorito.
+                "getCollection" -> getCollection(call, result)
+                "getArtistPage" -> getArtistPage(call, result)
+                "resolveArtist" -> resolveArtist(call, result)
+                "shareText" -> shareText(call, result)
+                "getUserLibrary" -> getUserLibrary(result)
+                "saveUserLibrary" -> saveUserLibrary(call, result)
+                "setLiked" -> runPlayerOp(result) {
+                    val args = callArgs(call)
+                    container().playerManager.setLiked(
+                        title = (args["title"] as? String).orEmpty(),
+                        channel = (args["channel"] as? String).orEmpty(),
+                        liked = args["liked"] as? Boolean ?: false
+                    )
+                }
                 "resolveStreamUrl" -> resolveStreamUrl(call, result)
                 // Descargas (fase 4): yt-dlp dentro del teléfono.
                 "startDownload" -> startDownload(call, result)
@@ -636,6 +655,9 @@ class MainActivity : FlutterFragmentActivity() {
                         mapOf(
                             "songs" to items,
                             "videos" to emptyList<Any>(),
+                            "albums" to emptyList<Any>(),
+                            "playlists" to emptyList<Any>(),
+                            "artists" to emptyList<Any>(),
                             "lists" to emptyList<Any>()
                         )
                     )
@@ -644,6 +666,197 @@ class MainActivity : FlutterFragmentActivity() {
                 }
             } catch (t: Throwable) {
                 result.success(emptySearchResult())
+            }
+        }
+    }
+
+    // 5.5: abre un álbum/single/EP/playlist. Dart manda el media
+    // PLANO en args (con browseId/browseParams); el host devuelve
+    // encabezado real + pistas (ver fetchCollectionPage).
+    private fun getCollection(call: MethodCall, result: MethodChannel.Result) {
+        hostScope.launch {
+            try {
+                val args = callArgs(call)
+                val seed = mediaFromJson(args)
+                val browseId = (args["browseId"] as? String)
+                    ?.takeIf { it.isNotBlank() } ?: seed.browseId
+                if (browseId.isNullOrBlank()) {
+                    result.error(
+                        "COLLECTION_FAILED",
+                        "La colección no trae browseId",
+                        null
+                    )
+                    return@launch
+                }
+                val page = container().youtubeDlRepository.fetchCollectionPage(
+                    seed.copy(
+                        browseId = browseId,
+                        browseParams = (args["browseParams"] as? String)
+                            ?: seed.browseParams
+                    )
+                )
+                page.fold(
+                    onSuccess = { result.success(collectionPageToMap(it)) },
+                    onFailure = {
+                        result.error(
+                            "COLLECTION_FAILED",
+                            it.message ?: "No se pudo abrir la colección",
+                            null
+                        )
+                    }
+                )
+            } catch (t: Throwable) {
+                runCatching {
+                    result.error(
+                        "COLLECTION_FAILED",
+                        t.message ?: "No se pudo abrir la colección",
+                        null
+                    )
+                }
+            }
+        }
+    }
+
+    // 5.5: perfil real del artista registrado (browse de YTM).
+    private fun getArtistPage(call: MethodCall, result: MethodChannel.Result) {
+        hostScope.launch {
+            try {
+                val args = callArgs(call)
+                val seed = mediaFromJson(args)
+                val browseId = (args["browseId"] as? String)
+                    ?.takeIf { it.isNotBlank() }
+                    ?: seed.browseId ?: seed.artistBrowseId
+                if (browseId.isNullOrBlank()) {
+                    result.error(
+                        "ARTIST_FAILED",
+                        "El artista no trae browseId",
+                        null
+                    )
+                    return@launch
+                }
+                val page = container().youtubeDlRepository
+                    .fetchArtistPage(browseId, seed)
+                page.fold(
+                    onSuccess = { result.success(artistPageToMap(it)) },
+                    onFailure = {
+                        result.error(
+                            "ARTIST_FAILED",
+                            it.message ?: "No se pudo abrir el artista",
+                            null
+                        )
+                    }
+                )
+            } catch (t: Throwable) {
+                runCatching {
+                    result.error(
+                        "ARTIST_FAILED",
+                        t.message ?: "No se pudo abrir el artista",
+                        null
+                    )
+                }
+            }
+        }
+    }
+
+    // 5.5: artista registrado por nombre exacto; null si no hay
+    // match exacto (nunca un canal/perfil cualquiera).
+    private fun resolveArtist(call: MethodCall, result: MethodChannel.Result) {
+        hostScope.launch {
+            try {
+                val name = (callArgs(call)["name"] as? String).orEmpty()
+                if (name.isBlank()) {
+                    result.success(null)
+                    return@launch
+                }
+                val found = container().youtubeDlRepository
+                    .resolveArtist(name)
+                found.fold(
+                    onSuccess = { item ->
+                        result.success(item?.let { mediaToMap(it) })
+                    },
+                    onFailure = {
+                        AppLog.logAction(
+                            this@MainActivity,
+                            "resolveArtist FALLO: ${it.message}"
+                        )
+                        result.success(null)
+                    }
+                )
+            } catch (t: Throwable) {
+                AppLog.logAction(
+                    this@MainActivity,
+                    "resolveArtist FALLO: ${t.message}"
+                )
+                runCatching { result.success(null) }
+            }
+        }
+    }
+
+    // 5.5: compartir real con el selector del sistema. True SOLO
+    // si el chooser se lanzó; sin app que reciba, false visible.
+    private fun shareText(call: MethodCall, result: MethodChannel.Result) {
+        val args = callArgs(call)
+        val text = (args["text"] as? String).orEmpty()
+        val title = (args["title"] as? String)?.takeIf { it.isNotBlank() }
+        if (text.isBlank()) {
+            result.success(false)
+            return
+        }
+        try {
+            val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_TEXT, text)
+                if (title != null) putExtra(Intent.EXTRA_SUBJECT, title)
+            }
+            startActivity(Intent.createChooser(sendIntent, title))
+            result.success(true)
+        } catch (t: ActivityNotFoundException) {
+            AppLog.logAction(
+                this,
+                "shareText FALLO: sin app para compartir (${t.message})"
+            )
+            result.success(false)
+        } catch (t: Throwable) {
+            AppLog.logAction(this, "shareText FALLO: ${t.message}")
+            result.success(false)
+        }
+    }
+
+    // 5.5: biblioteca del usuario (favoritos/deseos/listas) como
+    // JSON en el DataStore EXISTENTE del único AppContainer
+    // (clave user_library_v1 en UserPreferencesRepository).
+    private fun getUserLibrary(result: MethodChannel.Result) {
+        hostScope.launch {
+            try {
+                result.success(
+                    container().preferencesRepository.getUserLibraryJson()
+                )
+            } catch (t: Throwable) {
+                AppLog.logAction(
+                    this@MainActivity,
+                    "getUserLibrary FALLO: ${t.message}"
+                )
+                runCatching { result.success(null) }
+            }
+        }
+    }
+
+    private fun saveUserLibrary(call: MethodCall, result: MethodChannel.Result) {
+        hostScope.launch {
+            try {
+                val json = callArgs(call)["json"] as? String
+                if (json == null) {
+                    result.success(false)
+                    return@launch
+                }
+                container().preferencesRepository.saveUserLibraryJson(json)
+                result.success(true)
+            } catch (t: Throwable) {
+                AppLog.logAction(
+                    this@MainActivity,
+                    "saveUserLibrary FALLO: ${t.message}"
+                )
+                runCatching { result.success(false) }
             }
         }
     }
@@ -2240,6 +2453,10 @@ class MainActivity : FlutterFragmentActivity() {
     private fun emptySearchResult(): Map<String, Any?> = mapOf(
         "songs" to emptyList<Any>(),
         "videos" to emptyList<Any>(),
+        "albums" to emptyList<Any>(),
+        "playlists" to emptyList<Any>(),
+        "artists" to emptyList<Any>(),
+        // Compatibilidad con lectores viejos de "lists".
         "lists" to emptyList<Any>()
     )
 

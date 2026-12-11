@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -440,3 +441,327 @@ class ProfileNameNotifier extends Notifier<String> {
 final profileNameProvider = NotifierProvider<ProfileNameNotifier, String>(
   ProfileNameNotifier.new,
 );
+
+/// Una lista propia del usuario (5.5): nombre + rolas en orden.
+class UserPlaylist {
+  const UserPlaylist({
+    required this.id,
+    required this.name,
+    this.tracks = const <MediaItem>[],
+    this.createdAtMs = 0,
+  });
+
+  factory UserPlaylist.fromJson(Map<String, dynamic> json) => UserPlaylist(
+    id: json['id'] as String? ?? '',
+    name: json['name'] as String? ?? '',
+    tracks: (json['tracks'] as List<dynamic>? ?? <dynamic>[])
+        .map((e) => MediaItem.fromJson(Map<String, dynamic>.from(e as Map)))
+        .toList(),
+    createdAtMs: (json['createdAtMs'] as num?)?.toInt() ?? 0,
+  );
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+    'id': id,
+    'name': name,
+    'tracks': tracks.map((track) => track.toJson()).toList(),
+    'createdAtMs': createdAtMs,
+  };
+
+  final String id;
+  final String name;
+  final List<MediaItem> tracks;
+  final int createdAtMs;
+
+  MediaItem? get coverTrack => tracks.isEmpty ? null : tracks.first;
+
+  UserPlaylist copyWith({String? name, List<MediaItem>? tracks}) =>
+      UserPlaylist(
+        id: id,
+        name: name ?? this.name,
+        tracks: tracks ?? this.tracks,
+        createdAtMs: createdAtMs,
+      );
+}
+
+/// Favoritos + lista de deseos + listas propias. Se guarda como
+/// JSON en DataStore nativo (host) y espejo en SharedPreferences
+/// para que nunca se pierda si el host tarda en responder.
+class UserLibraryState {
+  const UserLibraryState({
+    this.favorites = const <MediaItem>[],
+    this.wishlist = const <MediaItem>[],
+    this.playlists = const <UserPlaylist>[],
+    this.loaded = false,
+  });
+
+  factory UserLibraryState.fromJson(Map<String, dynamic> json) {
+    List<MediaItem> items(String key) =>
+        (json[key] as List<dynamic>? ?? <dynamic>[])
+            .map((e) => MediaItem.fromJson(Map<String, dynamic>.from(e as Map)))
+            .toList();
+    return UserLibraryState(
+      favorites: items('favorites'),
+      wishlist: items('wishlist'),
+      playlists: (json['playlists'] as List<dynamic>? ?? <dynamic>[])
+          .map(
+            (e) => UserPlaylist.fromJson(Map<String, dynamic>.from(e as Map)),
+          )
+          .where((playlist) => playlist.id.isNotEmpty)
+          .toList(),
+      loaded: true,
+    );
+  }
+
+  static UserLibraryState decode(String? raw) {
+    if (raw == null || raw.trim().isEmpty) {
+      return const UserLibraryState(loaded: true);
+    }
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is Map<String, dynamic>) {
+        return UserLibraryState.fromJson(decoded);
+      }
+      if (decoded is Map) {
+        return UserLibraryState.fromJson(Map<String, dynamic>.from(decoded));
+      }
+    } catch (_) {
+      // JSON dañado: se empieza vacío, no se crashea la biblioteca.
+    }
+    return const UserLibraryState(loaded: true);
+  }
+
+  String encode() => jsonEncode(<String, dynamic>{
+    'version': 1,
+    'favorites': favorites.map((item) => item.toJson()).toList(),
+    'wishlist': wishlist.map((item) => item.toJson()).toList(),
+    'playlists': playlists.map((playlist) => playlist.toJson()).toList(),
+  });
+
+  final List<MediaItem> favorites;
+  final List<MediaItem> wishlist;
+  final List<UserPlaylist> playlists;
+  final bool loaded;
+
+  static String keyOf(MediaItem item) =>
+      '${item.kind}:${item.browseId ?? item.id}';
+
+  bool isFavorite(MediaItem item) =>
+      favorites.any((entry) => keyOf(entry) == keyOf(item));
+
+  bool isWishlisted(MediaItem item) =>
+      wishlist.any((entry) => keyOf(entry) == keyOf(item));
+
+  UserPlaylist? playlistById(String id) {
+    for (final playlist in playlists) {
+      if (playlist.id == id) return playlist;
+    }
+    return null;
+  }
+
+  UserLibraryState copyWith({
+    List<MediaItem>? favorites,
+    List<MediaItem>? wishlist,
+    List<UserPlaylist>? playlists,
+    bool? loaded,
+  }) => UserLibraryState(
+    favorites: favorites ?? this.favorites,
+    wishlist: wishlist ?? this.wishlist,
+    playlists: playlists ?? this.playlists,
+    loaded: loaded ?? this.loaded,
+  );
+}
+
+class UserLibraryNotifier extends Notifier<UserLibraryState> {
+  static const _prefsKey = 'user_library_v1';
+  bool _disposed = false;
+  bool _dirtyBeforeLoad = false;
+  int _counter = 0;
+
+  @override
+  UserLibraryState build() {
+    ref.onDispose(() => _disposed = true);
+    unawaited(_load());
+    return const UserLibraryState();
+  }
+
+  Future<void> _load() async {
+    String? raw;
+    try {
+      raw = await ref.read(hostChannelProvider).getUserLibraryJson();
+    } catch (_) {
+      raw = null;
+    }
+    if (raw == null || raw.trim().isEmpty) {
+      final prefs = await SharedPreferences.getInstance();
+      raw = prefs.getString(_prefsKey);
+    }
+    if (_disposed) return;
+    final loaded = UserLibraryState.decode(raw);
+    if (!_dirtyBeforeLoad) {
+      state = loaded;
+      return;
+    }
+    // El usuario tocó algo antes de que cargara: se une lo guardado
+    // con lo nuevo, sin pisar ninguna de las dos partes.
+    List<MediaItem> union(List<MediaItem> a, List<MediaItem> b) {
+      final seen = <String>{};
+      return <MediaItem>[
+        for (final item in <MediaItem>[...b, ...a])
+          if (seen.add(UserLibraryState.keyOf(item))) item,
+      ];
+    }
+
+    final playlistIds = state.playlists.map((p) => p.id).toSet();
+    state = UserLibraryState(
+      favorites: union(loaded.favorites, state.favorites),
+      wishlist: union(loaded.wishlist, state.wishlist),
+      playlists: <UserPlaylist>[
+        ...state.playlists,
+        ...loaded.playlists.where((p) => !playlistIds.contains(p.id)),
+      ],
+      loaded: true,
+    );
+    _save();
+  }
+
+  void _set(UserLibraryState next) {
+    if (!state.loaded) _dirtyBeforeLoad = true;
+    state = next;
+    _save();
+  }
+
+  void _save() {
+    final raw = state.encode();
+    unawaited(() async {
+      try {
+        await ref.read(hostChannelProvider).saveUserLibraryJson(raw);
+      } catch (_) {
+        // El espejo de SharedPreferences queda igual.
+      }
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_prefsKey, raw);
+    }());
+  }
+
+  /// Alterna favorito. Devuelve true si quedó como favorito.
+  bool toggleFavorite(MediaItem item) {
+    final key = UserLibraryState.keyOf(item);
+    if (state.isFavorite(item)) {
+      _set(
+        state.copyWith(
+          favorites: state.favorites
+              .where((entry) => UserLibraryState.keyOf(entry) != key)
+              .toList(),
+        ),
+      );
+      return false;
+    }
+    _set(state.copyWith(favorites: <MediaItem>[item, ...state.favorites]));
+    return true;
+  }
+
+  /// Alterna lista de deseos. Devuelve true si quedó en deseos.
+  bool toggleWishlist(MediaItem item) {
+    final key = UserLibraryState.keyOf(item);
+    if (state.isWishlisted(item)) {
+      _set(
+        state.copyWith(
+          wishlist: state.wishlist
+              .where((entry) => UserLibraryState.keyOf(entry) != key)
+              .toList(),
+        ),
+      );
+      return false;
+    }
+    _set(state.copyWith(wishlist: <MediaItem>[item, ...state.wishlist]));
+    return true;
+  }
+
+  UserPlaylist createPlaylist(String name, {MediaItem? firstTrack}) {
+    _counter++;
+    final playlist = UserPlaylist(
+      id: 'pl_${DateTime.now().millisecondsSinceEpoch}_$_counter',
+      name: name.trim(),
+      tracks: firstTrack == null
+          ? const <MediaItem>[]
+          : <MediaItem>[firstTrack],
+      createdAtMs: DateTime.now().millisecondsSinceEpoch,
+    );
+    _set(
+      state.copyWith(playlists: <UserPlaylist>[playlist, ...state.playlists]),
+    );
+    return playlist;
+  }
+
+  /// Añade una rola a una lista. False si ya estaba (no se duplica).
+  bool addToPlaylist(String playlistId, MediaItem item) {
+    final playlist = state.playlistById(playlistId);
+    if (playlist == null) return false;
+    final key = UserLibraryState.keyOf(item);
+    if (playlist.tracks.any((track) => UserLibraryState.keyOf(track) == key)) {
+      return false;
+    }
+    _set(
+      state.copyWith(
+        playlists: <UserPlaylist>[
+          for (final entry in state.playlists)
+            if (entry.id == playlistId)
+              entry.copyWith(tracks: <MediaItem>[...entry.tracks, item])
+            else
+              entry,
+        ],
+      ),
+    );
+    return true;
+  }
+
+  void removeFromPlaylist(String playlistId, MediaItem item) {
+    final key = UserLibraryState.keyOf(item);
+    _set(
+      state.copyWith(
+        playlists: <UserPlaylist>[
+          for (final entry in state.playlists)
+            if (entry.id == playlistId)
+              entry.copyWith(
+                tracks: entry.tracks
+                    .where((track) => UserLibraryState.keyOf(track) != key)
+                    .toList(),
+              )
+            else
+              entry,
+        ],
+      ),
+    );
+  }
+
+  void renamePlaylist(String playlistId, String name) {
+    final trimmed = name.trim();
+    if (trimmed.isEmpty) return;
+    _set(
+      state.copyWith(
+        playlists: <UserPlaylist>[
+          for (final entry in state.playlists)
+            if (entry.id == playlistId)
+              entry.copyWith(name: trimmed)
+            else
+              entry,
+        ],
+      ),
+    );
+  }
+
+  void deletePlaylist(String playlistId) {
+    _set(
+      state.copyWith(
+        playlists: state.playlists
+            .where((entry) => entry.id != playlistId)
+            .toList(),
+      ),
+    );
+  }
+}
+
+final userLibraryProvider =
+    NotifierProvider<UserLibraryNotifier, UserLibraryState>(
+      UserLibraryNotifier.new,
+    );

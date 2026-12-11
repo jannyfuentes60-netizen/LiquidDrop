@@ -10,6 +10,7 @@ import '../../core/theme/mornye_tokens.dart';
 import '../../widgets/cover_image.dart';
 import '../../widgets/mornye_chrome.dart';
 import '../../widgets/mornye_glass_press.dart';
+import '../../widgets/song_row.dart';
 
 /// La pastilla del mini reproductor (Mornye `mini_player.dart`).
 ///
@@ -56,9 +57,7 @@ class _MiniPlayerState extends ConsumerState<MiniPlayer> {
       playerStateProvider.select((state) => state.hasTrack),
     );
     if (!hasTrack) return const SizedBox.shrink();
-    final title = ref.watch(
-      playerStateProvider.select((state) => state.title),
-    );
+    final title = ref.watch(playerStateProvider.select((state) => state.title));
     final channel = ref.watch(
       playerStateProvider.select((state) => state.channel),
     );
@@ -70,6 +69,9 @@ class _MiniPlayerState extends ConsumerState<MiniPlayer> {
     );
     final isPlaying = ref.watch(
       playerStateProvider.select((state) => state.isPlaying),
+    );
+    final explicit = ref.watch(
+      playerStateProvider.select((state) => state.explicit),
     );
 
     final host = ref.read(hostChannelProvider);
@@ -125,10 +127,9 @@ class _MiniPlayerState extends ConsumerState<MiniPlayer> {
                 mainAxisAlignment: MainAxisAlignment.center,
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: <Widget>[
-                  Text(
-                    title ?? '',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
+                  ExplicitTitle(
+                    title: title ?? '',
+                    explicit: explicit,
                     style: theme.textTheme.titleSmall?.copyWith(
                       fontWeight: FontWeight.w600,
                     ),

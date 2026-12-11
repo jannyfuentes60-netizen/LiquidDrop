@@ -8,6 +8,7 @@ import '../../core/l10n/app_strings.dart';
 import '../../core/providers/providers.dart';
 import '../../core/theme/mornye_tokens.dart';
 import '../../widgets/mornye_sheet.dart';
+import '../../widgets/song_row.dart';
 
 /// "Seguir escuchando" — PORT FIEL de Mornye fase 3.4
 /// (`mornye_player_queue.dart`).
@@ -218,10 +219,10 @@ class _UpNextPageState extends ConsumerState<UpNextPage> {
                           : const Icon(Icons.music_note),
                     ),
                   ),
-                  title: Text(
-                    track.title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
+                  title: ExplicitTitle(
+                    title: track.title,
+                    explicit: track.explicit,
+                    onDark: true,
                     style: theme.textTheme.bodyLarge?.copyWith(
                       color: Colors.white,
                     ),
@@ -234,6 +235,7 @@ class _UpNextPageState extends ConsumerState<UpNextPage> {
                       color: Colors.white.withValues(alpha: 0.7),
                     ),
                   ),
+                  trailing: SongMenuButton(item: track.toMediaItem()),
                   onTap: () {
                     HapticFeedback.lightImpact();
                     widget.onClose?.call();

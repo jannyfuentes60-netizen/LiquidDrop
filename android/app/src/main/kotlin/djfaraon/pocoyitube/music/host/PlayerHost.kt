@@ -152,7 +152,11 @@ class PlayerHost(
         // La pastilla sale AL INSTANTE con la rola y "Cargando…": el
         // reproductor completo se abre al picar la pastilla.
         playerManager.showLoadingTrack(
-            item.title, item.channel, item.thumbnailUrl, isVideo, item.id
+            item.title, item.channel, item.thumbnailUrl, isVideo, item.id,
+            explicit = item.explicit,
+            artistBrowseId = item.artistBrowseId,
+            albumBrowseId = item.albumBrowseId,
+            albumTitle = item.albumTitle
         )
         recordPlayed(item)
         // Fase 3.2 (logs): ms desde el tap hasta que suena, para medir
@@ -224,7 +228,11 @@ class PlayerHost(
             playerManager.playStream(
                 url, item.title, item.channel, item.thumbnailUrl,
                 isVideo, item.id, resolveMs = resolveMs,
-                bitrateTier = startupTier
+                bitrateTier = startupTier,
+                explicit = item.explicit,
+                artistBrowseId = item.artistBrowseId,
+                albumBrowseId = item.albumBrowseId,
+                albumTitle = item.albumTitle
             )
             AppLog.logAction(
                 context,
@@ -311,8 +319,16 @@ class PlayerHost(
             }
             currentLocalUri = uri
             currentFormatInfo = readLocalFormatInfo(uri)
+            val localVideoId = entity.videoId.takeIf {
+                it.matches(Regex("[A-Za-z0-9_-]{11}"))
+            }.orEmpty()
             playerManager.showLoadingTrack(
-                entity.title, entity.channel, entity.thumbnailUrl, false, ""
+                entity.title, entity.channel, entity.thumbnailUrl, false,
+                localVideoId,
+                explicit = entity.explicit,
+                artistBrowseId = entity.artistBrowseId,
+                albumBrowseId = entity.albumBrowseId,
+                albumTitle = entity.albumTitle
             )
             recordPlayed(
                 MediaItem(
@@ -321,12 +337,21 @@ class PlayerHost(
                     channel = entity.channel,
                     durationSeconds = 0L,
                     thumbnailUrl = entity.thumbnailUrl,
-                    webpageUrl = uri
+                    webpageUrl = uri,
+                    explicit = entity.explicit,
+                    artistBrowseId = entity.artistBrowseId,
+                    albumBrowseId = entity.albumBrowseId,
+                    albumTitle = entity.albumTitle,
+                    year = entity.year
                 )
             )
             playerManager.playStream(
                 uri, entity.title, entity.channel, entity.thumbnailUrl,
-                false, ""
+                false, localVideoId,
+                explicit = entity.explicit,
+                artistBrowseId = entity.artistBrowseId,
+                albumBrowseId = entity.albumBrowseId,
+                albumTitle = entity.albumTitle
             )
             onDone(true, null)
         }
@@ -417,7 +442,11 @@ class PlayerHost(
             if (playerManager.state.value.current?.videoId != seedVideoId) return
             playerManager.appendStreamTrack(
                 url, track.title, track.channel, track.thumbnailUrl,
-                isVideo, track.id
+                isVideo, track.id,
+                explicit = track.explicit,
+                artistBrowseId = track.artistBrowseId,
+                albumBrowseId = track.albumBrowseId,
+                albumTitle = track.albumTitle
             )
             if (index < pending.lastIndex) delay(PREFETCH_GAP_MS)
         }

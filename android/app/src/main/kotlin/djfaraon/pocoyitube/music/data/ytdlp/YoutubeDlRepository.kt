@@ -435,135 +435,269 @@ class YoutubeDlRepository(
     // canciones van en tarjetas cuadradas, los videos en su propia
     // sección 16:9 y los álbumes/artistas abren su lista. Si falla,
     // el ViewModel cae a searchYouTube (yt-dlp, todo como canción).
-    enum class YtmKind { SONG, VIDEO, LIST }
-
+    // 5.5: búsqueda por categorías con filtros reales de YouTube
+    // Music. Los artistas salen SOLO del filtro de artistas y se
+    // exige MUSIC_PAGE_TYPE_ARTIST: un canal/perfil cualquiera
+    // (MUSIC_PAGE_TYPE_USER_CHANNEL) nunca entra como artista.
+    // Canciones pide continuación hasta pasar de 25 (Dart pide 40).
     data class YtmSearchResult(
         val songs: List<MediaItem>,
         val videos: List<MediaItem>,
-        val lists: List<MediaItem>
-    )
+        val albums: List<MediaItem> = emptyList(),
+        val playlists: List<MediaItem> = emptyList(),
+        val artists: List<MediaItem> = emptyList()
+    ) {
+        val lists: List<MediaItem> get() = albums + playlists + artists
+        val isEmpty: Boolean
+            get() = songs.isEmpty() && videos.isEmpty() && albums.isEmpty() &&
+                playlists.isEmpty() && artists.isEmpty()
+    }
 
     suspend fun searchYtmusic(
         query: String,
-        limit: Int = 12,
-        // Filtro de búsqueda de YTM (v1.11.0, punto 6): con el de
-        // artistas solo vuelven filas de artista, que es lo que
-        // necesita findArtistPageId. Sin él, búsqueda normal.
+        limit: Int = 40,
         params: String? = null
     ): Result<YtmSearchResult> =
         withContext(Dispatchers.IO) {
             runCatching {
-                val url = URL(
-                    "https://music.youtube.com/youtubei/v1/search" +
-                        "?key=AIzaSyAO_FJ2SlqU8Q4STEHLGCilw_Y9_11qcW8"
-                )
-                val bodyObj = JSONObject().apply {
-                    put("context", JSONObject().apply {
-                        put("client", JSONObject().apply {
-                            put("clientName", "WEB_REMIX")
-                            put("clientVersion", "1.20240122.01.00")
-                            put("hl", "es")
-                            put("gl", "MX")
-                        })
-                    })
-                    put("query", query)
-                    if (params != null) put("params", params)
-                }
-                val connection = (url.openConnection() as HttpURLConnection).apply {
-                    requestMethod = "POST"
-                    connectTimeout = 15000
-                    readTimeout = 15000
-                    doOutput = true
-                    setRequestProperty("Content-Type", "application/json")
-                    setRequestProperty(
-                        "User-Agent",
-                        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
-                            "(KHTML, like Gecko) Chrome/120.0 Safari/537.36"
+                if (params != null) {
+                    val forcedKind = when (params) {
+                        YTMUSIC_SONGS_SEARCH_PARAMS -> "song"
+                        YTMUSIC_VIDEOS_SEARCH_PARAMS -> "video"
+                        YTMUSIC_ALBUMS_SEARCH_PARAMS -> "album"
+                        YTMUSIC_PLAYLISTS_SEARCH_PARAMS -> "playlist"
+                        YTMUSIC_ARTIST_SEARCH_PARAMS -> "artist"
+                        else -> null
+                    }
+                    val items = fetchSearchCategory(
+                        query, params, forcedKind, maxOf(limit, 20)
                     )
-                    setRequestProperty("Origin", "https://music.youtube.com")
-                    setRequestProperty("Referer", "https://music.youtube.com/")
-                }
-                val root = try {
-                    connection.outputStream.use {
-                        it.write(bodyObj.toString().toByteArray(Charsets.UTF_8))
-                    }
-                    if (connection.responseCode != HttpURLConnection.HTTP_OK) {
-                        error("HTTP ${connection.responseCode}")
-                    }
-                    val text = connection.inputStream.bufferedReader(Charsets.UTF_8)
-                        .use { it.readText() }
-                    JSONObject(text)
-                } finally {
-                    connection.disconnect()
-                }
-                val sections = root.optJSONObject("contents")
-                    ?.optJSONObject("tabbedSearchResultsRenderer")
-                    ?.optJSONArray("tabs")?.optJSONObject(0)
-                    ?.optJSONObject("tabRenderer")
-                    ?.optJSONObject("content")
-                    ?.optJSONObject("sectionListRenderer")
-                    ?.optJSONArray("contents") ?: error("sin resultados")
-                val songs = mutableListOf<MediaItem>()
-                val videos = mutableListOf<MediaItem>()
-                val lists = mutableListOf<MediaItem>()
-                for (i in 0 until sections.length()) {
-                    val inner = sections.optJSONObject(i)
-                        ?.optJSONObject("itemSectionRenderer")
-                        ?.optJSONArray("contents") ?: continue
-                    for (j in 0 until inner.length()) {
-                        val wrapper = inner.optJSONObject(j) ?: continue
-                        val renderer = wrapper
-                            .optJSONObject("musicResponsiveListItemRenderer") ?: continue
-                        val subtitle = subtitleOf(renderer)
-                        val item = parseYtmusicItem(wrapper) ?: continue
-                        val (kind, artist) = classifyYtmSubtitle(subtitle)
-                        val fixed = when {
-                            kind == YtmKind.LIST && subtitle.startsWith("Artista") ->
-                                item.copy(channel = "Artista")
-                            artist.isNotBlank() -> item.copy(channel = artist)
-                            else -> item
-                        }
-                        when (kind) {
-                            YtmKind.SONG -> if (songs.size < limit) songs += fixed
-                            YtmKind.VIDEO -> if (videos.size < 8) videos += fixed
-                            YtmKind.LIST -> if (lists.size < 8) lists += fixed
-                        }
+                    return@runCatching when (forcedKind) {
+                        "video" -> YtmSearchResult(emptyList(), items)
+                        "album" -> YtmSearchResult(
+                            emptyList(), emptyList(), albums = items
+                        )
+                        "playlist" -> YtmSearchResult(
+                            emptyList(), emptyList(), playlists = items
+                        )
+                        "artist" -> YtmSearchResult(
+                            emptyList(), emptyList(), artists = items
+                        )
+                        else -> YtmSearchResult(items, emptyList())
                     }
                 }
+
+                val songLimit = limit.coerceIn(1, 60)
+                val result = coroutineScope {
+                    val songs = async {
+                        runCatching {
+                            fetchSearchCategory(
+                                query,
+                                YTMUSIC_SONGS_SEARCH_PARAMS,
+                                "song",
+                                songLimit
+                            )
+                        }.getOrDefault(emptyList())
+                    }
+                    val videos = async {
+                        runCatching {
+                            fetchSearchCategory(
+                                query,
+                                YTMUSIC_VIDEOS_SEARCH_PARAMS,
+                                "video",
+                                20
+                            )
+                        }.getOrDefault(emptyList())
+                    }
+                    val albums = async {
+                        runCatching {
+                            fetchSearchCategory(
+                                query,
+                                YTMUSIC_ALBUMS_SEARCH_PARAMS,
+                                "album",
+                                20
+                            )
+                        }.getOrDefault(emptyList())
+                    }
+                    val playlists = async {
+                        runCatching {
+                            fetchSearchCategory(
+                                query,
+                                YTMUSIC_PLAYLISTS_SEARCH_PARAMS,
+                                "playlist",
+                                20
+                            )
+                        }.getOrDefault(emptyList())
+                    }
+                    val artists = async {
+                        runCatching {
+                            fetchSearchCategory(
+                                query,
+                                YTMUSIC_ARTIST_SEARCH_PARAMS,
+                                "artist",
+                                20
+                            )
+                        }.getOrDefault(emptyList())
+                    }
+                    YtmSearchResult(
+                        songs = songs.await(),
+                        videos = videos.await(),
+                        albums = albums.await(),
+                        playlists = playlists.await(),
+                        artists = artists.await()
+                    )
+                }
+                if (result.isEmpty) error("sin resultados de YouTube Music")
                 AppLog.logAction(
                     context,
-                    "ytmusic buscar: $query -> ${songs.size} rolas, " +
-                        "${videos.size} videos, ${lists.size} listas"
+                    "ytmusic buscar: $query -> ${result.songs.size} rolas, " +
+                        "${result.videos.size} videos, ${result.albums.size} álbumes, " +
+                        "${result.playlists.size} playlists, " +
+                        "${result.artists.size} artistas"
                 )
-                YtmSearchResult(songs, videos, lists)
+                result
             }.onFailure {
                 AppLog.logAction(context, "ytmusic buscar FALLO: ${it.message}")
             }
         }
 
-    // Subtítulo de un musicResponsiveListItemRenderer (columna 1):
-    // "Canción • Artista • duración", "Álbum • Artista • año", etc.
-    private fun subtitleOf(renderer: JSONObject): String {
-        val col1 = renderer.optJSONArray("flexColumns")?.optJSONObject(1)
-            ?.optJSONObject("musicResponsiveListItemFlexColumnRenderer")
-        return runsText(col1?.optJSONObject("text"))
+    // Una categoría filtrada, siguiendo la continuación hasta el
+    // límite. La primera página de canciones trae ~20: sin
+    // continuación no se pasa de 25, como pide la 5.5.
+    private fun fetchSearchCategory(
+        query: String,
+        params: String,
+        forcedKind: String?,
+        limit: Int
+    ): List<MediaItem> {
+        val out = mutableListOf<MediaItem>()
+        val seen = HashSet<String>()
+        var continuation: String? = null
+        var pages = 0
+        while (out.size < limit && pages < 5) {
+            val root = ytmusicSearchJson(query, params, continuation)
+            val wrappers = mutableListOf<JSONObject>()
+            collectSearchWrappers(root, wrappers)
+            for (wrapper in wrappers) {
+                val item = parseYtmusicItem(wrapper, forcedKind) ?: continue
+                val accepted = when (forcedKind) {
+                    "song" -> item.browseId == null && item.kind == "song"
+                    "video" -> item.browseId == null && item.kind == "video"
+                    "album" -> item.kind in setOf("album", "single", "ep")
+                    "playlist" -> item.kind == "playlist"
+                    // Solo artista registrado: pageType exacto.
+                    "artist" -> item.kind == "artist" &&
+                        item.pageType == "MUSIC_PAGE_TYPE_ARTIST"
+                    else -> true
+                }
+                if (!accepted) continue
+                val key = item.kind + ":" + (item.browseId ?: item.id)
+                if (seen.add(key)) out += item
+                if (out.size >= limit) break
+            }
+            pages++
+            val next = findContinuationToken(root)
+            if (next.isNullOrBlank() || next == continuation) break
+            continuation = next
+        }
+        return out.take(limit)
     }
 
-    // Tipo + artista del subtítulo de búsqueda. Sin prefijo conocido
-    // se trata como canción y el subtítulo entero queda de artista.
-    private fun classifyYtmSubtitle(subtitle: String): Pair<YtmKind, String> {
-        val parts = subtitle.split(" • ").map { it.trim() }.filter { it.isNotEmpty() }
-        if (parts.isEmpty()) return YtmKind.SONG to ""
-        val kind = when (parts[0]) {
-            "Video" -> YtmKind.VIDEO
-            "Álbum", "Single", "Lista de reproducción", "Lista", "Artista" -> YtmKind.LIST
-            else -> YtmKind.SONG
+    private fun collectSearchWrappers(node: Any?, out: MutableList<JSONObject>) {
+        when (node) {
+            is JSONObject -> {
+                if (node.optJSONObject("musicResponsiveListItemRenderer") != null) {
+                    out += node
+                    return
+                }
+                val keys = node.keys()
+                while (keys.hasNext()) {
+                    collectSearchWrappers(node.opt(keys.next()), out)
+                }
+            }
+            is JSONArray -> {
+                for (i in 0 until node.length()) {
+                    collectSearchWrappers(node.opt(i), out)
+                }
+            }
         }
-        // "Canción • Artista • 3:12" -> artista = partes[1]. En
-        // "Canción • Artista" sin duración, igual. Si solo viene el
-        // tipo ("Canción"), no hay artista.
-        val artist = parts.getOrNull(1).orEmpty()
-        return kind to artist
+    }
+
+    private fun findContinuationToken(node: Any?): String? {
+        when (node) {
+            is JSONObject -> {
+                node.optJSONObject("continuationCommand")
+                    ?.optString("token")?.takeIf { it.isNotBlank() }
+                    ?.let { return it }
+                node.optJSONObject("nextContinuationData")
+                    ?.optString("continuation")?.takeIf { it.isNotBlank() }
+                    ?.let { return it }
+                val keys = node.keys()
+                while (keys.hasNext()) {
+                    findContinuationToken(node.opt(keys.next()))?.let { return it }
+                }
+            }
+            is JSONArray -> {
+                for (i in 0 until node.length()) {
+                    findContinuationToken(node.opt(i))?.let { return it }
+                }
+            }
+        }
+        return null
+    }
+
+    private fun ytmusicSearchJson(
+        query: String,
+        params: String?,
+        continuation: String?
+    ): JSONObject {
+        val url = URL(
+            "https://music.youtube.com/youtubei/v1/search" +
+                "?key=AIzaSyAO_FJ2SlqU8Q4STEHLGCilw_Y9_11qcW8"
+        )
+        val bodyObj = JSONObject().apply {
+            put("context", JSONObject().apply {
+                put("client", JSONObject().apply {
+                    put("clientName", "WEB_REMIX")
+                    put("clientVersion", "1.20240122.01.00")
+                    put("hl", "es")
+                    put("gl", "MX")
+                })
+            })
+            if (continuation.isNullOrBlank()) {
+                put("query", query)
+                if (params != null) put("params", params)
+            } else {
+                put("continuation", continuation)
+            }
+        }
+        val connection = (url.openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            connectTimeout = 15000
+            readTimeout = 15000
+            doOutput = true
+            setRequestProperty("Content-Type", "application/json")
+            setRequestProperty(
+                "User-Agent",
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
+                    "(KHTML, like Gecko) Chrome/120.0 Safari/537.36"
+            )
+            setRequestProperty("Origin", "https://music.youtube.com")
+            setRequestProperty("Referer", "https://music.youtube.com/")
+        }
+        try {
+            connection.outputStream.use {
+                it.write(bodyObj.toString().toByteArray(Charsets.UTF_8))
+            }
+            if (connection.responseCode != HttpURLConnection.HTTP_OK) {
+                error("HTTP ${connection.responseCode}")
+            }
+            val text = connection.inputStream.bufferedReader(Charsets.UTF_8)
+                .use { it.readText() }
+            return JSONObject(text)
+        } finally {
+            connection.disconnect()
+        }
     }
 
     // Una página de secciones del inicio de music.youtube.com con la
@@ -934,152 +1068,733 @@ class YoutubeDlRepository(
             }
         }
 
-    // Página de ARTISTA de YouTube Music (v1.11.0, punto 6): browse
-    // con su browseId (UC...). El encabezado vive en
-    // root.header.musicImmersiveHeaderRenderer (título, foto ancha,
-    // descripción, monthlyListenerCount) y las secciones en
-    // singleColumnBrowseResultsRenderer.tabs[0].tabRenderer.content
-    // .sectionListRenderer.contents. La primera estantería de lista
-    // ("Canciones más escuchadas") son las más escuchadas; el resto
-    // son las secciones REALES que devuelva el servidor (Álbumes,
-    // Singles y EPs, Vídeos...): no se inventa ninguna. Verificado
-    // 2026-12-07 contra el browse real de Chalino Sánchez
-    // (UC5wwVhsK9j26eewBHAucumw): la foto es banner 540x225, el
-    // título de la estantería de rolas viene como campo "title" del
-    // musicShelfRenderer (no en header) y cada rola trae en su
-    // columna 1 el browseId del artista (no se captura: MediaItem
-    // no tiene campo para él; la resolución va por nombre).
+    // ---- 5.5: colección (álbum/single/EP/playlist) y artista ----
+
+    // Listas de secciones de un browse, en orden: singleColumn
+    // (artista/home), twoColumn (álbum/playlist: las pistas van en
+    // secondaryContents) y la continuación de sectionList. Sin esto
+    // el álbum abría vacío porque sus pistas no viven donde las del
+    // artista.
+    private fun browseSectionContents(root: JSONObject): List<JSONArray> {
+        val out = mutableListOf<JSONArray>()
+        fun addSectionList(node: JSONObject?) {
+            node?.optJSONObject("sectionListRenderer")
+                ?.optJSONArray("contents")?.let { out += it }
+        }
+        fun addTabs(tabs: JSONArray?) {
+            if (tabs == null) return
+            for (i in 0 until tabs.length()) {
+                addSectionList(
+                    tabs.optJSONObject(i)
+                        ?.optJSONObject("tabRenderer")
+                        ?.optJSONObject("content")
+                )
+            }
+        }
+        val contents = root.optJSONObject("contents")
+        addTabs(
+            contents?.optJSONObject("singleColumnBrowseResultsRenderer")
+                ?.optJSONArray("tabs")
+        )
+        val twoColumn =
+            contents?.optJSONObject("twoColumnBrowseResultsRenderer")
+        addSectionList(twoColumn?.optJSONObject("secondaryContents"))
+        addTabs(twoColumn?.optJSONArray("tabs"))
+        addSectionList(contents)
+        root.optJSONObject("continuationContents")
+            ?.optJSONObject("sectionListContinuation")
+            ?.optJSONArray("contents")?.let { out += it }
+        return out
+    }
+
+    // Encabezado del browse: en root.header o como primera sección.
+    // El orden de claves manda (colección: responsive primero;
+    // artista: inmersivo primero).
+    private fun browseHeaderRenderer(
+        root: JSONObject,
+        keys: List<String>
+    ): JSONObject? {
+        val header = root.optJSONObject("header")
+        for (key in keys) header?.optJSONObject(key)?.let { return it }
+        for (contents in browseSectionContents(root)) {
+            for (i in 0 until contents.length()) {
+                val obj = contents.optJSONObject(i) ?: continue
+                for (key in keys) obj.optJSONObject(key)?.let { return it }
+            }
+        }
+        return null
+    }
+
+    // Portada/foto del encabezado. upgrade=true sube a 1080 (portada
+    // cuadrada de colección); false deja el banner del artista tal
+    // cual (el sufijo cuadrado lo recortaría).
+    private fun headerThumbnail(header: JSONObject?, upgrade: Boolean): String {
+        if (header == null) return ""
+        val thumbnail = header.optJSONObject("thumbnail")
+        val candidates = listOf(
+            thumbnail?.optJSONObject("musicThumbnailRenderer")
+                ?.optJSONObject("thumbnail")?.optJSONArray("thumbnails"),
+            thumbnail?.optJSONObject("croppedSquareThumbnailRenderer")
+                ?.optJSONObject("thumbnail")?.optJSONArray("thumbnails"),
+            thumbnail?.optJSONArray("thumbnails"),
+            header.optJSONObject("foregroundThumbnail")
+                ?.optJSONObject("musicThumbnailRenderer")
+                ?.optJSONObject("thumbnail")?.optJSONArray("thumbnails")
+        )
+        for (thumbs in candidates) {
+            val url = if (upgrade) {
+                largestThumbnail(thumbs)
+            } else {
+                largestThumbnailRaw(thumbs)
+            }
+            if (url.isNotBlank()) return url
+        }
+        return ""
+    }
+
+    // Descripción que vive en su propia estantería
+    // (musicDescriptionShelfRenderer), típica de playlist/artista.
+    private fun descriptionShelfText(root: JSONObject): String {
+        for (contents in browseSectionContents(root)) {
+            for (i in 0 until contents.length()) {
+                val shelf = contents.optJSONObject(i)
+                    ?.optJSONObject("musicDescriptionShelfRenderer")
+                    ?: continue
+                val text = runsText(shelf.optJSONObject("description")).trim()
+                if (text.isNotBlank()) return text
+            }
+        }
+        return ""
+    }
+
+    private fun headerDescription(header: JSONObject?): String {
+        if (header == null) return ""
+        val direct = runsText(header.optJSONObject("description")).trim()
+        if (direct.isNotBlank()) return direct
+        return runsText(
+            header.optJSONObject("descriptionShelfRenderer")
+                ?.optJSONObject("description")
+        ).trim()
+    }
+
+    // Título de una estantería: campo "title" directo (las
+    // "Canciones más escuchadas" no traen header) o el header del
+    // carrusel/lista.
+    private fun shelfTitle(shelf: JSONObject): String {
+        var title = runsText(shelf.optJSONObject("title"))
+        if (title.isBlank()) {
+            val header = shelf.optJSONObject("header")
+            title = runsText(
+                header?.optJSONObject("musicCarouselShelfBasicHeaderRenderer")
+                    ?.optJSONObject("title")
+            )
+            if (title.isBlank()) {
+                title = runsText(
+                    header?.optJSONObject("musicShelfHeaderRenderer")
+                        ?.optJSONObject("title")
+                )
+            }
+        }
+        return title.trim()
+    }
+
+    // Token de continuación DE ESTA estantería (nunca el de un
+    // carrusel de sugerencias de la misma página).
+    private fun shelfContinuationToken(shelf: JSONObject): String? {
+        val continuations = shelf.optJSONArray("continuations")
+        if (continuations != null) {
+            for (i in 0 until continuations.length()) {
+                continuations.optJSONObject(i)
+                    ?.optJSONObject("nextContinuationData")
+                    ?.optString("continuation")
+                    ?.takeIf { it.isNotBlank() }
+                    ?.let { return it }
+            }
+        }
+        val items = shelf.optJSONArray("contents")
+        if (items != null) {
+            for (i in 0 until items.length()) {
+                items.optJSONObject(i)
+                    ?.optJSONObject("continuationItemRenderer")
+                    ?.optJSONObject("continuationEndpoint")
+                    ?.optJSONObject("continuationCommand")
+                    ?.optString("token")
+                    ?.takeIf { it.isNotBlank() }
+                    ?.let { return it }
+            }
+        }
+        return null
+    }
+
+    // Colección abierta (5.5): encabezado real + pistas numerables.
+    data class CollectionPage(
+        val item: MediaItem,
+        val tracks: List<MediaItem>,
+        val description: String?
+    )
+
+    // Ítem de la colección desde el encabezado
+    // (musicResponsiveHeaderRenderer y fallbacks): título, artista
+    // o creador del strapline, año/tipo del subtítulo, portada
+    // grande y la E SOLO del subtitleBadge del encabezado.
+    private fun collectionItemFromHeader(
+        seed: MediaItem,
+        browseId: String,
+        header: JSONObject?
+    ): MediaItem {
+        val subtitleRuns = ytmRuns(header?.optJSONObject("subtitle"))
+        val subtitleText = subtitleRuns.joinToString("") { it.text }.trim()
+        val straplineRuns = ytmRuns(header?.optJSONObject("straplineTextOne"))
+        val straplineText = straplineRuns.joinToString("") { it.text }.trim()
+        val secondSubtitle = runsText(header?.optJSONObject("secondSubtitle"))
+        val title = runsText(header?.optJSONObject("title")).trim()
+            .ifBlank { seed.title }
+        val subtitleFirst = subtitleText.split(" • ")
+            .firstOrNull()?.trim().orEmpty()
+        val kind = when {
+            seed.kind in setOf("album", "single", "ep", "playlist") ->
+                seed.kind
+            subtitleFirst == "Single" || subtitleFirst == "Sencillo" ->
+                "single"
+            subtitleFirst == "EP" -> "ep"
+            subtitleFirst.startsWith("Lista") ||
+                subtitleFirst == "Playlist" -> "playlist"
+            browseId.startsWith("MPRE") -> "album"
+            browseId.startsWith("VL") || browseId.startsWith("PL") ->
+                "playlist"
+            else -> "playlist"
+        }
+        val isAlbumKind = kind in setOf("album", "single", "ep")
+        val year = Regex("""\b(19|20)\d{2}\b""")
+            .find("$subtitleText $secondSubtitle")?.value?.toIntOrNull()
+            ?: seed.year
+        // Artista del strapline; en playlist el strapline es el
+        // creador (perfil), y ese NO se marca como artista salvo
+        // que YouTube Music lo tipifique como tal.
+        val artistRun = straplineRuns.firstOrNull {
+            it.pageType == "MUSIC_PAGE_TYPE_ARTIST" && it.browseId != null
+        } ?: if (isAlbumKind) {
+            straplineRuns.firstOrNull { it.browseId != null }
+        } else {
+            null
+        } ?: subtitleRuns.firstOrNull {
+            it.pageType == "MUSIC_PAGE_TYPE_ARTIST" && it.browseId != null
+        }
+        val typeWords = setOf(
+            "Álbum", "Album", "Single", "Sencillo", "EP",
+            "Lista de reproducción", "Lista", "Playlist"
+        )
+        val channel = straplineText
+            .ifBlank { artistRun?.text?.trim().orEmpty() }
+            .ifBlank {
+                subtitleText.split(" • ").map { it.trim() }
+                    .firstOrNull { part ->
+                        part.isNotEmpty() && part !in typeWords &&
+                            !part.matches(Regex("""(19|20)\d{2}"""))
+                    }.orEmpty()
+            }
+            .ifBlank { seed.channel }
+        val explicit = hasExplicitBadge(header?.optJSONArray("subtitleBadge")) ||
+            hasExplicitBadge(header?.optJSONArray("badges")) ||
+            seed.explicit
+        val thumbnailUrl = headerThumbnail(header, upgrade = true)
+            .ifBlank { seed.thumbnailUrl }
+        val typeLabel = when (kind) {
+            "album" -> "Álbum"
+            "single" -> "Single"
+            "ep" -> "EP"
+            "playlist" -> "Lista de reproducción"
+            else -> subtitleFirst
+        }
+        val subtitle = listOf(typeLabel, channel, year?.toString())
+            .filter { !it.isNullOrBlank() }
+            .joinToString(" • ")
+        return seed.copy(
+            id = browseId,
+            title = title,
+            channel = channel,
+            thumbnailUrl = thumbnailUrl,
+            webpageUrl = if (kind == "playlist") {
+                "https://music.youtube.com/playlist?list=" +
+                    browseId.removePrefix("VL")
+            } else {
+                "https://music.youtube.com/browse/$browseId"
+            },
+            browseId = browseId,
+            browseParams = seed.browseParams,
+            explicit = explicit,
+            kind = kind,
+            pageType = seed.pageType ?: if (kind == "playlist") {
+                "MUSIC_PAGE_TYPE_PLAYLIST"
+            } else {
+                "MUSIC_PAGE_TYPE_ALBUM"
+            },
+            artistBrowseId = artistRun?.browseId ?: seed.artistBrowseId,
+            albumBrowseId = if (isAlbumKind) browseId else seed.albumBrowseId,
+            albumTitle = if (isAlbumKind) title else seed.albumTitle,
+            year = year,
+            subtitle = subtitle.ifBlank { seed.subtitle },
+            isVideo = false
+        )
+    }
+
+    // Rellena lo que le falte a cada pista desde el encabezado. La
+    // E del encabezado NO se copia: cada pista trae la suya o no
+    // trae. En playlist el creador no se impone como canal de las
+    // pistas (solo si el strapline es un artista registrado).
+    private fun fillCollectionTracks(
+        tracks: List<MediaItem>,
+        item: MediaItem
+    ): List<MediaItem> {
+        val isAlbumKind = item.kind in setOf("album", "single", "ep")
+        val headerArtistApplies = isAlbumKind || item.artistBrowseId != null
+        return tracks.map { track ->
+            track.copy(
+                channel = if (track.channel.isBlank() && headerArtistApplies) {
+                    item.channel
+                } else {
+                    track.channel
+                },
+                thumbnailUrl = track.thumbnailUrl.ifBlank { item.thumbnailUrl },
+                artistBrowseId = track.artistBrowseId
+                    ?: if (headerArtistApplies) item.artistBrowseId else null,
+                albumBrowseId = if (isAlbumKind) {
+                    item.browseId
+                } else {
+                    track.albumBrowseId
+                },
+                albumTitle = if (isAlbumKind) item.title else track.albumTitle,
+                year = track.year ?: if (isAlbumKind) item.year else null
+            )
+        }
+    }
+
+    // Pistas de UNA respuesta de colección: SOLO estanterías de
+    // lista de sección (musicShelfRenderer /
+    // musicPlaylistShelfRenderer) y su continuación; los carruseles
+    // de sugerencias nunca entran. Orden y duplicados se conservan
+    // (una playlist puede repetir rola y numerarla dos veces).
+    private fun collectionTracksFrom(
+        root: JSONObject
+    ): Pair<List<MediaItem>, String?> {
+        val tracks = mutableListOf<MediaItem>()
+        var continuation: String? = null
+        fun addItems(items: JSONArray?) {
+            if (items == null) return
+            for (i in 0 until items.length()) {
+                val wrapper = items.optJSONObject(i) ?: continue
+                wrapper.optJSONObject("continuationItemRenderer")?.let {
+                    if (continuation == null) {
+                        continuation = it
+                            .optJSONObject("continuationEndpoint")
+                            ?.optJSONObject("continuationCommand")
+                            ?.optString("token")
+                            ?.takeIf { token -> token.isNotBlank() }
+                    }
+                }
+                val item = parseYtmusicItem(wrapper) ?: continue
+                if (item.browseId == null && item.id.isNotBlank()) {
+                    tracks += item
+                }
+            }
+        }
+        // Respuesta de continuación: la estantería continuada trae
+        // las pistas directas en continuationContents.
+        val continuationContents = root.optJSONObject("continuationContents")
+        if (continuationContents != null) {
+            for (key in listOf(
+                "musicPlaylistShelfContinuation",
+                "musicShelfContinuation"
+            )) {
+                val shelf = continuationContents.optJSONObject(key)
+                    ?: continue
+                addItems(shelf.optJSONArray("contents"))
+                if (continuation == null) {
+                    continuation = shelfContinuationToken(shelf)
+                }
+            }
+        }
+        for (contents in browseSectionContents(root)) {
+            for (i in 0 until contents.length()) {
+                val obj = contents.optJSONObject(i) ?: continue
+                val shelf = obj.optJSONObject("musicPlaylistShelfRenderer")
+                    ?: obj.optJSONObject("musicShelfRenderer")
+                    ?: continue
+                addItems(shelf.optJSONArray("contents"))
+                if (continuation == null) {
+                    continuation = shelfContinuationToken(shelf)
+                }
+            }
+        }
+        // Continuación estilo appendContinuationItemsAction.
+        if (tracks.isEmpty()) {
+            val actions = root.optJSONArray("onResponseReceivedActions")
+            if (actions != null) {
+                for (i in 0 until actions.length()) {
+                    addItems(
+                        actions.optJSONObject(i)
+                            ?.optJSONObject("appendContinuationItemsAction")
+                            ?.optJSONArray("continuationItems")
+                    )
+                }
+            }
+        }
+        return tracks to continuation
+    }
+
+    // Abre un álbum/single/EP/playlist por su browseId (+ params):
+    // encabezado real, descripción (encabezado o
+    // musicDescriptionShelfRenderer) y pistas con continuación
+    // acotada (máx. 12 páginas / 1000 pistas, guarda de token
+    // repetido). fetchBrowseTracks solo como último recurso.
+    suspend fun fetchCollectionPage(seed: MediaItem): Result<CollectionPage> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val browseId = seed.browseId?.takeIf { it.isNotBlank() }
+                    ?: error("La colección no trae browseId")
+                AppLog.logAction(
+                    context,
+                    "ytmusic colección: $browseId (${seed.kind})"
+                )
+                val root = ytmusicBrowseJson(browseId, seed.browseParams)
+                if (root == null) {
+                    AppLog.logAction(
+                        context,
+                        "ytmusic colección: sin browse, último recurso " +
+                            "fetchBrowseTracks ($browseId)"
+                    )
+                    val item = collectionItemFromHeader(seed, browseId, null)
+                    val fallback = fetchBrowseTracks(browseId, seed.browseParams)
+                        .getOrThrow()
+                    return@runCatching CollectionPage(
+                        item = item,
+                        tracks = fillCollectionTracks(fallback, item),
+                        description = null
+                    )
+                }
+                val header = browseHeaderRenderer(
+                    root,
+                    listOf(
+                        "musicResponsiveHeaderRenderer",
+                        "musicDetailHeaderRenderer",
+                        "musicImmersiveHeaderRenderer",
+                        "musicVisualHeaderRenderer"
+                    )
+                )
+                val item = collectionItemFromHeader(seed, browseId, header)
+                val description = headerDescription(header)
+                    .ifBlank { descriptionShelfText(root) }
+                    .ifBlank { null }
+                val tracks = mutableListOf<MediaItem>()
+                val (first, firstToken) = collectionTracksFrom(root)
+                tracks += first
+                var token = firstToken
+                val seenTokens = HashSet<String>()
+                var pages = 0
+                while (!token.isNullOrBlank() && pages < 12 &&
+                    tracks.size < 1000
+                ) {
+                    val current = token ?: break
+                    if (!seenTokens.add(current)) {
+                        AppLog.logAction(
+                            context,
+                            "ytmusic colección: token repetido, corto " +
+                                "($browseId)"
+                        )
+                        break
+                    }
+                    val nextRoot = ytmusicBrowseJson(
+                        browseId, seed.browseParams, current
+                    ) ?: break
+                    val (more, nextToken) = collectionTracksFrom(nextRoot)
+                    tracks += more
+                    pages++
+                    if (more.isEmpty() &&
+                        (nextToken.isNullOrBlank() || nextToken == current)
+                    ) {
+                        break
+                    }
+                    token = nextToken
+                }
+                if (tracks.isEmpty()) {
+                    AppLog.logAction(
+                        context,
+                        "ytmusic colección: sin pistas de estantería, " +
+                            "último recurso fetchBrowseTracks ($browseId)"
+                    )
+                    tracks += fetchBrowseTracks(browseId, seed.browseParams)
+                        .getOrNull().orEmpty()
+                }
+                AppLog.logAction(
+                    context,
+                    "ytmusic colección: $browseId -> ${tracks.size} pistas"
+                )
+                CollectionPage(
+                    item = item,
+                    tracks = fillCollectionTracks(tracks.take(1000), item),
+                    description = description
+                )
+            }.onFailure {
+                AppLog.logAction(
+                    context,
+                    "ytmusic colección FALLO: ${it.message}"
+                )
+            }
+        }
+
+    // Página de ARTISTA de YouTube Music: browse con su browseId.
+    // El encabezado inmersivo trae nombre, foto ancha,
+    // monthlyListenerCount y descripción; las secciones son las
+    // REALES que devuelva el servidor (singles/EPs, vídeos,
+    // destacado en, puede que también te guste...): no se inventa
+    // ninguna. topSongs sale SOLO de la estantería de canciones
+    // populares. latestRelease es el primer álbum/single/EP de la
+    // sección de discografía.
     data class ArtistPage(
         val name: String,
         val thumbnailUrl: String,
         val monthlyListeners: String,
         val description: String,
         val topSongs: List<MediaItem>,
-        val sections: List<HomeSection>
+        val sections: List<HomeSection>,
+        val item: MediaItem,
+        val latestRelease: MediaItem? = null
     )
 
-    suspend fun fetchArtistPage(browseId: String): Result<ArtistPage> =
+    suspend fun fetchArtistPage(
+        browseId: String,
+        seed: MediaItem? = null
+    ): Result<ArtistPage> =
         withContext(Dispatchers.IO) {
             runCatching {
                 AppLog.logAction(context, "ytmusic browse artista: $browseId")
-                val root = ytmusicBrowseJson(browseId, null)
+                // Los params del seed solo valen si el seed ES
+                // este artista (si venía de una rola/álbum, son
+                // de otro browse).
+                val root = ytmusicBrowseJson(
+                    browseId,
+                    seed?.takeIf { it.browseId == browseId }?.browseParams
+                )
                     ?: error("Sin respuesta de YouTube Music")
-                val header = root.optJSONObject("header")
-                    ?.optJSONObject("musicImmersiveHeaderRenderer")
-                    ?: root.optJSONObject("contents")
-                        ?.optJSONObject("singleColumnBrowseResultsRenderer")
-                        ?.optJSONObject("header")
-                        ?.optJSONObject("musicImmersiveHeaderRenderer")
-                val name = runsText(header?.optJSONObject("title"))
+                val header = browseHeaderRenderer(
+                    root,
+                    listOf(
+                        "musicImmersiveHeaderRenderer",
+                        "musicVisualHeaderRenderer",
+                        "musicResponsiveHeaderRenderer",
+                        "musicDetailHeaderRenderer"
+                    )
+                )
+                val name = runsText(header?.optJSONObject("title")).trim()
+                    .ifBlank { seed?.title.orEmpty() }
                 // Foto SIN subir la resolución: es un banner
                 // panorámico y el sufijo =w1080-h1080 de
                 // upgradeThumbnailUrl lo recortaría a cuadrado.
-                val thumbnailUrl = header?.optJSONObject("thumbnail")
-                    ?.optJSONObject("musicThumbnailRenderer")
-                    ?.optJSONObject("thumbnail")
-                    ?.optJSONArray("thumbnails")
-                    ?.let { largestThumbnailRaw(it) }.orEmpty()
-                val monthly = runsText(header?.optJSONObject("monthlyListenerCount"))
-                val description = runsText(header?.optJSONObject("description"))
-                val (topSongs, sections) = parseArtistSections(root)
+                val thumbnailUrl = headerThumbnail(header, upgrade = false)
+                    .ifBlank { seed?.thumbnailUrl.orEmpty() }
+                val subtitleText = runsText(header?.optJSONObject("subtitle"))
+                val monthly = runsText(
+                    header?.optJSONObject("monthlyListenerCount")
+                ).trim().ifBlank {
+                    subtitleText.split(" • ").map { it.trim() }
+                        .firstOrNull { part ->
+                            part.contains("oyentes mensuales", true) ||
+                                part.contains("monthly listeners", true)
+                        }.orEmpty()
+                }
+                val description = headerDescription(header)
+                    .ifBlank { descriptionShelfText(root) }
+                val (topSongs, sections, latestRelease) =
+                    parseArtistSections(root, name, browseId)
+                val base = seed ?: MediaItem(
+                    id = browseId,
+                    title = name,
+                    channel = monthly,
+                    durationSeconds = 0L,
+                    thumbnailUrl = thumbnailUrl,
+                    webpageUrl = "https://music.youtube.com/browse/$browseId"
+                )
+                val item = base.copy(
+                    id = browseId,
+                    title = name.ifBlank { base.title },
+                    channel = base.channel.takeIf { it.isNotBlank() }
+                        ?: monthly.ifBlank { "Artista" },
+                    thumbnailUrl = thumbnailUrl.ifBlank { base.thumbnailUrl },
+                    webpageUrl = "https://music.youtube.com/browse/$browseId",
+                    browseId = browseId,
+                    explicit = base.explicit,
+                    kind = "artist",
+                    pageType = "MUSIC_PAGE_TYPE_ARTIST",
+                    artistBrowseId = browseId,
+                    subtitle = base.subtitle ?: monthly.ifBlank { null },
+                    isVideo = false
+                )
                 AppLog.logAction(
                     context,
                     "ytmusic browse artista: $browseId -> ${topSongs.size} top, " +
                         "${sections.size} secciones"
                 )
-                ArtistPage(name, thumbnailUrl, monthly, description, topSongs, sections)
+                ArtistPage(
+                    name = name,
+                    thumbnailUrl = thumbnailUrl,
+                    monthlyListeners = monthly,
+                    description = description,
+                    topSongs = topSongs,
+                    sections = sections,
+                    item = item,
+                    latestRelease = latestRelease
+                )
             }.onFailure {
-                AppLog.logAction(context, "ytmusic browse artista FALLO: ${it.message}")
-                throw it
+                AppLog.logAction(
+                    context,
+                    "ytmusic browse artista FALLO: ${it.message}"
+                )
             }
         }
 
-    // Secciones de una página de artista: igual que
-    // parseYtmusicSections pero leyendo también el campo "title" del
-    // musicShelfRenderer (las "Canciones más escuchadas" no traen
-    // header) y separando esa estantería como topSongs.
-    private fun parseArtistSections(root: JSONObject): Pair<List<MediaItem>, List<HomeSection>> {
-        val topSongs = mutableListOf<MediaItem>()
+    // Secciones de una página de artista. La estantería de
+    // canciones populares (lista) se separa como topSongs; el
+    // resto va como secciones reales. En secciones de vídeo los
+    // watch items se fuerzan a kind=video. El contenido propio
+    // (canción/video/álbum/single/EP) se rellena con el artista
+    // sin pisar a los artistas relacionados de "puede que también
+    // te guste".
+    private fun parseArtistSections(
+        root: JSONObject,
+        artistName: String,
+        artistBrowseId: String
+    ): Triple<List<MediaItem>, List<HomeSection>, MediaItem?> {
+        var topSongs = emptyList<MediaItem>()
         val sections = mutableListOf<HomeSection>()
-        val contents = root.optJSONObject("contents")
-            ?.optJSONObject("singleColumnBrowseResultsRenderer")
-            ?.optJSONArray("tabs")?.optJSONObject(0)
-            ?.optJSONObject("tabRenderer")
-            ?.optJSONObject("content")
-            ?.optJSONObject("sectionListRenderer")
-            ?.optJSONArray("contents") ?: return topSongs to sections
-        for (i in 0 until contents.length()) {
-            val sectionObj = contents.optJSONObject(i) ?: continue
-            val isListRenderer = sectionObj.optJSONObject("musicShelfRenderer") != null
-            val shelf = sectionObj.optJSONObject("musicCarouselShelfRenderer")
-                ?: sectionObj.optJSONObject("musicShelfRenderer")
-                ?: continue
-            var title = runsText(shelf.optJSONObject("title"))
-            if (title.isBlank()) {
-                val shelfHeader = shelf.optJSONObject("header")
-                shelfHeader?.optJSONObject("musicCarouselShelfBasicHeaderRenderer")?.let {
-                    title = runsText(it.optJSONObject("title"))
+        fun isPopularTitle(title: String): Boolean =
+            title.contains("más escuchadas", ignoreCase = true) ||
+                title.contains("mas escuchadas", ignoreCase = true) ||
+                title.contains("canciones populares", ignoreCase = true) ||
+                title.contains("Top songs", ignoreCase = true) ||
+                title.contains("Popular songs", ignoreCase = true)
+        fun isRelatedTitle(title: String): Boolean =
+            title.contains("también te guste", ignoreCase = true) ||
+                title.contains("tambien te guste", ignoreCase = true) ||
+                title.contains("also like", ignoreCase = true) ||
+                title.contains("fans also", ignoreCase = true) ||
+                title.contains("artistas relacionados", ignoreCase = true) ||
+                title.contains("similar artists", ignoreCase = true)
+        fun isVideoTitle(title: String): Boolean =
+            title.contains("video", ignoreCase = true) ||
+                title.contains("vídeo", ignoreCase = true) ||
+                title.contains("clips", ignoreCase = true)
+        fun isDiscographyTitle(title: String): Boolean =
+            title.contains("álbum", ignoreCase = true) ||
+                title.contains("album", ignoreCase = true) ||
+                title.contains("single", ignoreCase = true) ||
+                title.contains("sencillo", ignoreCase = true) ||
+                title.contains("discograf", ignoreCase = true) ||
+                title.contains("lanzamiento", ignoreCase = true) ||
+                title.contains("release", ignoreCase = true) ||
+                title.trim().equals("EPs", ignoreCase = true) ||
+                title.contains("Singles y EPs", ignoreCase = true)
+        for (contents in browseSectionContents(root)) {
+            for (i in 0 until contents.length()) {
+                val sectionObj = contents.optJSONObject(i) ?: continue
+                val isListRenderer =
+                    sectionObj.optJSONObject("musicShelfRenderer") != null ||
+                        sectionObj
+                            .optJSONObject("musicPlaylistShelfRenderer") != null
+                val shelf = sectionObj
+                    .optJSONObject("musicCarouselShelfRenderer")
+                    ?: sectionObj.optJSONObject("musicShelfRenderer")
+                    ?: sectionObj.optJSONObject("musicPlaylistShelfRenderer")
+                    ?: continue
+                val title = shelfTitle(shelf)
+                if (title.isBlank()) continue
+                val itemsArray = shelf.optJSONArray("contents") ?: continue
+                val related = isRelatedTitle(title)
+                val videoSection = isVideoTitle(title)
+                val items = mutableListOf<MediaItem>()
+                for (j in 0 until minOf(itemsArray.length(), 20)) {
+                    var item = parseYtmusicItem(
+                        itemsArray.optJSONObject(j) ?: continue
+                    ) ?: continue
+                    if (videoSection && item.browseId == null) {
+                        item = item.copy(kind = "video", isVideo = true)
+                    }
+                    if (!related && item.kind in setOf(
+                            "song", "video", "album", "single", "ep"
+                        )
+                    ) {
+                        item = item.copy(
+                            channel = item.channel.ifBlank { artistName },
+                            artistBrowseId = item.artistBrowseId
+                                ?: artistBrowseId
+                        )
+                    }
+                    items += item
                 }
-                if (title.isBlank()) {
-                    shelfHeader?.optJSONObject("musicShelfHeaderRenderer")?.let {
-                        title = runsText(it.optJSONObject("title"))
+                if (items.isEmpty()) continue
+                if (topSongs.isEmpty() && isListRenderer &&
+                    isPopularTitle(title)
+                ) {
+                    val playable = items.filter { it.browseId == null }
+                    if (playable.isNotEmpty()) {
+                        topSongs = playable
+                        continue
                     }
                 }
-            }
-            if (title.isBlank()) continue
-            val itemsArray = shelf.optJSONArray("contents") ?: continue
-            val items = mutableListOf<MediaItem>()
-            for (j in 0 until minOf(itemsArray.length(), 20)) {
-                parseYtmusicItem(itemsArray.optJSONObject(j) ?: continue)?.let { items += it }
-            }
-            if (items.isEmpty()) continue
-            // "Canciones más escuchadas" / "Top songs": las más
-            // escuchadas del artista, no una sección más.
-            if (isListRenderer && (title.contains("escuchadas", ignoreCase = true) ||
-                    title.contains("Top songs", ignoreCase = true))
-            ) {
-                topSongs += items
-            } else {
                 sections += HomeSection(title, items, isList = isListRenderer)
             }
         }
-        return topSongs to sections
+        val latestRelease = sections
+            .firstOrNull { isDiscographyTitle(it.title) }
+            ?.items
+            ?.firstOrNull { it.kind in setOf("album", "single", "ep") }
+        return Triple(topSongs, sections, latestRelease)
     }
 
-    // Resuelve el browseId (UC...) de un artista por su NOMBRE
-    // (v1.11.0, punto 6): búsqueda de YouTube Music con el filtro de
-    // artistas y se toma la fila cuyo título sea EXACTAMENTE ese
-    // nombre (misma regla que BitChord
-    // YtMusicRepository.findArtistPageId: si no es exacto no se abre
-    // nada, mejor que abrir un extraño). Null = no se encontró.
-    // Caché corta en memoria (32 nombres): una lista resuelve cada
-    // nombre una sola vez por sesión.
-    private val artistPageIdCache = object : LinkedHashMap<String, String?>(32, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String?>): Boolean =
-            size > 32
-    }
+    // Resuelve un artista REGISTRADO por su nombre exacto (5.5):
+    // búsqueda filtrada de artistas y solo entra quien traiga
+    // MUSIC_PAGE_TYPE_ARTIST y coincida exacto
+    // (isExactArtistMatch). Nunca un canal/perfil UC cualquiera.
+    // Null = no hay match exacto. Caché acotada por nombre (32).
+    private val resolvedArtistCache =
+        object : LinkedHashMap<String, MediaItem?>(32, 0.75f, true) {
+            override fun removeEldestEntry(
+                eldest: MutableMap.MutableEntry<String, MediaItem?>
+            ): Boolean = size > 32
+        }
 
-    suspend fun findArtistPageId(name: String): Result<String?> {
-        if (normalizedArtistName(name).isEmpty()) return Result.success(null)
-        synchronized(artistPageIdCache) {
-            if (artistPageIdCache.containsKey(name)) return Result.success(artistPageIdCache[name])
+    suspend fun resolveArtist(name: String): Result<MediaItem?> {
+        val trimmed = name.trim()
+        val cacheKey = normalizedArtistName(trimmed)
+        if (cacheKey.isEmpty()) return Result.success(null)
+        synchronized(resolvedArtistCache) {
+            if (resolvedArtistCache.containsKey(cacheKey)) {
+                return Result.success(resolvedArtistCache[cacheKey])
+            }
         }
-        val found = searchYtmusic(name, params = YTMUSIC_ARTIST_SEARCH_PARAMS).map { result ->
-            result.lists.firstOrNull { item ->
-                item.channel == "Artista" && isExactArtistMatch(item.title, name)
-            }?.browseId
-                // (v1.12.0): si YTM no marca el resultado como
-                // "Artista", aceptar cualquier CANAL (browseId UC)
-                // cuyo título sea el nombre exacto.
-                ?: result.lists.firstOrNull { item ->
-                    item.browseId?.startsWith("UC") == true && isExactArtistMatch(item.title, name)
-                }?.browseId
+        val found = searchYtmusic(
+            trimmed,
+            limit = 20,
+            params = YTMUSIC_ARTIST_SEARCH_PARAMS
+        ).map { result ->
+            result.artists.firstOrNull { item ->
+                item.kind == "artist" &&
+                    item.pageType == "MUSIC_PAGE_TYPE_ARTIST" &&
+                    !item.browseId.isNullOrBlank() &&
+                    isExactArtistMatch(item.title, trimmed)
+            }
         }
-        found.onSuccess { id ->
-            synchronized(artistPageIdCache) { artistPageIdCache[name] = id }
+        found.onSuccess { item ->
+            synchronized(resolvedArtistCache) {
+                resolvedArtistCache[cacheKey] = item
+            }
         }
         return found
     }
+
+    // browseId del artista por nombre exacto: delega en
+    // resolveArtist (misma regla estricta, sin fallback a canal).
+    suspend fun findArtistPageId(name: String): Result<String?> =
+        resolveArtist(name).map { it?.browseId }
 
     // Un browseId de artista es el del canal (UC...); playlists son
     // VL/PL y álbumes MPRE. Los perfiles de usuario también son UC,
@@ -1088,26 +1803,38 @@ class YoutubeDlRepository(
 
     // --- Cliente de la API interna de YouTube Music (youtubei) ---
 
-    private fun ytmusicBrowseJson(browseId: String, params: String?): JSONObject? {
+    private fun ytmusicBrowseJson(
+        browseId: String,
+        params: String?,
+        continuation: String? = null
+    ): JSONObject? {
         // La key es la pública del cliente web de YouTube Music.
         val url = URL(
             "https://music.youtube.com/youtubei/v1/browse" +
                 "?key=AIzaSyAO_FJ2SlqU8Q4STEHLGCilw_Y9_11qcW8"
         )
-        val body = buildString {
-            append("{\"context\":{\"client\":{\"clientName\":\"WEB_REMIX\",")
-            append("\"clientVersion\":\"1.20240122.01.00\",\"hl\":\"es\",\"gl\":\"MX\"}},")
-            append("\"browseId\":\"")
-            append(browseId)
-            append("\"")
-            if (!params.isNullOrBlank()) {
-                append(",\"params\":\"")
-                append(params)
-                append("\"")
+        // Body con JSONObject (nunca concatenado a mano: un
+        // browseId/params/token con comillas rompería el JSON).
+        val bodyObj = JSONObject().apply {
+            put("context", JSONObject().apply {
+                put("client", JSONObject().apply {
+                    put("clientName", "WEB_REMIX")
+                    put("clientVersion", "1.20240122.01.00")
+                    put("hl", "es")
+                    put("gl", "MX")
+                })
+            })
+            put("browseId", browseId)
+            if (!params.isNullOrBlank()) put("params", params)
+            if (!continuation.isNullOrBlank()) {
+                put("continuation", continuation)
             }
-            append("}")
         }
-        AppLog.logAction(context, "ytmusic browse: $browseId")
+        AppLog.logAction(
+            context,
+            "ytmusic browse: $browseId" +
+                if (continuation.isNullOrBlank()) "" else " (continuación)"
+        )
         val connection = (url.openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
             connectTimeout = 15000
@@ -1123,7 +1850,9 @@ class YoutubeDlRepository(
             setRequestProperty("Referer", "https://music.youtube.com/")
         }
         try {
-            connection.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+            connection.outputStream.use {
+                it.write(bodyObj.toString().toByteArray(Charsets.UTF_8))
+            }
             if (connection.responseCode != HttpURLConnection.HTTP_OK) {
                 AppLog.logAction(
                     context,
@@ -1209,20 +1938,90 @@ class YoutubeDlRepository(
         }
     }
 
-    // Un item de sección de YT Music: canción (watchEndpoint.videoId) o
-    // playlist/álbum/artista (browseEndpoint). Devuelve null si no trae
-    // nada útil (título vacío y sin video ni browseId).
-    private fun parseYtmusicItem(wrapper: JSONObject): MediaItem? {
+    // Un item de YouTube Music (5.5): canción/video (watchEndpoint)
+    // o álbum/playlist/artista/perfil (browseEndpoint), con la
+    // insignia E SOLO si el renderer trae MUSIC_EXPLICIT_BADGE,
+    // tipo real por pageType, y enlaces de artista/álbum sacados
+    // de los runs del subtítulo. Nunca se inventa la E.
+    private data class YtmRun(
+        val text: String,
+        val browseId: String? = null,
+        val browseParams: String? = null,
+        val pageType: String? = null,
+        val videoId: String? = null
+    )
+
+    private fun browseEndpointInfo(endpoint: JSONObject?): YtmRun {
+        val browse = endpoint?.optJSONObject("browseEndpoint")
+        val pageType = browse
+            ?.optJSONObject("browseEndpointContextSupportedConfigs")
+            ?.optJSONObject("browseEndpointContextMusicConfig")
+            ?.optString("pageType")?.takeIf { it.isNotBlank() }
+        return YtmRun(
+            text = "",
+            browseId = browse?.optString("browseId")?.takeIf { it.isNotBlank() },
+            browseParams = browse?.optString("params")?.takeIf { it.isNotBlank() },
+            pageType = pageType,
+            videoId = endpoint?.optJSONObject("watchEndpoint")
+                ?.optString("videoId")?.takeIf { it.isNotBlank() }
+        )
+    }
+
+    private fun ytmRuns(obj: JSONObject?): List<YtmRun> {
+        val runs = obj?.optJSONArray("runs") ?: return emptyList()
+        val out = mutableListOf<YtmRun>()
+        for (i in 0 until runs.length()) {
+            val run = runs.optJSONObject(i) ?: continue
+            val info = browseEndpointInfo(run.optJSONObject("navigationEndpoint"))
+            out += info.copy(text = run.optString("text", ""))
+        }
+        return out
+    }
+
+    private fun hasExplicitBadge(node: Any?): Boolean {
+        when (node) {
+            is JSONObject -> {
+                if (node.optString("iconType") == "MUSIC_EXPLICIT_BADGE") {
+                    return true
+                }
+                val label = node.optJSONObject("accessibilityData")
+                    ?.optString("label").orEmpty()
+                if (label.contains("explícito", ignoreCase = true) ||
+                    label.contains("explicit", ignoreCase = true)
+                ) {
+                    return true
+                }
+                val keys = node.keys()
+                while (keys.hasNext()) {
+                    if (hasExplicitBadge(node.opt(keys.next()))) return true
+                }
+            }
+            is JSONArray -> {
+                for (i in 0 until node.length()) {
+                    if (hasExplicitBadge(node.opt(i))) return true
+                }
+            }
+        }
+        return false
+    }
+
+    private fun parseYtmusicItem(
+        wrapper: JSONObject,
+        forcedKind: String? = null
+    ): MediaItem? {
         wrapper.optJSONObject("musicTwoRowItemRenderer")?.let { r ->
-            val title = runsText(r.optJSONObject("title"))
-            val channel = runsText(r.optJSONObject("subtitle"))
-            val nav = r.optJSONObject("navigationEndpoint")
-            val videoId = nav?.optJSONObject("watchEndpoint")?.optString("videoId")
-            val browse = nav?.optJSONObject("browseEndpoint")
+            val nav = browseEndpointInfo(r.optJSONObject("navigationEndpoint"))
             return buildYtmusicItem(
-                title, channel, videoId,
-                browse?.optString("browseId"), browse?.optString("params"),
-                thumbnailsOf(r, "thumbnailRenderer")
+                title = runsText(r.optJSONObject("title")),
+                subtitleRuns = ytmRuns(r.optJSONObject("subtitle")),
+                videoId = nav.videoId,
+                browseId = nav.browseId,
+                browseParams = nav.browseParams,
+                pageType = nav.pageType,
+                thumbnailUrl = thumbnailsOf(r, "thumbnailRenderer"),
+                explicit = hasExplicitBadge(r),
+                durationSeconds = 0L,
+                forcedKind = forcedKind
             )
         }
         wrapper.optJSONObject("musicResponsiveListItemRenderer")?.let { r ->
@@ -1231,11 +2030,10 @@ class YoutubeDlRepository(
                 ?.optJSONObject("musicResponsiveListItemFlexColumnRenderer")
             val col1 = columns?.optJSONObject(1)
                 ?.optJSONObject("musicResponsiveListItemFlexColumnRenderer")
-            val title = runsText(col0?.optJSONObject("text"))
-            val channel = runsText(col1?.optJSONObject("text"))
-            var videoId = col0?.optJSONObject("text")?.optJSONArray("runs")?.optJSONObject(0)
-                ?.optJSONObject("navigationEndpoint")
-                ?.optJSONObject("watchEndpoint")?.optString("videoId")
+            val titleRuns = ytmRuns(col0?.optJSONObject("text"))
+            val nav = browseEndpointInfo(r.optJSONObject("navigationEndpoint"))
+            var videoId = nav.videoId
+                ?: titleRuns.firstOrNull { it.videoId != null }?.videoId
             if (videoId.isNullOrBlank()) {
                 videoId = r.optJSONObject("overlay")
                     ?.optJSONObject("musicItemThumbnailOverlayRenderer")
@@ -1243,12 +2041,42 @@ class YoutubeDlRepository(
                     ?.optJSONObject("musicPlayButtonRenderer")
                     ?.optJSONObject("playNavigationEndpoint")
                     ?.optJSONObject("watchEndpoint")?.optString("videoId")
+                    ?.takeIf { it.isNotBlank() }
             }
-            val browse = r.optJSONObject("navigationEndpoint")?.optJSONObject("browseEndpoint")
+            val browseId = nav.browseId
+                ?: titleRuns.firstOrNull { it.browseId != null }?.browseId
+            val browseParams = nav.browseParams
+                ?: titleRuns.firstOrNull { it.browseId != null }?.browseParams
+            val pageType = nav.pageType
+                ?: titleRuns.firstOrNull { it.browseId != null }?.pageType
+            // Duración en columna fija (álbum/playlist) si viene.
+            var duration = 0L
+            val fixed = r.optJSONArray("fixedColumns")
+            if (fixed != null) {
+                for (i in 0 until fixed.length()) {
+                    val text = runsText(
+                        fixed.optJSONObject(i)
+                            ?.optJSONObject("musicResponsiveListItemFixedColumnRenderer")
+                            ?.optJSONObject("text")
+                    )
+                    val parsed = parseLengthText(text)
+                    if (parsed > 0L && text.contains(":")) {
+                        duration = parsed
+                        break
+                    }
+                }
+            }
             return buildYtmusicItem(
-                title, channel, videoId,
-                browse?.optString("browseId"), browse?.optString("params"),
-                thumbnailsOf(r, "thumbnail")
+                title = runsText(col0?.optJSONObject("text")),
+                subtitleRuns = ytmRuns(col1?.optJSONObject("text")),
+                videoId = videoId,
+                browseId = browseId,
+                browseParams = browseParams,
+                pageType = pageType,
+                thumbnailUrl = thumbnailsOf(r, "thumbnail"),
+                explicit = hasExplicitBadge(r),
+                durationSeconds = duration,
+                forcedKind = forcedKind
             )
         }
         return null
@@ -1256,32 +2084,145 @@ class YoutubeDlRepository(
 
     private fun buildYtmusicItem(
         title: String,
-        channel: String,
+        subtitleRuns: List<YtmRun>,
         videoId: String?,
         browseId: String?,
         browseParams: String?,
-        thumbnailUrl: String
+        pageType: String?,
+        thumbnailUrl: String,
+        explicit: Boolean,
+        durationSeconds: Long,
+        forcedKind: String?
     ): MediaItem? {
-        if (title.isBlank() && videoId.isNullOrBlank() && browseId.isNullOrBlank()) return null
+        if (title.isBlank() && videoId.isNullOrBlank() && browseId.isNullOrBlank()) {
+            return null
+        }
+        val subtitle = subtitleRuns.joinToString("") { it.text }.trim()
+        val parts = subtitle.split(" • ").map { it.trim() }
+            .filter { it.isNotEmpty() }
+        val firstPart = parts.firstOrNull().orEmpty()
+        val year = Regex("""\b(19|20)\d{2}\b""").find(subtitle)
+            ?.value?.toIntOrNull()
+        var duration = durationSeconds
+        if (duration <= 0L) {
+            val durationPart = parts.lastOrNull {
+                it.matches(Regex("""\d{1,2}:\d{2}(:\d{2})?"""))
+            }
+            if (durationPart != null) duration = parseLengthText(durationPart)
+        }
+
+        val kind = when {
+            !videoId.isNullOrBlank() -> when {
+                forcedKind == "video" || firstPart == "Video" -> "video"
+                else -> "song"
+            }
+            pageType == "MUSIC_PAGE_TYPE_ARTIST" -> "artist"
+            pageType == "MUSIC_PAGE_TYPE_USER_CHANNEL" -> "profile"
+            pageType == "MUSIC_PAGE_TYPE_ALBUM" -> when (firstPart) {
+                "Single", "Sencillo" -> "single"
+                "EP" -> "ep"
+                else -> "album"
+            }
+            pageType == "MUSIC_PAGE_TYPE_PLAYLIST" -> "playlist"
+            browseId?.startsWith("MPRE") == true -> when (firstPart) {
+                "Single", "Sencillo" -> "single"
+                "EP" -> "ep"
+                else -> "album"
+            }
+            browseId?.startsWith("VL") == true ||
+                browseId?.startsWith("PL") == true -> "playlist"
+            firstPart == "Artista" -> "artist"
+            firstPart == "Álbum" -> "album"
+            firstPart == "Single" || firstPart == "Sencillo" -> "single"
+            firstPart == "EP" -> "ep"
+            firstPart.startsWith("Lista") -> "playlist"
+            browseId?.startsWith("UC") == true -> "profile"
+            else -> forcedKind ?: "playlist"
+        }
+
+        val artistRun = subtitleRuns.firstOrNull {
+            it.pageType == "MUSIC_PAGE_TYPE_ARTIST" && it.browseId != null
+        }
+        val albumRun = subtitleRuns.firstOrNull {
+            it.pageType == "MUSIC_PAGE_TYPE_ALBUM" && it.browseId != null
+        }
+        val typeWords = setOf(
+            "Canción", "Song", "Video", "Álbum", "Album", "Single",
+            "Sencillo", "EP", "Lista de reproducción", "Lista",
+            "Playlist", "Artista", "Artist", "Perfil", "Profile"
+        )
+        val meaningfulParts = parts.filter { part ->
+            part !in typeWords &&
+                !part.matches(Regex("""\d{1,2}:\d{2}(:\d{2})?""")) &&
+                !part.matches(Regex("""(19|20)\d{2}""")) &&
+                !part.contains("oyentes mensuales", ignoreCase = true) &&
+                !part.contains("usuarios mensuales", ignoreCase = true) &&
+                !part.contains("monthly listeners", ignoreCase = true) &&
+                !part.contains("visualizaciones", ignoreCase = true) &&
+                !part.contains("views", ignoreCase = true)
+        }
+        val channel = when {
+            artistRun != null -> artistRun.text.trim()
+            kind == "artist" || kind == "profile" ->
+                parts.drop(1).joinToString(" • ").ifBlank { subtitle }
+            else -> meaningfulParts.firstOrNull().orEmpty()
+        }
+        val albumTitle = when {
+            albumRun != null -> albumRun.text.trim()
+            (kind == "song" || kind == "video") &&
+                meaningfulParts.size >= 2 -> meaningfulParts[1]
+            else -> null
+        }
+
         return if (!videoId.isNullOrBlank()) {
             MediaItem(
                 id = videoId,
                 title = title,
                 channel = channel,
-                durationSeconds = 0L,
+                durationSeconds = duration,
                 thumbnailUrl = thumbnailUrl,
-                webpageUrl = "https://music.youtube.com/watch?v=$videoId"
+                webpageUrl = "https://music.youtube.com/watch?v=$videoId",
+                explicit = explicit,
+                kind = kind,
+                pageType = pageType,
+                artistBrowseId = artistRun?.browseId,
+                albumBrowseId = albumRun?.browseId,
+                albumTitle = albumTitle,
+                year = year,
+                subtitle = subtitle.ifBlank { null },
+                isVideo = kind == "video"
             )
         } else if (!browseId.isNullOrBlank()) {
+            val webpageUrl = when (kind) {
+                "playlist" -> "https://music.youtube.com/playlist?list=" +
+                    browseId.removePrefix("VL")
+                else -> "https://music.youtube.com/browse/$browseId"
+            }
             MediaItem(
                 id = browseId,
                 title = title,
                 channel = channel,
-                durationSeconds = 0L,
+                durationSeconds = duration,
                 thumbnailUrl = thumbnailUrl,
-                webpageUrl = "https://music.youtube.com/playlist?list=$browseId",
+                webpageUrl = webpageUrl,
                 browseId = browseId,
-                browseParams = browseParams
+                browseParams = browseParams,
+                explicit = explicit,
+                kind = kind,
+                pageType = pageType,
+                artistBrowseId = artistRun?.browseId,
+                albumBrowseId = if (kind in setOf("album", "single", "ep")) {
+                    browseId
+                } else {
+                    albumRun?.browseId
+                },
+                albumTitle = if (kind in setOf("album", "single", "ep")) {
+                    title
+                } else {
+                    albumTitle
+                },
+                year = year,
+                subtitle = subtitle.ifBlank { null }
             )
         } else {
             null
@@ -2692,8 +3633,18 @@ class YoutubeDlRepository(
         // con él solo vuelven filas de artista. Verificado 2026-12-07
         // contra music.youtube.com (buscar "Los Tucanes de Tijuana"
         // devuelve primero Chalino Sánchez, UC5wwVhsK9j26eewBHAucumw).
+        // Filtros verificados en vivo el 2026-12-11. El anterior
+        // "de artistas" era en realidad el de canciones.
+        const val YTMUSIC_SONGS_SEARCH_PARAMS =
+            "EgWKAQIIAWoKEAkQBRAKEAMQBA%3D%3D"
+        const val YTMUSIC_VIDEOS_SEARCH_PARAMS =
+            "EgWKAQIQAWoKEAkQChAFEAMQBA%3D%3D"
+        const val YTMUSIC_ALBUMS_SEARCH_PARAMS =
+            "EgWKAQIYAWoKEAkQChAFEAMQBA%3D%3D"
+        const val YTMUSIC_PLAYLISTS_SEARCH_PARAMS =
+            "EgWKAQIoAWoKEAkQChAFEAMQBA%3D%3D"
         const val YTMUSIC_ARTIST_SEARCH_PARAMS =
-            "EgWKAQIIAWoSEAMQBBAJEAiQCQg%3D%3D"
+            "EgWKAQIgAWoKEAkQChAFEAMQBA%3D%3D"
         val VERSION_WORDS = setOf(
             "live", "remix", "remixed", "mix", "acoustic", "unplugged",
             "instrumental", "karaoke", "cappella", "acapella", "demo", "edit",

@@ -10,10 +10,12 @@ import '../../core/l10n/app_strings.dart';
 import '../../core/models/media.dart';
 import '../../core/providers/providers.dart';
 import '../../widgets/bottom_clearance.dart';
+import '../../core/theme/mornye_tokens.dart';
+import '../../widgets/cover_hero.dart';
 import '../../widgets/cover_image.dart';
 import '../../widgets/mornye_chrome.dart';
-import '../../widgets/mornye_menu.dart';
-import '../../widgets/song_download_button.dart';
+import '../../widgets/song_actions.dart';
+import '../../widgets/song_row.dart';
 import '../downloads/deezer_client.dart';
 import '../downloads/download_sheet.dart';
 
@@ -74,7 +76,7 @@ class SearchScreen extends ConsumerStatefulWidget {
 class _SearchScreenState extends ConsumerState<SearchScreen> {
   final TextEditingController _controller = TextEditingController();
   final FocusNode _focusNode = FocusNode();
-  List<MediaItem> _results = <MediaItem>[];
+  CategorizedSearchResults _results = const CategorizedSearchResults();
   bool _searching = false;
   bool _searched = false;
   String? _error;
@@ -124,8 +126,11 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
       // `deezer:` y NO se reproducen: el tap abre la descarga). El
       // pre-buffer es solo para YouTube.
       final results = _source == 'deezer'
-          ? await DeezerClient(strings: context.s).search(query)
-          : await host.searchYtmusic(query);
+          ? CategorizedSearchResults(
+              songs: await DeezerClient(strings: context.s)
+                  .search(query, limit: 40),
+            )
+          : await host.searchYtmusicCategorized(query, limit: 40);
       if (!mounted) return;
       setState(() {
         _results = results;
@@ -147,7 +152,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     } catch (e) {
       if (!mounted) return;
       setState(() {
-        _results = <MediaItem>[];
+        _results = const CategorizedSearchResults();
         _searching = false;
         _error = e.toString();
       });
@@ -161,7 +166,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
       ref.read(hostChannelProvider).prebufferVisible(const <MediaItem>[]),
     );
     setState(() {
-      _results = <MediaItem>[];
+      _results = const CategorizedSearchResults();
       _searched = false;
       _error = null;
       _filter = 'all';
@@ -174,36 +179,62 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     unawaited(_submit());
   }
 
-  List<MediaItem> get _songs =>
-      _results.where((item) => item.browseId == null).toList();
+  List<MediaItem> get _songs => _results.songs;
+  List<MediaItem> get _videos => _results.videos;
+  List<MediaItem> get _albums => _results.albums;
+  List<MediaItem> get _playlists => _results.playlists;
+  // Solo artistas registrados: el host filtra por página de artista
+  // y el modelo vuelve a filtrar al parsear (5.5).
+  List<MediaItem> get _artists =>
+      _results.artists.where((item) => item.isArtist).toList();
 
-  List<MediaItem> get _collections =>
-      _results.where((item) => item.browseId != null).toList();
-
-  List<MediaItem> get _visibleSongs =>
-      _filter == 'collections' ? const <MediaItem>[] : _songs;
-
-  List<MediaItem> get _visibleCollections =>
-      _filter == 'songs' ? const <MediaItem>[] : _collections;
-
-  void _play(MediaItem item) {
-    // Deezer (fase 4.0): el resultado no se reproduce (el audio
-    // completo no está en la API pública): el tap abre la hoja de
-    // descarga y el audio se baja de YouTube vía yt-dlp.
-    if (item.id.startsWith('deezer:')) {
-      showDownloadSheet(context, ref, track: item);
-      return;
-    }
-    ref
-        .read(hostChannelProvider)
-        .playStream(item, isVideo: item.isVideo, fromSearch: true);
+  void _open(MediaItem item, {String? heroTag, double? heroFromRadius}) {
+    openMediaItem(
+      context,
+      ref,
+      item,
+      queue: _songs,
+      fromSearch: true,
+      heroTag: heroTag,
+      heroFromRadius: heroFromRadius,
+    );
   }
 
-  void _openCollection(MediaItem item) {
-    // Una playlist/álbum/artista (browseId) no es una rola: todavía no
-    // hay pantalla de lista (fase 6).
-    ScaffoldMessenger.of(context)
-        .showSnackBar(SnackBar(content: Text(context.s.listsOpenElsewhere)));
+  Widget _songSliver(List<MediaItem> items) {
+    return SliverList.builder(
+      itemCount: items.length,
+      itemBuilder: (context, index) {
+        final item = items[index];
+        return SongRow(
+          key: ValueKey('search-song-${item.id}-$index'),
+          item: item,
+          queue: _songs,
+          onTap: () => _open(item),
+          onDownload: (downloadItem) =>
+              showDownloadSheet(context, ref, track: downloadItem),
+        );
+      },
+    );
+  }
+
+  Widget _collectionSliver(List<MediaItem> items, String origin) {
+    return SliverList.builder(
+      itemCount: items.length,
+      itemBuilder: (context, index) {
+        final item = items[index];
+        final heroTag = coverHeroTag('$origin:$index', item);
+        return _CollectionSearchRow(
+          key: ValueKey('search-collection-${item.browseId}-$index'),
+          item: item,
+          heroTag: heroTag,
+          onTap: () => _open(
+            item,
+            heroTag: heroTag,
+            heroFromRadius: item.isArtist ? 26 : 8,
+          ),
+        );
+      },
+    );
   }
 
   @override
@@ -238,10 +269,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                 context.s.search,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: theme.textTheme.titleLarge?.copyWith(
-                  fontSize: 28,
-                  fontWeight: FontWeight.w700,
-                  letterSpacing: -0.7,
+                style: PocoyiDesign.tabTitle.copyWith(
                   color: theme.colorScheme.onSurface,
                 ),
               ),
@@ -456,75 +484,75 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                 scrollDirection: Axis.horizontal,
                 child: Row(
                   children: <Widget>[
-                    MornyeFilterChip(
-                      label: context.s.all,
-                      selected: _filter == 'all',
-                      onTap: () {
-                        HapticFeedback.selectionClick();
-                        setState(() => _filter = 'all');
-                      },
-                    ),
-                    const SizedBox(width: 8),
-                    MornyeFilterChip(
-                      label: context.s.songs,
-                      selected: _filter == 'songs',
-                      onTap: () {
-                        HapticFeedback.selectionClick();
-                        setState(() => _filter = 'songs');
-                      },
-                    ),
-                    const SizedBox(width: 8),
-                    MornyeFilterChip(
-                      label: context.s.collections,
-                      selected: _filter == 'collections',
-                      onTap: () {
-                        HapticFeedback.selectionClick();
-                        setState(() => _filter = 'collections');
-                      },
-                    ),
+                    for (final chip in <({String id, String label})>[
+                      (id: 'all', label: context.s.all),
+                      (id: 'songs', label: context.s.songs),
+                      (id: 'albums', label: context.s.albums),
+                      (id: 'artists', label: context.s.artists),
+                      (id: 'playlists', label: context.s.playlists),
+                      if (_videos.isNotEmpty)
+                        (id: 'videos', label: context.s.videos),
+                    ]) ...<Widget>[
+                      MornyeFilterChip(
+                        label: chip.label,
+                        selected: _filter == chip.id,
+                        onTap: () {
+                          HapticFeedback.selectionClick();
+                          setState(() => _filter = chip.id);
+                        },
+                      ),
+                      const SizedBox(width: 8),
+                    ],
                   ],
                 ),
               ),
             ),
           ),
-          if (_visibleCollections.isNotEmpty) ...<Widget>[
+          // Vista general (5.5): Artistas muestra 3 + "Ver todos";
+          // Ver todos lleva a la sección de artistas completa.
+          if ((_filter == 'all' || _filter == 'artists') &&
+              _artists.isNotEmpty) ...<Widget>[
             SliverToBoxAdapter(
-              child: _ResultSectionHeader(title: context.s.listsAlbumsArtists),
+              child: _ResultSectionHeader(
+                title: context.s.artists,
+                trailingLabel: _filter == 'all' && _artists.length > 3
+                    ? context.s.viewAll
+                    : null,
+                onTrailingTap: () => setState(() => _filter = 'artists'),
+              ),
             ),
-            SliverList(
-              delegate: SliverChildBuilderDelegate((context, index) {
-                final item = _visibleCollections[index];
-                return _SearchRow(
-                  item: item,
-                  isCollection: true,
-                  onTap: () => _openCollection(item),
-                );
-              }, childCount: _visibleCollections.length),
+            _collectionSliver(
+              _filter == 'all' ? _artists.take(3).toList() : _artists,
+              'search-artists',
             ),
           ],
-          if (_visibleSongs.isNotEmpty) ...<Widget>[
+          if ((_filter == 'all' || _filter == 'songs') &&
+              _songs.isNotEmpty) ...<Widget>[
             SliverToBoxAdapter(
               child: _ResultSectionHeader(title: context.s.songs),
             ),
-            SliverList(
-              delegate: SliverChildBuilderDelegate((context, index) {
-                final item = _visibleSongs[index];
-                return _SearchRow(
-                  item: item,
-                  isCollection: false,
-                  onTap: () => _play(item),
-                  onLongPress: (anchor) => showSongContextMenu(
-                    context,
-                    ref,
-                    item,
-                    anchor: anchor,
-                    queue: _visibleSongs,
-                    onDownload: (downloadItem) =>
-                        showDownloadSheet(context, ref, track: downloadItem),
-                  ),
-                );
-              }, childCount: _visibleSongs.length),
+            _songSliver(_songs),
+          ],
+          if ((_filter == 'all' || _filter == 'albums') &&
+              _albums.isNotEmpty) ...<Widget>[
+            SliverToBoxAdapter(
+              child: _ResultSectionHeader(title: context.s.albums),
             ),
+            _collectionSliver(_albums, 'search-albums'),
+          ],
+          if ((_filter == 'all' || _filter == 'playlists') &&
+              _playlists.isNotEmpty) ...<Widget>[
+            SliverToBoxAdapter(
+              child: _ResultSectionHeader(title: context.s.playlists),
+            ),
+            _collectionSliver(_playlists, 'search-playlists'),
+          ],
+          if ((_filter == 'all' || _filter == 'videos') &&
+              _videos.isNotEmpty) ...<Widget>[
+            SliverToBoxAdapter(
+              child: _ResultSectionHeader(title: context.s.videos),
+            ),
+            _songSliver(_videos),
           ],
           // 4.2: 16 de respiro + el despeje del cromo real dentro
           // de la deslizada: la última rola puede subir por encima
@@ -584,24 +612,52 @@ class _RecentSearchRow extends StatelessWidget {
 /// Encabezado de sección de resultados (Mornye `_HomeSection`):
 /// `titleMedium` w600, padding `fromLTRB(20, 16, 20, 12)`.
 class _ResultSectionHeader extends StatelessWidget {
-  const _ResultSectionHeader({required this.title});
+  const _ResultSectionHeader({
+    required this.title,
+    this.trailingLabel,
+    this.onTrailingTap,
+  });
 
   final String title;
+  final String? trailingLabel;
+  final VoidCallback? onTrailingTap;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     return Padding(
       padding: const EdgeInsets.fromLTRB(20, 16, 20, 12),
-      child: Semantics(
-        header: true,
-        child: Text(
-          title,
-          style: theme.textTheme.titleMedium?.copyWith(
-            color: theme.colorScheme.onSurface,
-            fontWeight: FontWeight.w600,
+      child: Row(
+        children: <Widget>[
+          Expanded(
+            child: Semantics(
+              header: true,
+              child: Text(
+                title,
+                style: const TextStyle(
+                  fontSize: 20,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: -0.3,
+                ),
+              ),
+            ),
           ),
-        ),
+          if (trailingLabel != null)
+            GestureDetector(
+              onTap: () {
+                HapticFeedback.selectionClick();
+                onTrailingTap?.call();
+              },
+              child: Text(
+                trailingLabel!,
+                style: TextStyle(
+                  fontSize: 15,
+                  fontWeight: FontWeight.w600,
+                  color: theme.colorScheme.primary,
+                ),
+              ),
+            ),
+        ],
       ),
     );
   }
@@ -712,71 +768,123 @@ class _SearchSkeleton extends StatelessWidget {
   }
 }
 
-/// Una fila de resultado: portada 48 radio 8, título 16, subtítulo 14
-/// `onSurfaceVariant`, alineada al margen de página 20. Las rolas
-/// llevan el botón de descarga VISIBLE a la derecha (4.1: antes solo
-/// el "•••" que escondía Descargar en un menú, y el usuario no lo
-/// encontraba); el long-press sigue abriendo el menú contextual. Las
-/// colecciones llevan chevron y se abren en su pantalla (fase 6).
-class _SearchRow extends StatelessWidget {
-  const _SearchRow({
+/// Fila de álbum/playlist/artista en Buscar: portada (redonda si
+/// es artista), título con E si aplica, subtítulo real y menú de
+/// tres puntos de colección.
+class _CollectionSearchRow extends ConsumerWidget {
+  const _CollectionSearchRow({
+    super.key,
     required this.item,
-    required this.isCollection,
     required this.onTap,
-    this.onLongPress,
+    required this.heroTag,
   });
 
   final MediaItem item;
-  final bool isCollection;
   final VoidCallback onTap;
-  final void Function(Offset anchor)? onLongPress;
+  final String heroTag;
+
+  String _subtitle(BuildContext context) {
+    if (item.isArtist) {
+      final subtitle = item.subtitle?.trim();
+      return subtitle == null || subtitle.isEmpty ? context.s.artist : subtitle;
+    }
+    final parts = <String>[
+      if (item.isAlbum)
+        item.kind == 'single' ? context.s.single : context.s.album
+      else if (item.isPlaylist)
+        context.s.playlist,
+      if (item.channel.isNotEmpty) item.channel,
+      if (item.year != null) '${item.year}',
+    ];
+    return parts.join(' • ');
+  }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final theme = Theme.of(context);
-    final tile = ListTile(
-      contentPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 4),
-      leading: RepaintBoundary(
-        child: CoverImage.forItem(
-          item,
-          width: 48,
-          height: 48,
-          borderRadius: BorderRadius.circular(8),
-        ),
-      ),
-      title: Text(
-        item.title,
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
-        style: const TextStyle(fontSize: 16),
-      ),
-      subtitle: Text(
-        item.channel,
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
-        style: TextStyle(
-          fontSize: 14,
-          color: theme.colorScheme.onSurfaceVariant,
-        ),
-      ),
-      // 4.1: la descarga se ve en la fila misma (botón directo a la
-      // hoja), no escondida en el "•••" ni en long-press. Las
-      // colecciones siguen con chevron.
-      trailing: isCollection
-          ? Icon(
-              CupertinoIcons.chevron_right,
-              size: 18,
-              color: theme.colorScheme.onSurfaceVariant.withValues(alpha: 0.6),
-            )
-          : item.isDownloadable
-          ? SongDownloadButton(item: item)
-          : null,
-      onTap: onTap,
-    );
-    if (isCollection || onLongPress == null) return tile;
     return GestureDetector(
-      onLongPressStart: (details) => onLongPress!(details.globalPosition),
-      child: tile,
+      onLongPressStart: (details) => showCollectionContextMenu(
+        context,
+        ref,
+        item,
+        anchor: details.globalPosition,
+      ),
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          onTap: () {
+            HapticFeedback.selectionClick();
+            onTap();
+          },
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 6),
+            child: Row(
+              children: <Widget>[
+                RepaintBoundary(
+                  child: CoverHero(
+                    tag: heroTag,
+                    radius: item.isArtist ? 26 : 8,
+                    otherRadius: item.isArtist ? 0 : 16,
+                    imageUrl: item.thumbnailUrl,
+                    child: CoverImage.forItem(
+                      item,
+                      width: 52,
+                      height: 52,
+                      borderRadius: BorderRadius.circular(
+                        item.isArtist ? 26 : 8,
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      ExplicitTitle(
+                        title: item.title,
+                        explicit: item.explicit,
+                        style: const TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                      Text(
+                        _subtitle(context),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 14,
+                          color: theme.colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                Builder(
+                  builder: (buttonContext) => IconButton(
+                    icon: const Icon(CupertinoIcons.ellipsis, size: 22),
+                    tooltip: context.s.moreOptions,
+                    onPressed: () {
+                      final box = buttonContext.findRenderObject();
+                      final anchor = box is RenderBox
+                          ? box.localToGlobal(box.size.center(Offset.zero))
+                          : Offset(MediaQuery.sizeOf(context).width - 32, 160);
+                      showCollectionContextMenu(
+                        context,
+                        ref,
+                        item,
+                        anchor: anchor,
+                      );
+                    },
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
     );
   }
 }

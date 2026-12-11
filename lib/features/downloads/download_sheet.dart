@@ -11,6 +11,7 @@ import '../../core/settings/app_settings.dart';
 import '../../core/providers/providers.dart';
 import '../../widgets/cover_image.dart';
 import '../../widgets/mornye_sheet.dart';
+import '../../widgets/song_row.dart';
 
 /// Hoja de descarga estilo Mornye (`DownloadServicePicker`,
 /// `download_service_picker.dart` en el clon de Mornye).
@@ -41,6 +42,7 @@ Future<void> showDownloadSheet(
   required MediaItem track,
   List<MediaItem>? albumTracks,
   String? albumTitle,
+  bool collectionExplicit = false,
 }) {
   final tracks = albumTracks != null && albumTracks.isNotEmpty
       ? albumTracks
@@ -48,17 +50,26 @@ Future<void> showDownloadSheet(
   return showMornyeSheet<void>(
     context,
     glassEnabled: ref.read(glassActuallyEnabledProvider),
-    child: _DownloadSheet(tracks: tracks, title: albumTitle ?? track.title),
+    child: _DownloadSheet(
+      tracks: tracks,
+      title: albumTitle ?? track.title,
+      collectionExplicit: collectionExplicit,
+    ),
   );
 }
 
 enum _Mode { audio, video }
 
 class _DownloadSheet extends ConsumerStatefulWidget {
-  const _DownloadSheet({required this.tracks, required this.title});
+  const _DownloadSheet({
+    required this.tracks,
+    required this.title,
+    this.collectionExplicit = false,
+  });
 
   final List<MediaItem> tracks;
   final String title;
+  final bool collectionExplicit;
 
   @override
   ConsumerState<_DownloadSheet> createState() => _DownloadSheetState();
@@ -223,6 +234,9 @@ class _DownloadSheetState extends ConsumerState<_DownloadSheet> {
               artistName: first.channel,
               coverUrl: first.thumbnailUrl,
               videoId: first.id,
+              explicit: widget.tracks.length == 1
+                  ? first.explicit
+                  : widget.collectionExplicit,
             ),
             Divider(
               height: 1,
@@ -453,6 +467,7 @@ class _TrackInfoHeader extends StatelessWidget {
     required this.artistName,
     required this.coverUrl,
     this.videoId,
+    this.explicit = false,
   });
 
   final String countLabel;
@@ -462,6 +477,7 @@ class _TrackInfoHeader extends StatelessWidget {
 
   /// VideoId para el fallback de portada de YouTube (4.1).
   final String? videoId;
+  final bool explicit;
 
   @override
   Widget build(BuildContext context) {
@@ -492,10 +508,9 @@ class _TrackInfoHeader extends StatelessWidget {
                   ),
                 ),
                 const SizedBox(height: 2),
-                Text(
-                  title,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
+                ExplicitTitle(
+                  title: title,
+                  explicit: explicit,
                   style: theme.textTheme.bodyMedium?.copyWith(
                     color: theme.colorScheme.onSurfaceVariant,
                   ),

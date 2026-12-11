@@ -64,7 +64,17 @@ void main() {
             GlobalWidgetsLocalizations.delegate,
           ],
           theme: PocoyiTheme.dark,
-          home: const Scaffold(body: DownloadsScreen()),
+          // 5.5: Biblioteca (raíz) y Descargas (página aparte en la
+          // misma rama) montadas a la vez: ambas deben actualizarse
+          // en vivo con la misma emisión.
+          home: const Scaffold(
+            body: Column(
+              children: <Widget>[
+                Expanded(child: DownloadsScreen()),
+                Expanded(child: DownloadsPage()),
+              ],
+            ),
+          ),
         ),
       ),
     );

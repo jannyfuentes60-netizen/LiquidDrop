@@ -13,6 +13,7 @@ import '../../core/theme/mornye_tokens.dart';
 import '../../widgets/cover_image.dart';
 import '../../widgets/mornye_menu.dart';
 import '../../widgets/mornye_sheet.dart';
+import '../../widgets/song_actions.dart';
 import '../downloads/download_sheet.dart';
 import 'artwork_mesh.dart';
 import 'audio_info_sheet.dart';
@@ -268,12 +269,22 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
         child: AnimatedBuilder(
           animation: _dragAnim,
           builder: (context, child) {
+            // 5.5: la hoja se mueve SÓLIDA sobre el contenido de la
+            // app (ruta no opaca): sin desvanecerla a fantasma ni
+            // fondo negro detrás del arrastre, como Mornye.
             return Transform.translate(
               offset: Offset(0, _dragAnim.value),
-              child: Opacity(
-                opacity: (1 - _dragAnim.value / 600).clamp(0.0, 1.0),
-                child: child,
-              ),
+              // Al bajar, la hoja muestra sus esquinas superiores
+              // redondeadas sobre el contenido de atrás; en reposo
+              // va a sangre completa, sin recorte.
+              child: _dragAnim.value > 0.5
+                  ? ClipRRect(
+                      borderRadius: const BorderRadius.vertical(
+                        top: Radius.circular(28),
+                      ),
+                      child: child,
+                    )
+                  : child,
             );
           },
           child: Scaffold(
@@ -765,11 +776,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                           fontWeight: FontWeight.w600,
                           color: Colors.white,
                         ),
-                        // TODO(integración): el host aún no manda el flag
-                        // explícito en el JSON del estado; cuando
-                        // `PlayerState` lo tenga (`explicit`), pásalo aquí
-                        // y el badge E se enciende solo.
-                        explicit: false,
+                        explicit: player.explicit,
                         playing: player.isPlaying,
                       ),
                     ),
@@ -779,7 +786,11 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                           ? () => setState(
                               () => _artistsExpanded = !_artistsExpanded,
                             )
-                          : null,
+                          : () => openArtistForSong(
+                              context,
+                              ref,
+                              _currentItem(player),
+                            ),
                       child: Text(
                         artistText,
                         maxLines: _artistsExpanded ? null : 1,
@@ -827,17 +838,17 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                 child: IconButton(
                   iconSize: iconSize,
                   color: Colors.white,
-                  tooltip: player.isLiked
+                  tooltip: _isFavorite(player)
                       ? context.s.removeFavorite
                       : context.s.favorite,
                   icon: Icon(
-                    player.isLiked
+                    _isFavorite(player)
                         ? CupertinoIcons.star_fill
                         : CupertinoIcons.star,
                   ),
                   onPressed: () {
                     HapticFeedback.lightImpact();
-                    ref.read(hostChannelProvider).toggleLike();
+                    _toggleFavorite(player);
                   },
                 ),
               ),
@@ -870,6 +881,10 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                               'https://music.youtube.com/watch?v=${player.videoId}',
                           durationMs: player.durationMs,
                           isVideo: player.isVideo,
+                          explicit: player.explicit,
+                          artistBrowseId: player.artistBrowseId,
+                          albumBrowseId: player.albumBrowseId,
+                          albumTitle: player.albumTitle,
                         ),
                       );
                     },
@@ -1172,6 +1187,46 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     );
   }
 
+  MediaItem _currentItem(PlayerState player) => MediaItem(
+    id: player.videoId,
+    title: player.title ?? '',
+    channel: player.channel ?? '',
+    thumbnailUrl: player.thumbnailUrl,
+    webpageUrl: player.videoId.isEmpty
+        ? null
+        : 'https://music.youtube.com/watch?v=${player.videoId}',
+    durationMs: player.durationMs,
+    isVideo: player.isVideo,
+    explicit: player.explicit,
+    artistBrowseId: player.artistBrowseId,
+    albumBrowseId: player.albumBrowseId,
+    albumTitle: player.albumTitle,
+  );
+
+  bool _isFavorite(PlayerState player) =>
+      ref.watch(userLibraryProvider).isFavorite(_currentItem(player)) ||
+      player.isLiked;
+
+  bool _isFavoriteRead(PlayerState player) =>
+      ref.read(userLibraryProvider).isFavorite(_currentItem(player)) ||
+      player.isLiked;
+
+  Future<void> _toggleFavorite(PlayerState player) async {
+    final item = _currentItem(player);
+    final library = ref.read(userLibraryProvider.notifier);
+    final wasFavorite = _isFavoriteRead(player);
+    if (ref.read(userLibraryProvider).isFavorite(item) == wasFavorite) {
+      library.toggleFavorite(item);
+    }
+    await ref
+        .read(hostChannelProvider)
+        .setLiked(
+          title: item.title,
+          channel: item.channel,
+          liked: !wasFavorite,
+        );
+  }
+
   /// Menú ⋯ (Mornye `MornyePlayerActionsSheet`): menú contextual de
   /// vidrio ANCLADO al botón (no hoja inferior), denso, con atajos
   /// compactos arriba (Favorito, Compartir) y grupos separados. Solo
@@ -1216,28 +1271,105 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       context,
       anchor: anchor,
       dense: true,
+      width: 320,
       quickActions: <MornyeMenuAction>[
         MornyeMenuAction(
-          icon: player.isLiked ? CupertinoIcons.star_fill : CupertinoIcons.star,
+          icon: CupertinoIcons.arrow_down_circle,
+          label: context.s.download,
+          onPressed: () =>
+              showDownloadSheet(context, ref, track: _currentItem(player)),
+        ),
+        MornyeMenuAction(
+          icon: _isFavoriteRead(player)
+              ? CupertinoIcons.star_fill
+              : CupertinoIcons.star,
           label: context.s.favorite,
-          selected: player.isLiked,
-          onPressed: () => host.toggleLike(),
+          selected: _isFavoriteRead(player),
+          onPressed: () => _toggleFavorite(player),
         ),
         MornyeMenuAction(
           icon: CupertinoIcons.share_solid,
           label: context.s.share,
-          onPressed: () {
-            final link = player.videoId.isNotEmpty
-                ? 'https://music.youtube.com/watch?v=${player.videoId}'
-                : '${player.title ?? ''} - ${player.channel ?? ''}';
-            Clipboard.setData(ClipboardData(text: link));
-            messenger.showSnackBar(
-              SnackBar(content: Text(context.s.linkCopied)),
-            );
-          },
+          onPressed: () => shareMediaItem(context, ref, _currentItem(player)),
         ),
       ],
       groups: <List<MornyeMenuAction>>[
+        <MornyeMenuAction>[
+          MornyeMenuAction(
+            icon: CupertinoIcons.square_stack,
+            label: context.s.goToAlbum,
+            onPressed: () =>
+                openAlbumForSong(context, ref, _currentItem(player)),
+          ),
+          MornyeMenuAction(
+            icon: CupertinoIcons.music_note_list,
+            label: context.s.addToPlaylist,
+            onPressed: () => showAddToPlaylistSheet(context, ref, <MediaItem>[
+              _currentItem(player),
+            ]),
+          ),
+          MornyeMenuAction(
+            icon: CupertinoIcons.heart,
+            label:
+                ref.read(userLibraryProvider).isWishlisted(_currentItem(player))
+                ? context.s.removeFromWishlist
+                : context.s.addToWishlist,
+            onPressed: () async {
+              final added = ref
+                  .read(userLibraryProvider.notifier)
+                  .toggleWishlist(_currentItem(player));
+              messenger.showSnackBar(
+                SnackBar(
+                  content: Text(
+                    added
+                        ? context.s.addedToWishlist
+                        : context.s.removedFromWishlist,
+                  ),
+                ),
+              );
+            },
+          ),
+          MornyeMenuAction(
+            icon: CupertinoIcons.doc_on_doc,
+            label: context.s.copyTrackName,
+            onPressed: () {
+              Clipboard.setData(ClipboardData(text: player.title ?? ''));
+              messenger.showSnackBar(SnackBar(content: Text(context.s.copied)));
+            },
+          ),
+          MornyeMenuAction(
+            icon: CupertinoIcons.mic,
+            label: context.s.goToArtist,
+            onPressed: () =>
+                openArtistForSong(context, ref, _currentItem(player)),
+          ),
+          MornyeMenuAction(
+            icon: CupertinoIcons.doc_on_clipboard,
+            label: context.s.copySongAndArtist,
+            onPressed: () {
+              Clipboard.setData(
+                ClipboardData(
+                  text: '${player.title ?? ''} - ${player.channel ?? ''}',
+                ),
+              );
+              messenger.showSnackBar(SnackBar(content: Text(context.s.copied)));
+            },
+          ),
+          MornyeMenuAction(
+            icon: CupertinoIcons.link,
+            label: context.s.copyLink,
+            onPressed: () async {
+              final link = await resolveYoutubeMusicLink(
+                ref,
+                _currentItem(player),
+              );
+              if (link == null || !mounted) return;
+              final copiedLabel = context.s.linkCopied;
+              await Clipboard.setData(ClipboardData(text: link));
+              messenger.showSnackBar(SnackBar(content: Text(copiedLabel)));
+            },
+          ),
+        ],
         <MornyeMenuAction>[
           MornyeMenuAction(
             icon: CupertinoIcons.info,
@@ -1299,8 +1431,13 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       return;
     }
     final text = lyrics.lines.map((l) => l.text).join('\n');
-    Clipboard.setData(ClipboardData(text: text));
-    messenger.showSnackBar(SnackBar(content: Text(context.s.lyricsCopied)));
+    final copiedLabel = context.s.lyricsCopied;
+    ref.read(hostChannelProvider).shareText(text).then((shared) {
+      if (!shared) {
+        Clipboard.setData(ClipboardData(text: text));
+        messenger.showSnackBar(SnackBar(content: Text(copiedLabel)));
+      }
+    });
   }
 
   Future<void> _showTempoMenu(BuildContext context, PlayerState player) async {

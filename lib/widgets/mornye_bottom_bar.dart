@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:liquid_glass_widgets/liquid_glass_widgets.dart'
     show GlassBackdropGroup;
 
+import '../core/l10n/app_strings.dart';
 import '../core/providers/providers.dart';
 import '../core/providers/runtime_profile_provider.dart';
 import '../core/theme/mornye_motion.dart';
@@ -33,6 +34,16 @@ class MornyeChrome {
   double _up = 0;
 
   bool get collapsed => _collapsed;
+
+  /// Expande a mano (picar la bolita de la sección actual en
+  /// compacto): el menú completo vuelve sin cambiar de sección, y
+  /// al deslizar hacia abajo se hace chiquita otra vez como siempre
+  /// (los acumuladores arrancan de cero).
+  void expand() {
+    _down = 0;
+    _up = 0;
+    _set(false);
+  }
 
   void _set(bool value) {
     if (_collapsed == value) return;
@@ -124,6 +135,7 @@ class MornyeBottomBar extends ConsumerStatefulWidget {
     required this.onHome,
     required this.onSearch,
     required this.glassEnabled,
+    this.onExpand,
   });
 
   final bool collapsed;
@@ -133,6 +145,10 @@ class MornyeBottomBar extends ConsumerStatefulWidget {
   final VoidCallback onHome;
   final VoidCallback onSearch;
   final bool glassEnabled;
+
+  /// Picar la bolita de la sección ACTUAL en compacto: expandir el
+  /// menú completo sin cambiar de sección.
+  final VoidCallback? onExpand;
 
   @override
   ConsumerState<MornyeBottomBar> createState() => _MornyeBottomBarState();
@@ -247,6 +263,20 @@ class _MornyeBottomBarState extends ConsumerState<MornyeBottomBar>
       playerStateProvider.select((state) => state.hasTrack),
     );
     final liquidGlass = ref.watch(mornyeLiquidGlassProvider);
+    // Insignia de Biblioteca (5.5): solo el CONTEO de descargas
+    // activas, con select: los ticks de progreso no reconstruyen
+    // la barra, solo cambia cuando entra/sale una descarga activa.
+    final activeDownloads = ref.watch(
+      downloadsProvider.select(
+        (async) =>
+            async.value
+                ?.where(
+                  (d) => d.status == 'DOWNLOADING' || d.status == 'QUEUED',
+                )
+                .length ??
+            0,
+      ),
+    );
     final contrastBlocked = ref.watch(
       mornyeGlassContrastBlockedProvider(MediaQuery.highContrastOf(context)),
     );
@@ -287,6 +317,40 @@ class _MornyeBottomBarState extends ConsumerState<MornyeBottomBar>
       );
     }
     final player = _player!;
+    // Insignia rosa con el número (captura 5.5), sobre el icono de
+    // Biblioteca. Sin descargas activas no existe.
+    Widget libraryBadge({required double top, required double end}) {
+      if (activeDownloads <= 0) return const SizedBox.shrink();
+      return Positioned(
+        top: top,
+        right: end,
+        child: Semantics(
+          label: context.s.activeDownloadsSemantics(activeDownloads),
+          child: Container(
+            constraints: const BoxConstraints(minWidth: 18, minHeight: 18),
+            padding: const EdgeInsets.symmetric(horizontal: 5),
+            decoration: const BoxDecoration(
+              color: PocoyiDesign.badgeBackground,
+              borderRadius: BorderRadius.all(Radius.circular(9)),
+            ),
+            child: Center(
+              widthFactor: 1,
+              heightFactor: 1,
+              child: Text(
+                '$activeDownloads',
+                style: const TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w700,
+                  color: PocoyiDesign.badgeForeground,
+                  height: 1,
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
     // La pastilla de pestañas, con y sin los iconos que viajan: en
     // reposo la barra pinta su propio icono activo; al plegar, los
     // iconos los llevan los overlays móviles, en las mismas coordenadas.
@@ -327,10 +391,16 @@ class _MornyeBottomBarState extends ConsumerState<MornyeBottomBar>
                     children: <Widget>[
                       Opacity(
                         opacity: hidden.contains(index) ? 0 : 1,
-                        child: Icon(
-                          selected ? dest.activeIcon : dest.icon,
-                          size: MornyeBarSizes.iconSize,
-                          color: color,
+                        child: Stack(
+                          clipBehavior: Clip.none,
+                          children: <Widget>[
+                            Icon(
+                              selected ? dest.activeIcon : dest.icon,
+                              size: MornyeBarSizes.iconSize,
+                              color: color,
+                            ),
+                            if (index == 1) libraryBadge(top: -7, end: -11),
+                          ],
                         ),
                       ),
                       const SizedBox(height: 2),
@@ -380,15 +450,38 @@ class _MornyeBottomBarState extends ConsumerState<MornyeBottomBar>
           color: index == selectedIndex ? accent : inactiveIconColor,
           icon: Opacity(
             opacity: shown ? 1 : 0,
-            child: Icon(
-              leading
-                  ? (leadingSelected ? dest.activeIcon : dest.icon)
-                  : CupertinoIcons.search,
+            child: Stack(
+              clipBehavior: Clip.none,
+              children: <Widget>[
+                Icon(
+                  leading
+                      ? (leadingSelected ? dest.activeIcon : dest.icon)
+                      : CupertinoIcons.search,
+                ),
+                // Compacto: la insignia viaja con el círculo de
+                // Biblioteca cuando es el botón izquierdo.
+                if (leading && index == 1) libraryBadge(top: -7, end: -11),
+              ],
             ),
           ),
-          onPressed: leading
-              ? (leadingIndex == 0 ? onHome : () => onSelected(leadingIndex))
-              : onSearch,
+          onPressed: () {
+            // La bolita de la sección actual ya se ve seleccionada
+            // (Biblioteca en Biblioteca, Inicio en Inicio, Buscar a
+            // la derecha en Buscar): picarla expande el menú
+            // completo. La otra bolita navega como siempre (en
+            // Buscar, la izquierda es Inicio).
+            if (index == selectedIndex && widget.onExpand != null) {
+              widget.onExpand!();
+            } else if (leading) {
+              if (leadingIndex == 0) {
+                onHome();
+              } else {
+                onSelected(leadingIndex);
+              }
+            } else {
+              onSearch();
+            }
+          },
         ),
       );
     }

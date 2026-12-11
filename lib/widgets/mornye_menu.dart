@@ -1,11 +1,7 @@
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import '../core/models/media.dart';
-import '../core/l10n/app_strings.dart';
-import '../core/providers/providers.dart';
 import '../core/theme/mornye_motion.dart';
 import '../core/theme/mornye_tokens.dart';
 import 'mornye_chrome.dart';
@@ -308,9 +304,10 @@ Future<T?> showMornyeContextMenu<T>(
   List<MornyeMenuAction> quickActions = const <MornyeMenuAction>[],
   required List<List<MornyeMenuAction>> groups,
   bool dense = false,
+  double width = 250,
 }) {
   HapticFeedback.lightImpact();
-  const menuWidth = 250.0;
+  final menuWidth = width.clamp(220.0, MediaQuery.sizeOf(context).width - 24);
   // Alto estimado: atajos (~64 + divisor 17) + filas de 44 + divisores
   // + padding vertical 20.
   final rowCount = groups.fold<int>(0, (sum, g) => sum + g.length);
@@ -385,77 +382,5 @@ Future<T?> showMornyeContextMenu<T>(
         );
       },
     ),
-  );
-}
-
-/// Menú contextual de una rola (inicio y buscar): Reproducir y Descargar.
-///
-/// Solo para ítems que son rolas (`browseId == null` y no locales): una
-/// lista/álbum/artista no se reproduce ni se descarga desde aquí (su
-/// pantalla llega en fase 6).
-Future<void> showSongContextMenu(
-  BuildContext context,
-  WidgetRef ref,
-  MediaItem item, {
-  required Offset anchor,
-  List<MediaItem>? queue,
-  // Fase 4.0: qué hacer con "Descargar". Si se pasa, abre la hoja de
-  // descarga (plataforma/formato/calidad); si no, descarga directa
-  // con los valores por defecto (MP3 320 kbps).
-  void Function(MediaItem item)? onDownload,
-}) async {
-  if (item.browseId != null || item.isLocal) return;
-  await showMornyeContextMenu<void>(
-    context,
-    anchor: anchor,
-    groups: <List<MornyeMenuAction>>[
-      <MornyeMenuAction>[
-        MornyeMenuAction(
-          icon: CupertinoIcons.play_fill,
-          label: context.s.play,
-          onPressed: () {
-            ref
-                .read(hostChannelProvider)
-                .playStream(
-                  item,
-                  isVideo: item.isVideo,
-                  queue: queue ?? const <MediaItem>[],
-                );
-          },
-        ),
-        MornyeMenuAction(
-          icon: CupertinoIcons.arrow_down_circle,
-          label: context.s.download,
-          onPressed: () async {
-            final callback = onDownload;
-            if (callback != null) {
-              callback(item);
-              return;
-            }
-            // 4.2: si no arranca, se muestra el motivo real en vez
-            // de afirmar que inició (antes decía "Descarga iniciada"
-            // aunque hubiera fallado).
-            final host = ref.read(hostChannelProvider);
-            final id = await host.startDownload(item);
-            if (id != null) {
-              // 4.3: se encoló: forzar la re-lectura para que la fila
-              // aparezca en Biblioteca/Descargas sin esperar al canal.
-              ref.read(downloadsRefreshProvider.notifier).bump();
-            }
-            if (!context.mounted) return;
-            ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(
-                content: Text(
-                  id != null
-                      ? context.s.downloadStarted
-                      : host.lastStartDownloadError ??
-                            context.s.downloadStartFailed,
-                ),
-              ),
-            );
-          },
-        ),
-      ],
-    ],
   );
 }

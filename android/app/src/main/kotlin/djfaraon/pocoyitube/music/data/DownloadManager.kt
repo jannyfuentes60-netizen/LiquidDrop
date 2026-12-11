@@ -6,6 +6,7 @@ import android.net.Uri
 import android.os.Build
 import djfaraon.pocoyitube.music.data.local.DownloadDao
 import djfaraon.pocoyitube.music.data.local.DownloadEntity
+import djfaraon.pocoyitube.music.data.ytdlp.DownloadedFileResult
 import djfaraon.pocoyitube.music.data.ytdlp.YoutubeDlRepository
 import djfaraon.pocoyitube.music.model.AudioFormatOption
 import djfaraon.pocoyitube.music.model.DownloadConfig
@@ -21,10 +22,13 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -48,6 +52,10 @@ class DownloadManager(
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val activeJobs = ConcurrentHashMap<String, Job>()
+
+    // 5.5: incrustación de letra/metadata/portada en el archivo
+    // descargado (solo audio). Ver DownloadEmbedder.
+    private val embedder = DownloadEmbedder(context, youtubeDlRepository)
 
     val allDownloads: Flow<List<DownloadEntity>> = downloadDao.observeAllDownloads()
     val activeDownloads: Flow<List<DownloadEntity>> = downloadDao.observeActiveDownloads()
@@ -82,7 +90,12 @@ class DownloadManager(
             },
             status = DownloadStatus.QUEUED.value,
             progress = 0f,
-            statusLine = "En cola..."
+            statusLine = "En cola...",
+            explicit = config.media.explicit,
+            artistBrowseId = config.media.artistBrowseId,
+            albumBrowseId = config.media.albumBrowseId,
+            albumTitle = config.media.albumTitle,
+            year = config.media.year
         )
 
         downloadDao.upsert(entity)
@@ -97,28 +110,81 @@ class DownloadManager(
                 line = "Preparando flujo yt-dlp..."
             )
 
-            var lastDbUpdate = 0L
-            val result = youtubeDlRepository.executeDownload(
-                downloadId = downloadId,
-                config = config
-            ) { progress, etaSeconds, line ->
-                val now = System.currentTimeMillis()
-                if (now - lastDbUpdate > 320L || progress >= 99f) {
-                    lastDbUpdate = now
-                    scope.launch {
-                        downloadDao.updateProgress(
-                            id = downloadId,
-                            status = DownloadStatus.DOWNLOADING.value,
-                            progress = progress,
-                            eta = etaSeconds,
-                            line = line.take(120)
-                        )
+            // 5.5: solo audio: el fetch de letra (proveedores de la
+            // app, barrido > línea > plana) y la bajada de portada
+            // arrancan EN PARALELO con resolver/descargar, para no
+            // frenar la ruta rápida. La incrustación espera acotado
+            // al final y nunca tumba la descarga.
+            val pendingEmbed = if (config.mode == DownloadMode.AUDIO &&
+                config.embedMetadata
+            ) {
+                embedder.start(this, downloadId, config)
+            } else {
+                null
+            }
+            try {
+                var lastDbUpdate = 0L
+                val result = youtubeDlRepository.executeDownload(
+                    downloadId = downloadId,
+                    config = config
+                ) { progress, etaSeconds, line ->
+                    val now = System.currentTimeMillis()
+                    if (now - lastDbUpdate > 320L || progress >= 99f) {
+                        lastDbUpdate = now
+                        // Con incrustación pendiente el 100 % no se
+                        // enseña hasta marcar COMPLETED: el techo es
+                        // 99 % y la incrustación se anuncia ahí.
+                        val shown = if (pendingEmbed != null) {
+                            minOf(progress, 99f)
+                        } else {
+                            progress
+                        }
+                        scope.launch {
+                            downloadDao.updateProgress(
+                                id = downloadId,
+                                status = DownloadStatus.DOWNLOADING.value,
+                                progress = shown,
+                                eta = etaSeconds,
+                                line = line.take(120)
+                            )
+                        }
                     }
                 }
-            }
 
-            result.fold(
-                onSuccess = { saved ->
+                val saved = result.getOrNull()
+                if (saved != null) {
+                    var finalSaved = saved
+                    try {
+                        if (pendingEmbed != null) {
+                            downloadDao.updateProgress(
+                                id = downloadId,
+                                status = DownloadStatus.DOWNLOADING.value,
+                                progress = 99f,
+                                eta = -1L,
+                                line = "Incrustando letra y portada…"
+                            )
+                            finalSaved = embedder.embed(
+                                downloadId, config, saved, pendingEmbed
+                            )
+                        }
+                        ensureActive()
+                    } catch (e: CancellationException) {
+                        // Cancelado durante la incrustación (o justo
+                        // tras producir el archivo): no se publica.
+                        // executeDownload ya dejó el archivo en la
+                        // biblioteca, así que se borra y el registro
+                        // queda CANCELLED.
+                        withContext(NonCancellable) {
+                            deletePublishedFile(saved)
+                            downloadDao.markFailed(
+                                id = downloadId,
+                                status = DownloadStatus.CANCELLED.value,
+                                error = null,
+                                line = "Descarga cancelada"
+                            )
+                        }
+                        return@launch
+                    }
                     // 4.4: el término SÍ se loguea (antes solo se
                     // logueaban los fallos de yt-dlp: la descarga
                     // completada no dejaba ninguna línea y el registro
@@ -126,18 +192,19 @@ class DownloadManager(
                     // dispara el Flow de Room y el canal lo publica.
                     AppLog.logAction(
                         context,
-                        "descarga: completada $downloadId (${config.media.title}) -> ${saved.fileName}"
+                        "descarga: completada $downloadId (${config.media.title}) -> ${finalSaved.fileName}"
                     )
                     downloadDao.markCompleted(
                         id = downloadId,
                         status = DownloadStatus.COMPLETED.value,
-                        fileUri = saved.uri?.toString(),
-                        filePath = saved.absolutePath,
-                        sizeBytes = saved.fileSizeBytes,
-                        line = saved.warning ?: "Guardado: ${saved.fileName}"
+                        fileUri = finalSaved.uri?.toString(),
+                        filePath = finalSaved.absolutePath,
+                        sizeBytes = finalSaved.fileSizeBytes,
+                        line = finalSaved.warning ?: "Guardado: ${finalSaved.fileName}"
                     )
-                },
-                onFailure = { error ->
+                } else {
+                    val error = result.exceptionOrNull()
+                        ?: IllegalStateException("Error desconocido de yt-dlp")
                     // 4.4: el fallo también se loguea con su id y su
                     // motivo real (además del "yt-dlp descargar FALLO"
                     // del repositorio): el término queda en el registro
@@ -146,7 +213,9 @@ class DownloadManager(
                         context,
                         "descarga: FALLO $downloadId (${config.media.title}): ${error.message ?: "Error desconocido de yt-dlp"}"
                     )
-                    if (error is CancellationException || error is InterruptedException) {
+                    if (error is CancellationException ||
+                        error is InterruptedException
+                    ) {
                         downloadDao.markFailed(
                             id = downloadId,
                             status = DownloadStatus.CANCELLED.value,
@@ -157,17 +226,40 @@ class DownloadManager(
                         downloadDao.markFailed(
                             id = downloadId,
                             status = DownloadStatus.FAILED.value,
-                            error = error.message ?: "Error desconocido de yt-dlp",
+                            error = error.message
+                                ?: "Error desconocido de yt-dlp",
                             line = "Falló la descarga"
                         )
                     }
                 }
-            )
-            activeJobs.remove(downloadId)
+            } finally {
+                pendingEmbed?.dispose()
+                activeJobs.remove(downloadId)
+            }
         }
 
         activeJobs[downloadId] = job
         return downloadId
+    }
+
+    /**
+     * Borra el archivo ya publicado de una descarga cancelada
+     * durante la incrustación (5.5): cancelada = no se publica, y
+     * como `executeDownload` ya lo dejó en la biblioteca, hay que
+     * retirarlo. Best-effort por URI y por ruta, como deleteRecord.
+     */
+    private fun deletePublishedFile(saved: DownloadedFileResult) {
+        runCatching {
+            saved.uri?.let { uri ->
+                context.contentResolver.delete(uri, null, null)
+            }
+        }
+        runCatching {
+            saved.absolutePath?.let { path ->
+                val file = File(path)
+                if (file.exists()) file.delete()
+            }
+        }
     }
 
     // 5.1: suspend; el estado CANCELLED queda escrito en Room antes
@@ -237,7 +329,12 @@ class DownloadManager(
             channel = entity.channel,
             durationSeconds = 0L,
             thumbnailUrl = entity.thumbnailUrl,
-            webpageUrl = entity.sourceUrl
+            webpageUrl = entity.sourceUrl,
+            explicit = entity.explicit,
+            artistBrowseId = entity.artistBrowseId,
+            albumBrowseId = entity.albumBrowseId,
+            albumTitle = entity.albumTitle,
+            year = entity.year
         )
         return if (entity.mode == DownloadMode.VIDEO.name) {
             val format = runCatching {

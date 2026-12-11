@@ -104,6 +104,41 @@ abstract final class MornyeRadii {
   static const double miniCover = 12;
 }
 
+/// Diseño unificado 5.5 (Mornye + referencia visual BitChord, sin
+/// copiar su código): un solo margen de página, radios de portada/
+/// tarjeta/pastilla y tipografía de título grande y de sección para
+/// Inicio, Biblioteca, Buscar, álbum/playlist, artista y detalle de
+/// rola. Las pantallas usan estos valores en vez de números sueltos.
+abstract final class PocoyiDesign {
+  static const double pageMargin = 20;
+  static const double coverRadius = 12;
+  static const double cardRadius = 16;
+  static const double rowCoverRadius = 8;
+  static const double shelfCoverRadius = 10;
+  static const double detailCoverRadius = 16;
+
+  /// Título grande de raíz de pestaña (Biblioteca/Descargas de la
+  /// captura: grande, negrita, tracking cerrado).
+  static const TextStyle tabTitle = TextStyle(
+    fontSize: 32,
+    fontWeight: FontWeight.w700,
+    letterSpacing: -0.8,
+    height: 1.1,
+  );
+
+  /// Título de sección ("Agregados recientemente").
+  static const TextStyle sectionTitle = TextStyle(
+    fontSize: 22,
+    fontWeight: FontWeight.w700,
+    letterSpacing: -0.4,
+  );
+
+  /// Rosa de la insignia de descargas activas (captura: círculo rosa
+  /// claro con el número en oscuro).
+  static const Color badgeBackground = Color(0xFFFFC9D1);
+  static const Color badgeForeground = Color(0xFF7A1020);
+}
+
 /// Opacidades de tinte Mornye (§2.2).
 /// navigation: oscuro 0.36 / claro 0.49; chrome: oscuro 0.60 / claro 0.70;
 /// panel 0.60 (fuerte 0.80); con color de portada: navegación 0.24, chrome 0.36.
@@ -174,8 +209,7 @@ abstract final class MornyeBarSizes {
 
   /// Altura total en estado normal: 48 (pastilla) + 8 (hueco) + 64
   /// (barra) = 120. El video muestra ese hueco entre pastilla y barra.
-  static const double normalHeight =
-      playerRowHeight + playerGap + tabBarHeight;
+  static const double normalHeight = playerRowHeight + playerGap + tabBarHeight;
 
   /// Claro inferior del contenido según el cromo REAL que se ve.
   ///
@@ -195,8 +229,8 @@ abstract final class MornyeBarSizes {
     final chrome = collapsed
         ? compactCircle
         : hasPlayer
-            ? normalHeight
-            : tabBarHeight;
+        ? normalHeight
+        : tabBarHeight;
     return chrome + systemBottomInset + 8;
   }
 
