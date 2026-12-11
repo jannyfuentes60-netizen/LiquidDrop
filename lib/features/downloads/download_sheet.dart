@@ -169,8 +169,9 @@ class _DownloadSheetState extends ConsumerState<_DownloadSheet> {
       setState(() {
         _mornyeStatus = _MornyeStatus.notConfigured;
         _mornyeStatusLine =
-            'Sin configurar: ve a Ajustes → Servidor Mornye y pega el '
-            'token web y la contraseña Subsonic.';
+            'Sin configurar: los valores del servidor no están en esta '
+            'build; ve a Ajustes → Servidor Mornye y pega el token web '
+            'y la contraseña Subsonic.';
       });
       return;
     }

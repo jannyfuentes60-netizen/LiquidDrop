@@ -9,18 +9,23 @@ import '../downloads/mornye_client.dart';
 import '../downloads/mornye_settings.dart';
 import 'settings_layout.dart';
 
-/// Ajustes → Servidor Mornye (4.5).
+/// Ajustes → Servidor Mornye (4.5, pre-configurado en 4.6).
 ///
-/// El usuario copia los valores UNA sola vez desde Hugging Face →
-/// SoundX → Settings → Variables and secrets:
-/// - URL del Space (prellenada).
-/// - Token web (`MORNYE_WEB_TOKEN`): protege `/api/v1`.
-/// - Usuario Subsonic (default `mornye`) + contraseña
-///   (`MORNYE_SUBSONIC_PASSWORD`): protegen `/rest`.
+/// 4.6: la app ya trae los valores puestos (URL del Space, token web
+/// y contraseña Subsonic del servidor Mornye del usuario) y funciona
+/// desde el primer arranque sin que el usuario pegue nada. Esta
+/// pantalla es para ver/cambiar los valores, por ejemplo si el usuario
+/// rota las credenciales en Hugging Face → SoundX → Settings →
+/// Variables and secrets.
 ///
-/// Se guardan en el teléfono con `flutter_secure_storage` (Android:
-/// EncryptedSharedPreferences con Keystore). NUNCA van en el repo
-/// (es público) ni se pegan en el chat.
+/// Los valores que se cambian aquí se guardan en el teléfono con
+/// `flutter_secure_storage` (Android: EncryptedSharedPreferences con
+/// Keystore) y tienen prioridad sobre los valores por defecto.
+///
+/// ADVERTENCIA: el repo es público (GPL-3.0), así que las credenciales
+/// por defecto van dentro del APK público. Es decisión explícita del
+/// usuario (él lo pidió así para que la app pública funcione sin
+/// configurar).
 ///
 /// "Probar conexión" llama `GET /api/v1/info` con el token y luego
 /// `GET /api/v1/extensions`: muestra la versión del servidor y
@@ -236,11 +241,15 @@ class _MornyeServerScreenState extends ConsumerState<MornyeServerScreen> {
                   ),
                 const SettingsNote(
                   text:
-                      'Copia los valores desde Hugging Face → SoundX → '
-                      'Settings → Variables and secrets. La URL es la '
-                      'del Space; el token web protege /api/v1 y la '
-                      'contraseña Subsonic protege /rest. Se guardan '
-                      'solo en este teléfono, nunca se suben al repo.',
+                      'La app ya viene pre-configurada con el servidor '
+                      'Mornye del usuario (SoundX, Hugging Face): URL, '
+                      'token web y contraseña Subsonic. Los valores de '
+                      'esta pantalla son los que usa la app; si rotas '
+                      'las credenciales en Hugging Face → SoundX → '
+                      'Settings → Variables and secrets, actualízalos '
+                      'aquí. Lo que cambias se guarda solo en este '
+                      'teléfono; los valores de fábrica van dentro del '
+                      'APK público.',
                 ),
                 const SettingsNote(
                   text:
