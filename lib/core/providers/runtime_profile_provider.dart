@@ -18,7 +18,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'providers.dart';
 
-/// True en hardware de gama baja (arm32 o poca RAM). Aquí siempre false.
+/// True en hardware de gama baja (poca RAM; override desde main.dart).
 final lowEndDeviceProvider = Provider<bool>((ref) => false);
 
 /// Capacidad bruta del dispositivo (sin contar el ajuste del usuario).

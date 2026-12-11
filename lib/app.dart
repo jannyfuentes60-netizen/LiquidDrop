@@ -176,9 +176,28 @@ class _Shell extends ConsumerStatefulWidget {
 }
 
 class _ShellState extends ConsumerState<_Shell>
-    with SingleTickerProviderStateMixin {
+    with TickerProviderStateMixin {
   late final MornyeChrome _chrome;
   late final AnimationController _dip;
+
+  /// Desvanecido al cambiar de sección (5.1): velo del color de fondo
+  /// que entra opaco en el frame del cambio y se desvanece en
+  /// ~220 ms. No se toca el IndexedStack (las páginas siguen vivas
+  /// con su estado) ni se agrupa la página en una capa de opacidad
+  /// (eso encarecería el vidrio); solo un rectángulo que se apaga.
+  late final AnimationController _fade = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 220),
+    value: 0,
+  );
+  late final Animation<double> _fadeOpacity = CurvedAnimation(
+    parent: _fade,
+    curve: Curves.easeOutCubic,
+  );
+
+  /// Apaga el estado "deslizando" un poco después del ScrollEnd
+  /// (5.1 fluidez): el vidrio vuelve a lente completa al parar.
+  Timer? _scrollIdleTimer;
 
   /// Suscripción al enlace compartido (ACTION_SEND en caliente).
   StreamSubscription<String>? _shareSubscription;
@@ -210,9 +229,41 @@ class _ShellState extends ConsumerState<_Shell>
   }
 
   @override
+  void didUpdateWidget(covariant _Shell oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.navigationShell.currentIndex !=
+        widget.navigationShell.currentIndex) {
+      if (MediaQuery.disableAnimationsOf(context)) {
+        _fade.value = 0;
+      } else {
+        _fade.forward(from: 1);
+      }
+    }
+  }
+
+  bool _handleScroll(ScrollNotification notification) {
+    if (notification.metrics.axis == Axis.vertical) {
+      if (notification is ScrollStartNotification ||
+          notification is ScrollUpdateNotification ||
+          notification is OverscrollNotification) {
+        _scrollIdleTimer?.cancel();
+        ref.read(scrollingProvider.notifier).set(true);
+      } else if (notification is ScrollEndNotification) {
+        _scrollIdleTimer?.cancel();
+        _scrollIdleTimer = Timer(const Duration(milliseconds: 140), () {
+          if (mounted) ref.read(scrollingProvider.notifier).set(false);
+        });
+      }
+    }
+    return _chrome.handleScroll(notification);
+  }
+
+  @override
   void dispose() {
     _shareSubscription?.cancel();
+    _scrollIdleTimer?.cancel();
     _dip.dispose();
+    _fade.dispose();
     super.dispose();
   }
 
@@ -297,7 +348,7 @@ class _ShellState extends ConsumerState<_Shell>
     return Scaffold(
       extendBody: true,
       body: NotificationListener<ScrollNotification>(
-        onNotification: _chrome.handleScroll,
+        onNotification: _handleScroll,
         // Fase 4.2: NADA recorta la pantalla de abajo, ni por la
         // pastilla de secciones (corrección del usuario, tercera
         // vez): el `Padding` inferior de la 4.1 achicaba el viewport
@@ -306,7 +357,24 @@ class _ShellState extends ConsumerState<_Shell>
         // el despeje vive DENTRO de la deslizada de cada pestaña
         // (último sliver/ítem con el alto del cromo real), así que
         // se desliza hasta el final sin recortar nada.
-        child: widget.navigationShell,
+        child: Stack(
+          children: <Widget>[
+            widget.navigationShell,
+            // Desvanecido de cambio de sección (5.1): velo opaco que
+            // se apaga sobre la sección nueva. IgnorePointer: nunca
+            // bloquea toques, ni durante los 220 ms.
+            Positioned.fill(
+              child: IgnorePointer(
+                child: FadeTransition(
+                  opacity: _fadeOpacity,
+                  child: ColoredBox(
+                    color: Theme.of(context).scaffoldBackgroundColor,
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
       ),
       // Fase 3.8: Ajustes a pantalla completa (como Mornye) — sin
       // barra inferior ni pastilla del mini-reproductor mientras la

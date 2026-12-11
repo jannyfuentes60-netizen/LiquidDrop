@@ -3144,7 +3144,15 @@ class YoutubeDlRepository(private val context: Context) {
                     ?: error("yt-dlp finalizó pero no se encontró el archivo resultante.")
                 val savedResult = publishToDeviceLibrary(
                     sourceFile = producedFile,
-                    isAudio = isAudio
+                    isAudio = isAudio,
+                    // 5.1: con URL directa el archivo producido se llama
+                    // "videoplayback.<ext>" (el %(title)s de la URL
+                    // googlevideo) y así se publicaba en
+                    // Music/PocoyiTUBE Music: la rola quedaba como
+                    // "videoplayback.mp3" en el teléfono. El título
+                    // real ya viaja en config.media (y en Room), así
+                    // que el nombre publicado sale de ahí.
+                    preferredBaseName = config.media.title
                 )
                 stagingDir.deleteRecursively()
                 return savedResult
@@ -3380,9 +3388,13 @@ class YoutubeDlRepository(private val context: Context) {
 
     private fun publishToDeviceLibrary(
         sourceFile: File,
-        isAudio: Boolean
+        isAudio: Boolean,
+        preferredBaseName: String? = null
     ): DownloadedFileResult {
         val ext = sourceFile.extension.lowercase()
+        val displayName = sanitizeFileBaseName(preferredBaseName)
+            ?.let { base -> if (ext.isBlank()) base else "$base.$ext" }
+            ?: sourceFile.name
         val mimeType = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
             ?: if (isAudio) "audio/*" else "video/*"
         val fileSize = sourceFile.length()
@@ -3398,14 +3410,14 @@ class YoutubeDlRepository(private val context: Context) {
             }
 
             val values = ContentValues().apply {
-                put(MediaStore.MediaColumns.DISPLAY_NAME, sourceFile.name)
+                put(MediaStore.MediaColumns.DISPLAY_NAME, displayName)
                 put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
                 put(MediaStore.MediaColumns.RELATIVE_PATH, relativePath)
                 put(MediaStore.MediaColumns.IS_PENDING, 1)
             }
 
             val targetUri = resolver.insert(collection, values)
-                ?: return fallbackSaveToAppDownloads(sourceFile, mimeType)
+                ?: return fallbackSaveToAppDownloads(sourceFile, mimeType, displayName)
 
             resolver.openOutputStream(targetUri)?.use { out ->
                 FileInputStream(sourceFile).use { input ->
@@ -3419,18 +3431,31 @@ class YoutubeDlRepository(private val context: Context) {
 
             return DownloadedFileResult(
                 uri = targetUri,
-                absolutePath = "$relativePath/${sourceFile.name}",
+                absolutePath = "$relativePath/$displayName",
                 fileSizeBytes = fileSize,
-                fileName = sourceFile.name
+                fileName = displayName
             )
         } else {
-            return fallbackSaveToAppDownloads(sourceFile, mimeType)
+            return fallbackSaveToAppDownloads(sourceFile, mimeType, displayName)
         }
+    }
+
+    /** Nombre de archivo seguro desde el título de la rola (5.1). */
+    private fun sanitizeFileBaseName(raw: String?): String? {
+        val cleaned = raw
+            ?.replace(Regex("[\\/:*?\"<>|\u0000-\u001F]"), " ")
+            ?.replace(Regex("\\s+"), " ")
+            ?.trim()
+            ?.trim('.')
+            ?.take(80)
+            ?.trim()
+        return cleaned?.takeIf { it.isNotBlank() }
     }
 
     private fun fallbackSaveToAppDownloads(
         sourceFile: File,
-        mimeType: String
+        mimeType: String,
+        displayName: String = sourceFile.name
     ): DownloadedFileResult {
         val publicDir = File(
             Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
@@ -3443,7 +3468,7 @@ class YoutubeDlRepository(private val context: Context) {
                 mkdirs()
             }
         }
-        val destFile = File(destDir, sourceFile.name)
+        val destFile = File(destDir, displayName)
         sourceFile.copyTo(destFile, overwrite = true)
         MediaScannerConnection.scanFile(
             context,
@@ -3455,7 +3480,7 @@ class YoutubeDlRepository(private val context: Context) {
             uri = Uri.fromFile(destFile),
             absolutePath = destFile.absolutePath,
             fileSizeBytes = destFile.length(),
-            fileName = destFile.name
+            fileName = displayName
         )
     }
 }

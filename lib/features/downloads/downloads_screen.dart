@@ -383,9 +383,19 @@ class _RecentlyAddedSectionState extends ConsumerState<_RecentlyAddedSection> {
     // `receiveBroadcastStream()` pisaba el handler de los demás y la
     // UI dejaba de actualizarse en vivo). La única suscripción vive
     // en `downloadsProvider`: aquí se siembra con su valor actual y
-    // se escucha con `ref.listen` (se cierra solo al desmontar).
+    // se escucha con `ref.listenManual` (se cierra solo al desmontar).
+    // 5.1 CAUSA RAÍZ: aquí y en las otras dos secciones se usaba
+    // `ref.listen` dentro de `initState`. Riverpod solo permite
+    // `ref.listen` en `build`: la suscripción creada en `initState`
+    // queda en la lista de listeners del elemento y el primer
+    // `build` la CIERRA (ConsumerElement.build cierra `_listeners`
+    // antes de construir; verificado en flutter_riverpod 3.5.0,
+    // consumer.dart). En release el assert no salta, así que la
+    // sección solo se sembraba en initState y nunca recibía los
+    // cambios: descargar/borrar solo se veía al reiniciar. La API
+    // para initState es `ref.listenManual`.
     _onDownloads(ref.read(downloadsProvider).value ?? const <DownloadEntity>[]);
-    ref.listen(downloadsProvider, (_, next) {
+    ref.listenManual(downloadsProvider, (_, next) {
       _onDownloads(next.value ?? const <DownloadEntity>[]);
     });
     // 5.0: sin bump() al montar. Antes cada sección hacía bump() en
@@ -562,7 +572,8 @@ class _DownloadsListSectionState extends ConsumerState<_DownloadsListSection> {
     // `_RecentlyAddedSectionState`): la lista se actualiza en vivo
     // al descargar, al terminar y al borrar, sin reiniciar.
     _onDownloads(ref.read(downloadsProvider).value ?? const <DownloadEntity>[]);
-    ref.listen(downloadsProvider, (_, next) {
+    // 5.1: listenManual, no listen (ver _RecentlyAddedSectionState).
+    ref.listenManual(downloadsProvider, (_, next) {
       _onDownloads(next.value ?? const <DownloadEntity>[]);
     });
     // 5.0: sin bump() al montar. Antes cada sección hacía bump() en
@@ -656,7 +667,8 @@ class _DownloadRowState extends ConsumerState<_DownloadRow> {
         ?.where((d) => d.id == _item.id)
         .firstOrNull;
     if (current != null) _item = current;
-    ref.listen(downloadsProvider, (_, next) {
+    // 5.1: listenManual, no listen (ver _RecentlyAddedSectionState).
+    ref.listenManual(downloadsProvider, (_, next) {
       _onDownloads(next.value ?? const <DownloadEntity>[]);
     });
   }

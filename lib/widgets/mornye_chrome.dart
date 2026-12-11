@@ -4,6 +4,7 @@ import 'dart:ui' show ImageFilter, lerpDouble;
 import 'package:flutter/material.dart';
 import 'package:flutter/physics.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:pocoyitube_music/core/providers/providers.dart';
 import 'package:pocoyitube_music/core/providers/runtime_profile_provider.dart';
 import 'package:pocoyitube_music/core/theme/mornye_theme.dart';
 import 'package:pocoyitube_music/core/theme/mornye_tokens.dart';
@@ -342,7 +343,16 @@ class MornyeGlass extends ConsumerWidget {
         samplesBackdrop &&
         !insideGlass &&
         clarity > blurThreshold;
+    // 5.1 fluidez: mientras se desliza, nada de lente premium. La
+    // lente (shader de refracción + frost sobre el contenido que se
+    // mueve debajo) es el costo dominante por frame en gama baja
+    // (Mali-G57 del A07): cada frame de scroll la repinta entera.
+    // Durante el scroll se usa el blur simple de sigma bajo
+    // (BackdropFilter.grouped, índice 0) y al parar vuelve la lente
+    // completa: en reposo se ve exactamente igual.
+    final scrolling = ref.watch(scrollingProvider);
     final useLens =
+        !scrolling &&
         refracts &&
         sampleBackdrop &&
         firstInGroup &&
@@ -351,7 +361,9 @@ class MornyeGlass extends ConsumerWidget {
         shaderFiltersSupported;
     // Clear glass softens the backdrop less. Keep the mid-range fallback at
     // its small blur budget, and reuse these filters in the lens renderer too.
-    final filterIndex = level == MornyeGlassLevel.frosted
+    final filterIndex = scrolling
+        ? 0
+        : level == MornyeGlassLevel.frosted
         ? 1
         : clarity >= 0.9
         ? 0

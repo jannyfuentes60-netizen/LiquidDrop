@@ -52,7 +52,11 @@ class DownloadManager(
     val allDownloads: Flow<List<DownloadEntity>> = downloadDao.observeAllDownloads()
     val activeDownloads: Flow<List<DownloadEntity>> = downloadDao.observeActiveDownloads()
 
-    fun enqueueDownload(config: DownloadConfig): String {
+    // 5.1: suspend y la fila se inserta en Room ANTES de devolver el
+    // id. Antes el upsert iba dentro del job lanzado y Dart hacía
+    // bump() de refresco al instante: la re-lectura podía llegar
+    // antes que la inserción y la fila nueva no aparecía en vivo.
+    suspend fun enqueueDownload(config: DownloadConfig): String {
         val downloadId = "dl_${UUID.randomUUID().toString().take(8)}"
         val ext = if (config.mode == DownloadMode.VIDEO) {
             config.videoFormat.ext
@@ -81,10 +85,10 @@ class DownloadManager(
             statusLine = "En cola..."
         )
 
+        downloadDao.upsert(entity)
         startForegroundServiceSafe()
 
         val job = scope.launch {
-            downloadDao.upsert(entity)
             downloadDao.updateProgress(
                 id = downloadId,
                 status = DownloadStatus.DOWNLOADING.value,
@@ -166,17 +170,18 @@ class DownloadManager(
         return downloadId
     }
 
-    fun cancelDownload(downloadId: String) {
+    // 5.1: suspend; el estado CANCELLED queda escrito en Room antes
+    // de responder a Dart (antes era fire-and-forget y el bump() de
+    // refresco leía la fila todavía como DOWNLOADING).
+    suspend fun cancelDownload(downloadId: String) {
         youtubeDlRepository.cancelDownload(downloadId)
         activeJobs.remove(downloadId)?.cancel()
-        scope.launch {
-            downloadDao.markFailed(
-                id = downloadId,
-                status = DownloadStatus.CANCELLED.value,
-                error = null,
-                line = "Cancelado por el usuario"
-            )
-        }
+        downloadDao.markFailed(
+            id = downloadId,
+            status = DownloadStatus.CANCELLED.value,
+            error = null,
+            line = "Cancelado por el usuario"
+        )
     }
 
     /**
@@ -185,24 +190,26 @@ class DownloadManager(
      * y, si eso no alcanza, por ruta. Best-effort: si el archivo ya
      * no existe, el registro se borra igual.
      */
-    fun deleteRecord(downloadId: String) {
-        scope.launch {
-            val entity = downloadDao.getById(downloadId)
-            if (entity != null) {
-                runCatching {
-                    entity.fileUri?.let { uri ->
-                        context.contentResolver.delete(Uri.parse(uri), null, null)
-                    }
-                }
-                runCatching {
-                    entity.filePath?.let { path ->
-                        val file = File(path)
-                        if (file.exists()) file.delete()
-                    }
+    // 5.1: suspend; el registro se borra de Room ANTES de responder
+    // a Dart. Antes era fire-and-forget: Dart hacía bump() al
+    // instante, re-leía la fila todavía presente y la fila borrada
+    // se quedaba visible hasta reiniciar.
+    suspend fun deleteRecord(downloadId: String) {
+        val entity = downloadDao.getById(downloadId)
+        if (entity != null) {
+            runCatching {
+                entity.fileUri?.let { uri ->
+                    context.contentResolver.delete(Uri.parse(uri), null, null)
                 }
             }
-            downloadDao.deleteById(downloadId)
+            runCatching {
+                entity.filePath?.let { path ->
+                    val file = File(path)
+                    if (file.exists()) file.delete()
+                }
+            }
         }
+        downloadDao.deleteById(downloadId)
     }
 
     /**

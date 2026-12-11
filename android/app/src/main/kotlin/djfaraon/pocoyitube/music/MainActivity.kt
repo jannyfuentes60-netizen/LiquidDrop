@@ -1103,38 +1103,50 @@ class MainActivity : FlutterFragmentActivity() {
     }
 
     private fun cancelDownload(call: MethodCall, result: MethodChannel.Result) {
-        try {
-            val id = (callArgs(call)["downloadId"] as? String).orEmpty()
-            if (id.isBlank()) {
-                result.error("DOWNLOAD_FAILED", "Sin id de descarga", null)
-                return
+        // 5.1: esperar a que Room tenga el CANCELLED antes de
+        // responder; Dart refresca Biblioteca al volver de aquí.
+        hostScope.launch {
+            try {
+                val id = (callArgs(call)["downloadId"] as? String).orEmpty()
+                if (id.isBlank()) {
+                    result.error("DOWNLOAD_FAILED", "Sin id de descarga", null)
+                    return@launch
+                }
+                container().downloadManager.cancelDownload(id)
+                result.success(true)
+            } catch (t: Throwable) {
+                runCatching {
+                    result.error(
+                        "DOWNLOAD_FAILED",
+                        t.message ?: "No se pudo cancelar la descarga",
+                        null
+                    )
+                }
             }
-            container().downloadManager.cancelDownload(id)
-            result.success(true)
-        } catch (t: Throwable) {
-            result.error(
-                "DOWNLOAD_FAILED",
-                t.message ?: "No se pudo cancelar la descarga",
-                null
-            )
         }
     }
 
     private fun deleteDownload(call: MethodCall, result: MethodChannel.Result) {
-        try {
-            val id = (callArgs(call)["downloadId"] as? String).orEmpty()
-            if (id.isBlank()) {
-                result.error("DOWNLOAD_FAILED", "Sin id de descarga", null)
-                return
+        // 5.1: esperar a que el registro salga de Room antes de
+        // responder; Dart refresca Biblioteca al volver de aquí.
+        hostScope.launch {
+            try {
+                val id = (callArgs(call)["downloadId"] as? String).orEmpty()
+                if (id.isBlank()) {
+                    result.error("DOWNLOAD_FAILED", "Sin id de descarga", null)
+                    return@launch
+                }
+                container().downloadManager.deleteRecord(id)
+                result.success(true)
+            } catch (t: Throwable) {
+                runCatching {
+                    result.error(
+                        "DOWNLOAD_FAILED",
+                        t.message ?: "No se pudo borrar la descarga",
+                        null
+                    )
+                }
             }
-            container().downloadManager.deleteRecord(id)
-            result.success(true)
-        } catch (t: Throwable) {
-            result.error(
-                "DOWNLOAD_FAILED",
-                t.message ?: "No se pudo borrar la descarga",
-                null
-            )
         }
     }
 

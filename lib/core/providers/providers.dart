@@ -26,8 +26,15 @@ final glassModeProvider = NotifierProvider<GlassModeNotifier, GlassMode>(
 /// Modo de vidrio: un Notifier simple (Riverpod 3 ya no tiene
 /// StateProvider; en Mornye es un StateNotifier equivalente).
 class GlassModeNotifier extends Notifier<GlassMode> {
+  GlassModeNotifier([this.initial = GlassMode.full]);
+
+  /// Modo inicial según el perfil del dispositivo (configuración de
+  /// Mornye, ver main.dart): gama alta FULL, estándar FROST, baja OFF.
+  /// El usuario puede cambiarlo en Ajustes cuando quiera.
+  final GlassMode initial;
+
   @override
-  GlassMode build() => GlassMode.full;
+  GlassMode build() => initial;
 
   void set(GlassMode mode) => state = mode;
 }
@@ -149,6 +156,26 @@ final homeSectionsProvider = FutureProvider<List<HomeSection>>((ref) async {
   unawaited(host.ensureEngineReady());
   return host.getHomeSections();
 });
+
+/// ¿Hay un scroll vertical en curso en alguna sección? (5.1 fluidez)
+/// El shell lo prende con las notificaciones de scroll y lo apaga
+/// ~140 ms después del ScrollEnd. El vidrio (MornyeGlass) lo observa:
+/// mientras se desliza, la lente premium (shader de refracción +
+/// frost, el costo dominante en gama baja tipo Mali-G57) se degrada
+/// a un blur simple de sigma bajo, y al parar vuelve el vidrio
+/// completo tal cual. Sin tope de fps: vsync manda (90/120/144).
+final scrollingProvider = NotifierProvider<ScrollingNotifier, bool>(
+  ScrollingNotifier.new,
+);
+
+class ScrollingNotifier extends Notifier<bool> {
+  @override
+  bool build() => false;
+
+  void set(bool value) {
+    if (state != value) state = value;
+  }
+}
 
 /// Contador para forzar una re-lectura de las descargas: al encolar,
 /// borrar, cancelar o reintentar, `DownloadsNotifier` re-lee Room y
