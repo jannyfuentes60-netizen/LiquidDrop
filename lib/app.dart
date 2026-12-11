@@ -19,6 +19,7 @@ import 'features/update/update_controller.dart';
 import 'features/update/update_ui.dart';
 import 'widgets/mornye_bottom_bar.dart';
 import 'widgets/mornye_sheet.dart';
+import 'widgets/section_fade_veil.dart';
 
 /// App raíz: tema PocoyiTUBE (paleta exacta del Kotlin) + navegación.
 ///
@@ -180,21 +181,6 @@ class _ShellState extends ConsumerState<_Shell>
   late final MornyeChrome _chrome;
   late final AnimationController _dip;
 
-  /// Desvanecido al cambiar de sección (5.1): velo del color de fondo
-  /// que entra opaco en el frame del cambio y se desvanece en
-  /// ~220 ms. No se toca el IndexedStack (las páginas siguen vivas
-  /// con su estado) ni se agrupa la página en una capa de opacidad
-  /// (eso encarecería el vidrio); solo un rectángulo que se apaga.
-  late final AnimationController _fade = AnimationController(
-    vsync: this,
-    duration: const Duration(milliseconds: 220),
-    value: 0,
-  );
-  late final Animation<double> _fadeOpacity = CurvedAnimation(
-    parent: _fade,
-    curve: Curves.easeOutCubic,
-  );
-
   /// Apaga el estado "deslizando" un poco después del ScrollEnd
   /// (5.1 fluidez): el vidrio vuelve a lente completa al parar.
   Timer? _scrollIdleTimer;
@@ -228,19 +214,6 @@ class _ShellState extends ConsumerState<_Shell>
         .listen(_openShareSheet);
   }
 
-  @override
-  void didUpdateWidget(covariant _Shell oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.navigationShell.currentIndex !=
-        widget.navigationShell.currentIndex) {
-      if (MediaQuery.disableAnimationsOf(context)) {
-        _fade.value = 0;
-      } else {
-        _fade.forward(from: 1);
-      }
-    }
-  }
-
   bool _handleScroll(ScrollNotification notification) {
     if (notification.metrics.axis == Axis.vertical) {
       if (notification is ScrollStartNotification ||
@@ -263,7 +236,6 @@ class _ShellState extends ConsumerState<_Shell>
     _shareSubscription?.cancel();
     _scrollIdleTimer?.cancel();
     _dip.dispose();
-    _fade.dispose();
     super.dispose();
   }
 
@@ -360,17 +332,16 @@ class _ShellState extends ConsumerState<_Shell>
         child: Stack(
           children: <Widget>[
             widget.navigationShell,
-            // Desvanecido de cambio de sección (5.1): velo opaco que
-            // se apaga sobre la sección nueva. IgnorePointer: nunca
-            // bloquea toques, ni durante los 220 ms.
+            // Desvanecido de cambio de sección (5.1, corregido en
+            // 5.2): velo que entra opaco y se apaga en 220 ms. La
+            // 5.1 hacía forward(from: 1) y el velo quedaba opaco
+            // para siempre (pantalla negra). SectionFadeVeil solo
+            // existe mientras anima y tiene temporizador de
+            // seguridad: nunca puede quedarse tapando el contenido.
             Positioned.fill(
-              child: IgnorePointer(
-                child: FadeTransition(
-                  opacity: _fadeOpacity,
-                  child: ColoredBox(
-                    color: Theme.of(context).scaffoldBackgroundColor,
-                  ),
-                ),
+              child: SectionFadeVeil(
+                index: widget.navigationShell.currentIndex,
+                color: Theme.of(context).scaffoldBackgroundColor,
               ),
             ),
           ],
