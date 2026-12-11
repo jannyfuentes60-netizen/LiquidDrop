@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../core/theme/mornye_motion.dart';
+import '../core/l10n/app_strings.dart';
 import '../core/theme/mornye_tokens.dart';
 import 'mornye_chrome.dart';
 
@@ -46,8 +47,7 @@ Future<T?> showMornyeSheet<T>(
   // el contexto del llamador (MediaQuery real, con la barra de
   // estado); dentro del builder de la hoja ese padding ya viene
   // recortado por la ruta del modal.
-  final topMargin =
-      fullScreen ? MediaQuery.paddingOf(context).top + 20 : 0.0;
+  final topMargin = fullScreen ? MediaQuery.paddingOf(context).top + 20 : 0.0;
   return showModalBottomSheet<T>(
     context: context,
     enableDrag: true,
@@ -74,9 +74,7 @@ Future<T?> showMornyeSheet<T>(
         return SizedBox(
           height: MediaQuery.sizeOf(context).height - topMargin,
           child: ClipRRect(
-            borderRadius: const BorderRadius.vertical(
-              top: Radius.circular(28),
-            ),
+            borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
             child: MornyeGlass.navigation(
               radius: 0,
               refracts: false,
@@ -173,8 +171,8 @@ class MornyeSheetPageHeader extends StatelessWidget {
                   Navigator.maybePop(context);
                 }
               },
-              child: const Tooltip(
-                message: 'Atrás',
+              child: Tooltip(
+                message: context.s.back,
                 child: SizedBox.square(
                   dimension: 44,
                   child: Icon(CupertinoIcons.chevron_left, size: 22),

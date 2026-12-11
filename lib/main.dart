@@ -2,10 +2,12 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'app.dart';
 import 'core/providers/providers.dart';
 import 'core/providers/runtime_profile_provider.dart';
+import 'core/settings/app_settings.dart';
 
 /// Punto de entrada de PocoyiTUBE Music (Flutter).
 ///
@@ -29,6 +31,36 @@ import 'core/providers/runtime_profile_provider.dart';
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   final tier = await _resolveTier();
+  // 5.4: idioma, bandera de configuración inicial, vidrio elegido y
+  // formato/calidad por defecto se precargan para que el primer
+  // frame ya salga como el usuario lo dejó (sin parpadeo de idioma
+  // ni de onboarding en quien ya lo completó).
+  final prefs = await SharedPreferences.getInstance();
+  final language = AppLanguage.fromName(
+    prefs.getString(AppLanguageNotifier.preferenceKey),
+  );
+  final setupCompleted =
+      prefs.getBool(InitialSetupNotifier.preferenceKey) ?? false;
+  final savedGlass = GlassMode.values.firstWhere(
+    (mode) => mode.name == prefs.getString(GlassModeNotifier.preferenceKey),
+    orElse: () => tier.initialGlassMode,
+  );
+  final savedFormat = prefs.getString('download_default_format_v1');
+  final savedBitrate = prefs.getString('download_default_bitrate_v1');
+  final savedDepth = prefs.getInt('download_default_flac_depth_v1');
+  final savedHeight = prefs.getInt('download_default_video_height_v1');
+  final downloadDefaults = DownloadDefaults(
+    format: DownloadDefaults.formats.contains(savedFormat)
+        ? savedFormat!
+        : 'MP3',
+    audioBitrate: DownloadDefaults.audioBitrates.contains(savedBitrate)
+        ? savedBitrate!
+        : '320',
+    flacBitDepth: DownloadDefaults.flacBitDepths.contains(savedDepth)
+        ? savedDepth!
+        : 16,
+    videoHeight: savedHeight == null || savedHeight < 0 ? null : savedHeight,
+  );
   final imageCache = PaintingBinding.instance.imageCache;
   imageCache.maximumSize = tier.imageCacheMaximumSize;
   imageCache.maximumSizeBytes = tier.imageCacheMaximumSizeBytes;
@@ -42,8 +74,13 @@ Future<void> main() async {
         deviceSupportsLiquidGlassProvider.overrideWithValue(
           tier.enableBackdropBlur,
         ),
-        glassModeProvider.overrideWith(
-          () => GlassModeNotifier(tier.initialGlassMode),
+        glassModeProvider.overrideWith(() => GlassModeNotifier(savedGlass)),
+        appLanguageProvider.overrideWith(() => AppLanguageNotifier(language)),
+        initialSetupCompletedProvider.overrideWith(
+          () => InitialSetupNotifier(setupCompleted),
+        ),
+        downloadDefaultsProvider.overrideWith(
+          () => DownloadDefaultsNotifier(downloadDefaults),
         ),
       ],
       child: const PocoyiTubeApp(),

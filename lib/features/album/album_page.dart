@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../core/models/media.dart';
+import '../../core/l10n/app_strings.dart';
 import '../../core/providers/providers.dart';
 import '../../widgets/mornye_menu.dart';
 import '../downloads/download_sheet.dart';
@@ -88,13 +89,13 @@ class AlbumPageNoArgs extends StatelessWidget {
               children: <Widget>[
                 _CircleButton(
                   icon: CupertinoIcons.chevron_left,
-                  tooltip: 'Atrás',
+                  tooltip: context.s.back,
                   onPressed: () => context.pop(),
                 ),
               ],
             ),
           ),
-          const Expanded(child: Center(child: Text('Sin álbum que mostrar.'))),
+          Expanded(child: Center(child: Text(context.s.noAlbum))),
         ],
       ),
     );
@@ -142,7 +143,7 @@ class _AlbumPageState extends ConsumerState<AlbumPage> {
 
   String get _artist {
     final channels = _tracks.map((t) => t.channel).toSet();
-    if (channels.length > 1) return 'Varios Artistas';
+    if (channels.length > 1) return context.s.variousArtists;
     if (channels.isNotEmpty) return channels.first;
     return widget.args.album.channel;
   }
@@ -226,12 +227,12 @@ class _AlbumPageState extends ConsumerState<AlbumPage> {
         <MornyeMenuAction>[
           MornyeMenuAction(
             icon: CupertinoIcons.play_fill,
-            label: 'Reproducir',
+            label: context.s.play,
             onPressed: () => _playTrack(track),
           ),
           MornyeMenuAction(
             icon: CupertinoIcons.arrow_down_circle,
-            label: 'Descargar',
+            label: context.s.download,
             onPressed: () {
               unawaited(showDownloadSheet(context, ref, track: track));
             },
@@ -249,7 +250,7 @@ class _AlbumPageState extends ConsumerState<AlbumPage> {
         <MornyeMenuAction>[
           MornyeMenuAction(
             icon: CupertinoIcons.arrow_down_circle,
-            label: 'Descargar álbum',
+            label: context.s.downloadAlbum,
             onPressed: _openDownloadSheet,
           ),
         ],
@@ -307,8 +308,7 @@ class _AlbumPageState extends ConsumerState<AlbumPage> {
       }
     }
     final metaParts = <String>[
-      if (downloadedCount > 0)
-        downloadedCount == 1 ? '1 descargado' : '$downloadedCount descargados',
+      if (downloadedCount > 0) context.s.downloadedAlbumCount(downloadedCount),
       if (_totalMinutesLabel.isNotEmpty) _totalMinutesLabel,
       ?qualityLabel,
     ];
@@ -336,13 +336,13 @@ class _AlbumPageState extends ConsumerState<AlbumPage> {
                     children: <Widget>[
                       _CircleButton(
                         icon: CupertinoIcons.chevron_left,
-                        tooltip: 'Atrás',
+                        tooltip: context.s.back,
                         onPressed: () => context.pop(),
                       ),
                       const Spacer(),
                       _CircleButton(
                         icon: CupertinoIcons.ellipsis,
-                        tooltip: 'Más opciones',
+                        tooltip: context.s.moreOptions,
                         onPressed: () {
                           final box = context.findRenderObject();
                           final anchor = box is RenderBox
@@ -440,7 +440,7 @@ class _AlbumPageState extends ConsumerState<AlbumPage> {
                     children: <Widget>[
                       _CircleButton(
                         icon: CupertinoIcons.shuffle,
-                        tooltip: 'Aleatorio',
+                        tooltip: context.s.shuffle,
                         size: 48,
                         enabled: _hasTracks,
                         onPressed: () => _playAll(shuffle: true),
@@ -485,8 +485,8 @@ class _AlbumPageState extends ConsumerState<AlbumPage> {
                                 size: 20,
                               ),
                               const SizedBox(width: 8),
-                              const Text(
-                                'Reproducir',
+                              Text(
+                                context.s.play,
                                 style: TextStyle(
                                   fontSize: 17,
                                   fontWeight: FontWeight.w600,
@@ -499,7 +499,7 @@ class _AlbumPageState extends ConsumerState<AlbumPage> {
                       const SizedBox(width: 14),
                       _CircleButton(
                         icon: CupertinoIcons.add,
-                        tooltip: 'Descargar álbum',
+                        tooltip: context.s.downloadAlbum,
                         size: 48,
                         enabled: _hasTracks,
                         onPressed: _openDownloadSheet,
@@ -516,8 +516,7 @@ class _AlbumPageState extends ConsumerState<AlbumPage> {
               child: Padding(
                 padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
                 child: Text(
-                  'Las pistas de este álbum aún no se pueden cargar: el '
-                  'host todavía no expone el segundo browse de YT Music.',
+                  context.s.albumTracksUnavailable,
                   textAlign: TextAlign.center,
                   style: theme.textTheme.bodyMedium?.copyWith(
                     color: theme.colorScheme.onSurfaceVariant,
@@ -558,7 +557,7 @@ class _AlbumPageState extends ConsumerState<AlbumPage> {
               child: Padding(
                 padding: const EdgeInsets.fromLTRB(20, 28, 20, 12),
                 child: Text(
-                  'Información',
+                  context.s.information,
                   style: theme.textTheme.titleMedium?.copyWith(
                     fontWeight: FontWeight.w600,
                   ),
@@ -583,13 +582,13 @@ class _AlbumPageState extends ConsumerState<AlbumPage> {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: <Widget>[
                           Text(
-                            'Suggested songs',
+                            context.s.suggestedSongs,
                             style: theme.textTheme.titleMedium?.copyWith(
                               fontWeight: FontWeight.w600,
                             ),
                           ),
                           Text(
-                            'Based on the songs above',
+                            context.s.suggestedSongsHint,
                             style: theme.textTheme.bodySmall?.copyWith(
                               color: theme.colorScheme.onSurfaceVariant,
                             ),
@@ -599,7 +598,7 @@ class _AlbumPageState extends ConsumerState<AlbumPage> {
                     ),
                     IconButton(
                       icon: const Icon(CupertinoIcons.refresh, size: 20),
-                      tooltip: 'Actualizar sugerencias',
+                      tooltip: context.s.refreshSuggestions,
                       onPressed: _reloadSuggested,
                     ),
                   ],
@@ -656,9 +655,9 @@ class _AlbumPageState extends ConsumerState<AlbumPage> {
 
   String _footerLabel() {
     final count = _tracks.length;
-    final songs = count == 1 ? '1 canción' : '$count canciones';
+    final songs = context.s.songCount(count);
     final minutes = _totalDurationMs > 0
-        ? ', ${(_totalDurationMs / 60000).round()} minutos'
+        ? ', ${context.s.minutes((_totalDurationMs / 60000).round())}'
         : '';
     return '$songs$minutes';
   }
@@ -802,7 +801,7 @@ class _AlbumTrackRow extends StatelessWidget {
                 ),
               IconButton(
                 icon: const Icon(CupertinoIcons.ellipsis, size: 22),
-                tooltip: 'Opciones',
+                tooltip: context.s.options,
                 onPressed: () {
                   final box = context.findRenderObject();
                   final anchor = box is RenderBox
@@ -849,11 +848,11 @@ class _InfoSection extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final rows = <(String, String)>[
-      ('Nombre de pista', firstTrack.title),
-      ('Artista', artist),
-      ('Álbum', album.title),
-      ('Duración', _durationLabel(firstTrack.durationMs)),
-      ('Calidad', qualityLabel ?? '—'),
+      (context.s.trackName, firstTrack.title),
+      (context.s.artist, artist),
+      (context.s.album, album.title),
+      (context.s.duration, _durationLabel(firstTrack.durationMs)),
+      (context.s.quality, qualityLabel ?? '—'),
     ];
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 20),

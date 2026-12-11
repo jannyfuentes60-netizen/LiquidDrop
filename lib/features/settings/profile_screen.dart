@@ -3,10 +3,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../core/l10n/app_strings.dart';
 import '../../core/models/media.dart';
 import '../../core/providers/providers.dart';
 import '../../widgets/mornye_sheet.dart';
-import 'appearance_screen.dart';
 import 'settings_layout.dart';
 
 /// Perfil (fase 3.4): nombre + estadísticas REALES.
@@ -73,10 +73,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
     if (!_nameFocus.hasFocus && _nameController.text != name) {
       _nameController.text = name;
     }
-    final accent = mornyeAccentColor(
-      ref.watch(appearanceSettingsProvider).accent,
-      context,
-    );
+    final accent = Theme.of(context).colorScheme.primary;
     final downloadsAsync = ref.watch(downloadsProvider);
     final downloads = downloadsAsync.value ?? const <DownloadEntity>[];
     final completed = downloads.where((d) => d.status == 'COMPLETED').toList();
@@ -91,8 +88,8 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
           // usa `SliverAppBar.large` en sus páginas de ajustes: la
           // página dentro de una hoja usa `MornyePageSheetHeader`
           // (botón redondo de vidrio + título centrado 17 w600).
-          const SliverToBoxAdapter(
-            child: MornyeSheetPageHeader(title: 'Perfil'),
+          SliverToBoxAdapter(
+            child: MornyeSheetPageHeader(title: context.s.profile),
           ),
           // Aire entre el encabezado y el avatar (8, como en las
           // subpáginas de `_SubPage`).
@@ -122,7 +119,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: <Widget>[
                         Text(
-                          name.isEmpty ? 'Sin nombre' : name,
+                          name.isEmpty ? context.s.noName : name,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: theme.textTheme.titleLarge?.copyWith(
@@ -132,9 +129,8 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                         const SizedBox(height: 2),
                         Text(
                           completed.isEmpty
-                              ? 'Aún no hay descargas'
-                              : '${completed.length} '
-                                    '${completed.length == 1 ? 'descarga' : 'descargas'}',
+                              ? context.s.noDownloadsProfile
+                              : context.s.downloadedCount(completed.length),
                           style: theme.textTheme.bodyMedium?.copyWith(
                             color: scheme.onSurfaceVariant,
                           ),
@@ -168,12 +164,12 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                     },
                     onTapOutside: (_) => _nameFocus.unfocus(),
                     decoration: InputDecoration(
-                      labelText: 'Nombre',
-                      hintText: 'Tu nombre',
+                      labelText: context.s.profile,
+                      hintText: context.s.yourName,
                       border: InputBorder.none,
                       suffixIcon: IconButton(
                         icon: const Icon(CupertinoIcons.checkmark),
-                        tooltip: 'Guardar',
+                        tooltip: context.s.save,
                         onPressed: () {
                           HapticFeedback.selectionClick();
                           ref
@@ -188,8 +184,8 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
               ),
             ),
           ),
-          const SliverToBoxAdapter(
-            child: SettingsSectionHeader(title: 'Tu colección'),
+          SliverToBoxAdapter(
+            child: SettingsSectionHeader(title: context.s.yourCollection),
           ),
           SliverToBoxAdapter(
             child: Padding(
@@ -204,12 +200,12 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                     children: <Widget>[
                       _StatCell(
                         value: '${completed.length}',
-                        label: 'Descargadas',
+                        label: context.s.downloaded,
                       ),
-                      _StatCell(value: '$artists', label: 'Artistas'),
+                      _StatCell(value: '$artists', label: context.s.artists),
                       _StatCell(
                         value: '${inProgress.length}',
-                        label: 'En curso',
+                        label: context.s.inProgress,
                       ),
                     ],
                   ),
@@ -218,8 +214,8 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
             ),
           ),
           if (completed.isNotEmpty) ...<Widget>[
-            const SliverToBoxAdapter(
-              child: SettingsSectionHeader(title: 'Descargas recientes'),
+            SliverToBoxAdapter(
+              child: SettingsSectionHeader(title: context.s.recentDownloads),
             ),
             // Las descargas recientes van en tarjeta de grupo como
             // las demás filas (antes eran ListTiles sueltos a borde
@@ -239,23 +235,15 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
               ),
             ),
           ],
-          const SliverToBoxAdapter(
-            child: SettingsNote(
-              text:
-                  'Las estadísticas de escucha — tiempo total, racha, '
-                  'hábitos por día, día favorito, artistas destacados y '
-                  'top álbumes — necesitan el historial de reproducción '
-                  'del host, que aún no tiene canal en Flutter. Tampoco '
-                  'se puede cambiar la foto de perfil todavía.',
-            ),
-          ),
+          SliverToBoxAdapter(child: SettingsNote(text: context.s.profileNote)),
         ],
       ),
     );
   }
 
   void _playLocal(WidgetRef ref, DownloadEntity download) {
-    if (download.filePath == null || download.filePath!.isEmpty) return;
+    final uri = download.fileUri ?? download.filePath;
+    if (uri == null || uri.isEmpty) return;
     HapticFeedback.selectionClick();
     ref
         .read(hostChannelProvider)
@@ -265,7 +253,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
             title: download.title,
             channel: download.channel,
             thumbnailUrl: download.thumbnailUrl,
-            webpageUrl: download.filePath,
+            webpageUrl: uri,
             isLocal: true,
           ),
         );

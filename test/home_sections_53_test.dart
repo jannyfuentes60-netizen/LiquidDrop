@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pocoyitube_music/core/channels/host_channel.dart';
@@ -22,9 +23,7 @@ class _FakeHost extends HostChannel {
   Future<List<HomeSection>> getHomeSections() async {
     calls++;
     if (responses.isEmpty) return <HomeSection>[];
-    return responses.length == 1
-        ? responses.first
-        : responses.removeAt(0);
+    return responses.length == 1 ? responses.first : responses.removeAt(0);
   }
 
   @override
@@ -41,8 +40,7 @@ class _FakeHost extends HostChannel {
   Future<void> prebufferVisible(List<MediaItem> items) async {}
 
   @override
-  Future<List<DownloadEntity>> getDownloads() async =>
-      const <DownloadEntity>[];
+  Future<List<DownloadEntity>> getDownloads() async => const <DownloadEntity>[];
 
   @override
   Stream<List<DownloadEntity>> get downloadsStream =>
@@ -54,24 +52,24 @@ class _FakeHost extends HostChannel {
 }
 
 List<HomeSection> _sections() => const <HomeSection>[
-      HomeSection(
-        title: 'Escucha de nuevo',
-        source: 'FEmusic_home',
-        kind: 'ytmShelf',
-        items: <MediaItem>[
-          MediaItem(
-            id: 'rola-uno',
-            title: 'Chicas Superpoderosas',
-            channel: 'Yeri Mua y Emi Blue',
-          ),
-          MediaItem(
-            id: 'rola-dos',
-            title: 'Payaso de Rodeo',
-            channel: 'Caballo Dorado',
-          ),
-        ],
+  HomeSection(
+    title: 'Escucha de nuevo',
+    source: 'FEmusic_home',
+    kind: 'ytmShelf',
+    items: <MediaItem>[
+      MediaItem(
+        id: 'rola-uno',
+        title: 'Chicas Superpoderosas',
+        channel: 'Yeri Mua y Emi Blue',
       ),
-    ];
+      MediaItem(
+        id: 'rola-dos',
+        title: 'Payaso de Rodeo',
+        channel: 'Caballo Dorado',
+      ),
+    ],
+  ),
+];
 
 Future<void> _pumpHome(WidgetTester tester, _FakeHost host) async {
   tester.view.physicalSize = const Size(1080, 2400);
@@ -81,11 +79,16 @@ Future<void> _pumpHome(WidgetTester tester, _FakeHost host) async {
     ProviderScope(
       overrides: [
         hostChannelProvider.overrideWithValue(host),
-        glassModeProvider.overrideWith(
-          () => GlassModeNotifier(GlassMode.off),
-        ),
+        glassModeProvider.overrideWith(() => GlassModeNotifier(GlassMode.off)),
       ],
       child: MaterialApp(
+        locale: const Locale('es'),
+        supportedLocales: const <Locale>[Locale('es'), Locale('en')],
+        localizationsDelegates: const <LocalizationsDelegate<dynamic>>[
+          GlobalMaterialLocalizations.delegate,
+          GlobalCupertinoLocalizations.delegate,
+          GlobalWidgetsLocalizations.delegate,
+        ],
         theme: PocoyiTheme.dark,
         home: const Scaffold(body: HomeScreen()),
       ),
@@ -128,32 +131,30 @@ void main() {
     },
   );
 
-  testWidgets(
-    '5.3 Inicio vacío genuino: texto final y Reintentar recarga',
-    (tester) async {
-      final host = _FakeHost()
-        ..responses = <List<HomeSection>>[<HomeSection>[]];
-      await _pumpHome(tester, host);
-      // Primer vacío + reintento del proveedor, también vacío.
-      await tester.pump(const Duration(seconds: 2));
-      await tester.pump(const Duration(milliseconds: 50));
+  testWidgets('5.3 Inicio vacío genuino: texto final y Reintentar recarga', (
+    tester,
+  ) async {
+    final host = _FakeHost()..responses = <List<HomeSection>>[<HomeSection>[]];
+    await _pumpHome(tester, host);
+    // Primer vacío + reintento del proveedor, también vacío.
+    await tester.pump(const Duration(seconds: 2));
+    await tester.pump(const Duration(milliseconds: 50));
 
-      expect(find.text('Aún no hay nada aquí'), findsOneWidget);
-      expect(
-        find.textContaining('No pudimos cargar tus secciones'),
-        findsOneWidget,
-      );
-      expect(find.textContaining('fase 2'), findsNothing);
-      expect(find.textContaining('motor nativo'), findsNothing);
+    expect(find.text('Aún no hay nada aquí'), findsOneWidget);
+    expect(
+      find.textContaining('No pudimos cargar tus secciones'),
+      findsOneWidget,
+    );
+    expect(find.textContaining('fase 2'), findsNothing);
+    expect(find.textContaining('motor nativo'), findsNothing);
 
-      // La red vuelve: Reintentar pide de nuevo sin reiniciar.
-      host.responses = <List<HomeSection>>[_sections()];
-      await tester.tap(find.text('Reintentar'));
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 50));
+    // La red vuelve: Reintentar pide de nuevo sin reiniciar.
+    host.responses = <List<HomeSection>>[_sections()];
+    await tester.tap(find.text('Reintentar'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
 
-      expect(find.text('Escucha de nuevo'), findsOneWidget);
-      expect(find.text('Aún no hay nada aquí'), findsNothing);
-    },
-  );
+    expect(find.text('Escucha de nuevo'), findsOneWidget);
+    expect(find.text('Aún no hay nada aquí'), findsNothing);
+  });
 }

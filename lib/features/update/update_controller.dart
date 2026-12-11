@@ -1,13 +1,16 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:ui' show PlatformDispatcher;
 
 import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../../core/l10n/app_strings.dart';
 import '../../core/providers/providers.dart';
+import '../../core/settings/app_settings.dart';
 
 /// Actualización dentro de la app (sideload desde GitHub, NO Play Store).
 ///
@@ -136,10 +139,8 @@ class UpdateState {
   }) => UpdateState(
     status: status ?? this.status,
     info: info ?? this.info,
-    installedVersionName:
-        installedVersionName ?? this.installedVersionName,
-    installedVersionCode:
-        installedVersionCode ?? this.installedVersionCode,
+    installedVersionName: installedVersionName ?? this.installedVersionName,
+    installedVersionCode: installedVersionCode ?? this.installedVersionCode,
     progress: progress ?? this.progress,
     error: error,
     isForced: isForced ?? this.isForced,
@@ -167,6 +168,17 @@ class UpdateController extends Notifier<UpdateState> {
     ),
   );
 
+  AppStrings get _strings {
+    final selected = ref.read(appLanguageProvider);
+    final code = switch (selected) {
+      AppLanguage.spanish => 'es',
+      AppLanguage.english => 'en',
+      AppLanguage.system =>
+        PlatformDispatcher.instance.locale.languageCode == 'en' ? 'en' : 'es',
+    };
+    return AppStrings(code);
+  }
+
   @override
   UpdateState build() {
     // Sin red: la última info guardada ya decide si hay una forzada,
@@ -187,9 +199,7 @@ class UpdateController extends Notifier<UpdateState> {
       );
       return;
     }
-    final info = UpdateInfo.fromJson(
-      jsonDecode(raw) as Map<String, dynamic>,
-    );
+    final info = UpdateInfo.fromJson(jsonDecode(raw) as Map<String, dynamic>);
     _apply(
       info,
       installed: installed,
@@ -253,11 +263,11 @@ class UpdateController extends Notifier<UpdateState> {
     } catch (e) {
       // Fase 4.0: el motivo real, no el genérico "Revisa tu
       // conexión": la UI lo muestra y el registro lo guarda.
-      final reason = _checkFailureReason(e);
+      final reason = _checkFailureReason(e, _strings);
       unawaited(
-        ref.read(hostChannelProvider).logLine(
-          'actualizador: fallo al revisar ($reason)',
-        ),
+        ref
+            .read(hostChannelProvider)
+            .logLine('actualizador: fallo al revisar ($reason)'),
       );
       state = state.copyWith(
         status: manual ? UpdateStatus.checkFailed : UpdateStatus.idle,
@@ -267,28 +277,24 @@ class UpdateController extends Notifier<UpdateState> {
   }
 
   /// Motivo real de un fallo de revisión, para la UI y el registro.
-  static String _checkFailureReason(Object e) {
+  static String _checkFailureReason(Object e, AppStrings strings) {
     if (e is DioException) {
       return switch (e.type) {
         DioExceptionType.connectionTimeout ||
         DioExceptionType.sendTimeout ||
-        DioExceptionType.receiveTimeout =>
-          'Tiempo agotado al revisar la actualización (más de 30 s). '
-              'Inténtalo de nuevo.',
-        DioExceptionType.connectionError =>
-          'No se pudo conectar con GitHub para revisar la actualización. '
-              'Revisa tu conexión.',
-        DioExceptionType.badResponse =>
-          'GitHub respondió con un error (HTTP ${e.response?.statusCode ?? '?'}).',
-        DioExceptionType.cancel => 'La revisión se canceló.',
-        _ => 'No se pudo revisar la actualización: '
-            '${e.message ?? 'error de red'}.',
+        DioExceptionType.receiveTimeout => strings.updateCheckTimeout,
+        DioExceptionType.connectionError => strings.updateCheckConnection,
+        DioExceptionType.badResponse => strings.updateCheckHttp(
+          e.response?.statusCode ?? '?',
+        ),
+        DioExceptionType.cancel => strings.updateCheckCancelled,
+        _ => strings.updateCheckNetwork(e.message ?? strings.networkError),
       };
     }
     if (e is FormatException) {
-      return 'La respuesta de GitHub no es un update.json válido.';
+      return strings.updateJsonInvalid;
     }
-    return 'No se pudo revisar la actualización.';
+    return strings.updateCheckFailed;
   }
 
   Future<void> _evaluate(
@@ -319,10 +325,7 @@ class UpdateController extends Notifier<UpdateState> {
         info: info,
         installedVersionName: installedVersionName,
         installedVersionCode: installed,
-        error: manual
-            ? 'No se pudo verificar si la actualización ya está lista. '
-                'Revisa tu conexión e inténtalo más tarde.'
-            : null,
+        error: manual ? _strings.updateReadyCheckFailed : null,
       );
       return;
     }
@@ -332,9 +335,7 @@ class UpdateController extends Notifier<UpdateState> {
         info: info,
         installedVersionName: installedVersionName,
         installedVersionCode: installed,
-        error: manual
-            ? 'La actualización aún no está lista. Inténtalo más tarde.'
-            : null,
+        error: manual ? _strings.updateNotReady : null,
       );
       return;
     }
@@ -402,9 +403,11 @@ class UpdateController extends Notifier<UpdateState> {
       return response.statusCode == 200;
     } on DioException catch (e) {
       unawaited(
-        ref.read(hostChannelProvider).logLine(
-          'actualizador: HEAD del APK falló (${e.type}: ${e.message})',
-        ),
+        ref
+            .read(hostChannelProvider)
+            .logLine(
+              'actualizador: HEAD del APK falló (${e.type}: ${e.message})',
+            ),
       );
       return null;
     }
@@ -457,7 +460,7 @@ class UpdateController extends Notifier<UpdateState> {
       if (!launched) {
         state = state.copyWith(
           status: UpdateStatus.downloadFailed,
-          error: 'No se pudo abrir el instalador del sistema.',
+          error: _strings.installerOpenFailed,
         );
       }
       // Si el instalador abrió, la app pasa a segundo plano; al volver,
@@ -465,7 +468,9 @@ class UpdateController extends Notifier<UpdateState> {
     } on DioException catch (e) {
       state = state.copyWith(
         status: UpdateStatus.downloadFailed,
-        error: 'Falló la descarga: ${e.message ?? 'error de red'}.',
+        error: _strings.updateDownloadFailedReason(
+          e.message ?? _strings.networkError,
+        ),
       );
     }
   }

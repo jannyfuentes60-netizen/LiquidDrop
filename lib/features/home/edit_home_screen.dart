@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../core/l10n/app_strings.dart';
 import '../../core/providers/providers.dart';
 import '../../widgets/mornye_chrome.dart';
 import '../../widgets/mornye_sheet.dart';
@@ -46,20 +47,22 @@ class _EditHomeScreenState extends ConsumerState<EditHomeScreen> {
         (id: 'recommended', visible: true),
       ];
 
-  static const Map<String, String> _titles = <String, String>{
-    'topPicks': 'Top Picks for You',
-    'recentlyPlayed': 'Recently Played',
-    'quickPlay': 'Quick play',
-    'recentlyAdded': 'Añadidos recientemente',
-    'recommended': 'Recommended for you',
+  String _titleFor(BuildContext context, String id) => switch (id) {
+    'topPicks' => context.s.topPicks,
+    'recentlyPlayed' => context.s.recentlyPlayed,
+    'quickPlay' => context.s.quickPlay,
+    'recentlyAdded' => context.s.recentlyAdded,
+    'recommended' => context.s.recommendedForYou,
+    _ => id,
   };
 
-  static const Map<String, String> _subtitles = <String, String>{
-    'topPicks': 'Las mezclas y los lanzamientos del día.',
-    'recentlyPlayed': 'Lo que escuchaste hace poco.',
-    'quickPlay': 'Tus rolas para escuchar rápido.',
-    'recentlyAdded': 'Lo último que llegó a tu biblioteca.',
-    'recommended': 'Sugerencias según lo que escuchas.',
+  String? _subtitleFor(BuildContext context, String id) => switch (id) {
+    'topPicks' => context.s.mixesSubtitle,
+    'recentlyPlayed' => context.s.recentlyPlayedSubtitle,
+    'quickPlay' => context.s.quickPicksSubtitle,
+    'recentlyAdded' => context.s.recentlyAddedSubtitle,
+    'recommended' => context.s.recommendationsSubtitle,
+    _ => null,
   };
 
   List<({String id, bool visible})>? _layout;
@@ -109,8 +112,8 @@ class _EditHomeScreenState extends ConsumerState<EditHomeScreen> {
             // usa `SliverAppBar.large` en sus páginas: la página
             // dentro de una hoja usa `MornyePageSheetHeader` (botón
             // redondo de vidrio + título centrado 17 w600).
-            const SliverToBoxAdapter(
-              child: MornyeSheetPageHeader(title: 'Edit Home'),
+            SliverToBoxAdapter(
+              child: MornyeSheetPageHeader(title: context.s.editHome),
             ),
             if (_loading || _layout == null)
               const SliverFillRemaining(
@@ -122,8 +125,7 @@ class _EditHomeScreenState extends ConsumerState<EditHomeScreen> {
                 child: Padding(
                   padding: const EdgeInsets.fromLTRB(32, 8, 32, 16),
                   child: Text(
-                    'Elige qué secciones aparecen en Inicio y en qué '
-                    'orden. Los cambios se guardan al momento.',
+                    context.s.editHomeHint,
                     style: theme.textTheme.bodyMedium?.copyWith(
                       color: colorScheme.onSurfaceVariant,
                     ),
@@ -170,7 +172,7 @@ class _EditHomeScreenState extends ConsumerState<EditHomeScreen> {
                                   crossAxisAlignment: CrossAxisAlignment.start,
                                   children: <Widget>[
                                     Text(
-                                      _titles[entry.id] ?? entry.id,
+                                      _titleFor(context, entry.id),
                                       maxLines: 1,
                                       overflow: TextOverflow.ellipsis,
                                       style: theme.textTheme.bodyLarge
@@ -179,9 +181,9 @@ class _EditHomeScreenState extends ConsumerState<EditHomeScreen> {
                                             fontWeight: FontWeight.w500,
                                           ),
                                     ),
-                                    if (_subtitles[entry.id] != null)
+                                    if (_subtitleFor(context, entry.id) != null)
                                       Text(
-                                        _subtitles[entry.id]!,
+                                        _subtitleFor(context, entry.id)!,
                                         maxLines: 3,
                                         overflow: TextOverflow.ellipsis,
                                         style: theme.textTheme.bodySmall
@@ -238,7 +240,7 @@ class _EditHomeScreenState extends ConsumerState<EditHomeScreen> {
                         color: colorScheme.error,
                       ),
                       title: Text(
-                        'Restablecer',
+                        context.s.reset,
                         style: TextStyle(color: colorScheme.error),
                       ),
                       // Una acción, no un camino a otra página: sin chevron.

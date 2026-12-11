@@ -310,9 +310,7 @@ class _MornyeBottomBarState extends ConsumerState<MornyeBottomBar>
                   blurEnabled &&
                   liquidGlass &&
                   MornyeTheme.glassClarityOf(context) > 0.2,
-              labels: <String>[
-                for (final dest in destinations) dest.label,
-              ],
+              labels: <String>[for (final dest in destinations) dest.label],
               selectedIndex: selectedIndex,
               onChanged: onSelected,
               padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 5),
@@ -340,14 +338,11 @@ class _MornyeBottomBarState extends ConsumerState<MornyeBottomBar>
                         dest.label,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: Theme.of(context).textTheme.labelSmall
-                            ?.copyWith(
-                              fontSize: glassTabs
-                                  ? MornyeBarSizes.labelSize
-                                  : null,
-                              fontWeight: FontWeight.w600,
-                              color: color,
-                            ),
+                        style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                          fontSize: glassTabs ? MornyeBarSizes.labelSize : null,
+                          fontWeight: FontWeight.w600,
+                          color: color,
+                        ),
                       ),
                     ],
                   ),
@@ -374,7 +369,9 @@ class _MornyeBottomBarState extends ConsumerState<MornyeBottomBar>
           key: ValueKey(
             leading ? 'mornye-compact-leading' : 'mornye-compact-search',
           ),
-          tooltip: leading ? destinations[leadingIndex].label : 'Buscar',
+          tooltip: leading
+              ? destinations[leadingIndex].label
+              : destinations.last.label,
           iconSize: MornyeBarSizes.iconSize,
           constraints: const BoxConstraints.tightFor(
             width: _compactSize,
@@ -459,8 +456,7 @@ class _MornyeBottomBarState extends ConsumerState<MornyeBottomBar>
               return PositionedDirectional(
                 start: leading ? offset : null,
                 end: leading ? null : offset,
-                bottom:
-                    fullIconBottom * (1 - amount) + 26 * amount - 26,
+                bottom: fullIconBottom * (1 - amount) + 26 * amount - 26,
                 width: size,
                 height: size,
                 child: IgnorePointer(
@@ -591,16 +587,12 @@ class _MornyeBottomBarState extends ConsumerState<MornyeBottomBar>
                                 children: [
                                   SizedBox(
                                     width: 60 * amount,
-                                    height: hasPlayer
-                                        ? 48 + 4 * amount
-                                        : 52,
+                                    height: hasPlayer ? 48 + 4 * amount : 52,
                                   ),
                                   Expanded(child: player),
                                   SizedBox(
                                     width: 60 * amount,
-                                    height: hasPlayer
-                                        ? 48 + 4 * amount
-                                        : 52,
+                                    height: hasPlayer ? 48 + 4 * amount : 52,
                                   ),
                                 ],
                               ),

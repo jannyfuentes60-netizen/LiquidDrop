@@ -9,6 +9,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/models/media.dart';
+import '../../core/l10n/app_strings.dart';
 import '../../core/providers/providers.dart';
 import '../../core/theme/mornye_motion.dart';
 import '../../core/theme/mornye_tokens.dart';
@@ -327,8 +328,7 @@ class _SyncedLyricsViewState extends ConsumerState<SyncedLyricsView>
     final shownFirst = shown.reduce(math.min);
     if (shownFirst >= _lines.length) return active;
     if (active.contains(shownFirst)) return active;
-    final movedBack =
-        active.isEmpty || active.reduce(math.min) < shownFirst;
+    final movedBack = active.isEmpty || active.reduce(math.min) < shownFirst;
     if (movedBack) {
       final shownStart = _lines[shownFirst].startMs;
       if (shownStart - positionMs < 750) return shown;
@@ -490,12 +490,12 @@ class _SyncedLyricsViewState extends ConsumerState<SyncedLyricsView>
         // estimado se queda corto cuando hay líneas partidas).
         final next = attempts == 1
             ? estimatedOffset.clamp(0.0, controller.position.maxScrollExtent)
-            : (controller.offset + controller.position.viewportDimension)
-                .clamp(0.0, controller.position.maxScrollExtent);
+            : (controller.offset + controller.position.viewportDimension).clamp(
+                0.0,
+                controller.position.maxScrollExtent,
+              );
         controller.jumpTo(next);
-        WidgetsBinding.instance.addPostFrameCallback(
-          (_) => tryEnsureVisible(),
-        );
+        WidgetsBinding.instance.addPostFrameCallback((_) => tryEnsureVisible());
         return;
       }
       Scrollable.ensureVisible(
@@ -507,6 +507,7 @@ class _SyncedLyricsViewState extends ConsumerState<SyncedLyricsView>
         alignment: 0.5,
       );
     }
+
     WidgetsBinding.instance.addPostFrameCallback((_) => tryEnsureVisible());
   }
 
@@ -722,9 +723,9 @@ class _SyncedLyricsViewState extends ConsumerState<SyncedLyricsView>
                         // Fase 4.0: saltar al siguiente verso también
                         // reanuda el auto-scroll.
                         _userScrolling = false;
-                        ref.read(hostChannelProvider).seekTo(
-                          display.nextStartMs ?? display.gapStartMs,
-                        );
+                        ref
+                            .read(hostChannelProvider)
+                            .seekTo(display.nextStartMs ?? display.gapStartMs);
                       },
                       child: Padding(
                         key: _rowKeys.length > index ? _rowKeys[index] : null,
@@ -746,8 +747,7 @@ class _SyncedLyricsViewState extends ConsumerState<SyncedLyricsView>
                   // con solo voces traseras (sin texto principal)
                   // NO es vacía: va su subrenglón atenuado.
                   final background = line.background?.trim() ?? '';
-                  final row =
-                      line.text.trim().isEmpty && background.isEmpty
+                  final row = line.text.trim().isEmpty && background.isEmpty
                       ? const SizedBox(height: 24)
                       : _LyricLineRow(
                           line: line,
@@ -802,7 +802,7 @@ class _SyncedLyricsViewState extends ConsumerState<SyncedLyricsView>
                       await Clipboard.setData(ClipboardData(text: line.text));
                       if (!context.mounted) return;
                       ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(content: Text('Línea copiada')),
+                        SnackBar(content: Text(context.s.lineCopied)),
                       );
                     },
                     child: AnimatedOpacity(
@@ -873,6 +873,7 @@ class _SyncedLyricsViewState extends ConsumerState<SyncedLyricsView>
   }
 
   void _showLyricsOptions(BuildContext context) {
+    final strings = context.s;
     final messenger = ScaffoldMessenger.of(context);
     final result = _lastResult;
     showMornyeSheet<void>(
@@ -885,37 +886,37 @@ class _SyncedLyricsViewState extends ConsumerState<SyncedLyricsView>
           const SizedBox(height: 8),
           MornyeMenuRow(
             icon: Icons.copy,
-            label: 'Copiar letra',
+            label: strings.copyLyrics,
             onTap: () async {
               Navigator.of(context).pop();
               if (result == null || result.lines.isEmpty) {
                 messenger.showSnackBar(
-                  const SnackBar(content: Text('Sin letra para copiar')),
+                  SnackBar(content: Text(strings.noLyricsToCopy)),
                 );
                 return;
               }
               final text = result.lines.map((l) => l.text).join('\n');
               await Clipboard.setData(ClipboardData(text: text));
               messenger.showSnackBar(
-                const SnackBar(content: Text('Letra copiada')),
+                SnackBar(content: Text(strings.lyricsCopied)),
               );
             },
           ),
           MornyeMenuRow(
             icon: Icons.share,
-            label: 'Compartir letra',
+            label: strings.shareLyrics,
             onTap: () async {
               Navigator.of(context).pop();
               if (result == null || result.lines.isEmpty) {
                 messenger.showSnackBar(
-                  const SnackBar(content: Text('Sin letra para compartir')),
+                  SnackBar(content: Text(strings.noLyricsToShare)),
                 );
                 return;
               }
               final text = result.lines.map((l) => l.text).join('\n');
               await Clipboard.setData(ClipboardData(text: text));
               messenger.showSnackBar(
-                const SnackBar(content: Text('Letra copiada')),
+                SnackBar(content: Text(strings.lyricsCopied)),
               );
             },
           ),
@@ -946,21 +947,18 @@ class _NoLyrics extends StatelessWidget {
               color: theme.colorScheme.secondary,
             ),
             const SizedBox(height: 12),
-            const Text('Sin letra para esta rola'),
+            Text(context.s.noLyricsForSong),
             if (searchedIn != null && searchedIn!.isNotEmpty) ...<Widget>[
               const SizedBox(height: 4),
               Text(
-                'Buscado en: $searchedIn',
+                context.s.searchedIn(searchedIn!),
                 style: theme.textTheme.bodySmall?.copyWith(
                   color: theme.colorScheme.secondary,
                 ),
               ),
             ],
             const SizedBox(height: 12),
-            TextButton(
-              onPressed: onRetry,
-              child: const Text('Buscar de nuevo'),
-            ),
+            TextButton(onPressed: onRetry, child: Text(context.s.searchAgain)),
           ],
         ),
       ),
@@ -1247,9 +1245,7 @@ class _WordSweepPainter extends CustomPainter {
         if (syllables.length >= 2 &&
             syllables.map((s) => s.text).join('') == word.text) {
           for (final syllable in syllables) {
-            ranges.add(
-              (start: offset, end: offset + syllable.text.length),
-            );
+            ranges.add((start: offset, end: offset + syllable.text.length));
             offset += syllable.text.length;
           }
         } else {
@@ -1379,9 +1375,7 @@ class _WordSweepPainter extends CustomPainter {
     for (final box in boxes) {
       if (remaining <= 0) break;
       final take = math.min(box.width, remaining);
-      rects.add(
-        Rect.fromLTWH(box.left, box.top - 4, take, box.height + 8),
-      );
+      rects.add(Rect.fromLTWH(box.left, box.top - 4, take, box.height + 8));
       remaining -= take;
     }
     return rects;
@@ -1544,9 +1538,7 @@ class _MusicGapRow extends StatelessWidget {
         final next = nextStartMs;
         final inGap =
             positionMs >= gapStartMs && (next == null || positionMs < next);
-        final total = next == null
-            ? 0
-            : (next - gapStartMs).clamp(1, 1 << 31);
+        final total = next == null ? 0 : (next - gapStartMs).clamp(1, 1 << 31);
         final progress = next == null || !inGap
             ? 0.0
             : ((positionMs - gapStartMs) / total).clamp(0.0, 1.0);
@@ -1582,10 +1574,7 @@ class _MusicGapRow extends StatelessWidget {
                 Text(
                   '$remainingSec s',
                   style: (theme.textTheme.bodyMedium ?? const TextStyle())
-                      .copyWith(
-                        color: onSurface,
-                        fontWeight: FontWeight.w600,
-                      ),
+                      .copyWith(color: onSurface, fontWeight: FontWeight.w600),
                 ),
               ],
             ],

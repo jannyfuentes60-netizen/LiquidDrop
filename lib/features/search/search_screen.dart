@@ -6,6 +6,7 @@ import 'package:flutter/rendering.dart' show ScrollCacheExtent;
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../core/l10n/app_strings.dart';
 import '../../core/models/media.dart';
 import '../../core/providers/providers.dart';
 import '../../widgets/bottom_clearance.dart';
@@ -123,7 +124,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
       // `deezer:` y NO se reproducen: el tap abre la descarga). El
       // pre-buffer es solo para YouTube.
       final results = _source == 'deezer'
-          ? await DeezerClient().search(query)
+          ? await DeezerClient(strings: context.s).search(query)
           : await host.searchYtmusic(query);
       if (!mounted) return;
       setState(() {
@@ -201,11 +202,8 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
   void _openCollection(MediaItem item) {
     // Una playlist/álbum/artista (browseId) no es una rola: todavía no
     // hay pantalla de lista (fase 6).
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text('Las listas se abren en una pantalla aparte'),
-      ),
-    );
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text(context.s.listsOpenElsewhere)));
   }
 
   @override
@@ -237,7 +235,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
             child: Semantics(
               header: true,
               child: Text(
-                'Buscar',
+                context.s.search,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: theme.textTheme.titleLarge?.copyWith(
@@ -266,8 +264,8 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                   onTapOutside: (_) => _focusNode.unfocus(),
                   decoration: InputDecoration(
                     hintText: _source == 'deezer'
-                        ? 'Canciones, artistas…'
-                        : 'Canciones, artistas, listas…',
+                        ? context.s.searchSongsArtists
+                        : context.s.searchSongsArtistsLists,
                     hintStyle: TextStyle(
                       color: theme.colorScheme.onSurfaceVariant,
                     ),
@@ -286,7 +284,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                             icon: const Icon(
                               CupertinoIcons.clear_circled_solid,
                             ),
-                            tooltip: 'Limpiar',
+                            tooltip: context.s.clear,
                             onPressed: _clear,
                           ),
                     suffixIconConstraints: const BoxConstraints.tightFor(
@@ -351,14 +349,12 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
               hasScrollBody: false,
               child: _SearchEmptyState(
                 icon: CupertinoIcons.search,
-                title: _source == 'deezer'
-                    ? 'Busca en Deezer'
-                    : 'Busca en YouTube Music',
+                title: context.s.searchIn(
+                  _source == 'deezer' ? 'Deezer' : 'YouTube Music',
+                ),
                 message: _source == 'deezer'
-                    ? 'Escribe una canción o un artista y pulsa buscar. '
-                          'El audio se descarga de YouTube.'
-                    : 'Escribe una canción, un artista o una lista y '
-                          'pulsa buscar.',
+                    ? context.s.searchExternalHint
+                    : context.s.searchEmptyHint,
               ),
             )
           else ...<Widget>[
@@ -371,7 +367,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                       child: Semantics(
                         header: true,
                         child: Text(
-                          'Recientes',
+                          context.s.recents,
                           style: theme.textTheme.titleMedium?.copyWith(
                             color: theme.colorScheme.onSurface,
                             fontWeight: FontWeight.w600,
@@ -384,8 +380,8 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                         HapticFeedback.selectionClick();
                         ref.read(recentSearchesProvider.notifier).clear();
                       },
-                      child: const Text(
-                        'Eliminar todo',
+                      child: Text(
+                        context.s.deleteAll,
                         style: TextStyle(
                           color: Color(0xFFFF3B30),
                           fontWeight: FontWeight.w600,
@@ -429,7 +425,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
             hasScrollBody: false,
             child: _SearchEmptyState(
               icon: CupertinoIcons.exclamationmark_triangle,
-              title: 'No se pudo buscar',
+              title: context.s.searchFailed,
               message: _error!,
             ),
           )
@@ -438,11 +434,8 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
             hasScrollBody: false,
             child: _SearchEmptyState(
               icon: CupertinoIcons.search,
-              title: 'Sin resultados',
-              message: query.isEmpty
-                  ? 'No encontramos nada para esa búsqueda.'
-                  : 'No encontramos nada para "$query". '
-                        'Prueba con otro nombre.',
+              title: context.s.noResults,
+              message: context.s.noResultsFor(query),
             ),
           )
         else ...<Widget>[
@@ -464,7 +457,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                 child: Row(
                   children: <Widget>[
                     MornyeFilterChip(
-                      label: 'Todo',
+                      label: context.s.all,
                       selected: _filter == 'all',
                       onTap: () {
                         HapticFeedback.selectionClick();
@@ -473,7 +466,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                     ),
                     const SizedBox(width: 8),
                     MornyeFilterChip(
-                      label: 'Canciones',
+                      label: context.s.songs,
                       selected: _filter == 'songs',
                       onTap: () {
                         HapticFeedback.selectionClick();
@@ -482,7 +475,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                     ),
                     const SizedBox(width: 8),
                     MornyeFilterChip(
-                      label: 'Colecciones',
+                      label: context.s.collections,
                       selected: _filter == 'collections',
                       onTap: () {
                         HapticFeedback.selectionClick();
@@ -495,8 +488,8 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
             ),
           ),
           if (_visibleCollections.isNotEmpty) ...<Widget>[
-            const SliverToBoxAdapter(
-              child: _ResultSectionHeader(title: 'Listas, álbumes y artistas'),
+            SliverToBoxAdapter(
+              child: _ResultSectionHeader(title: context.s.listsAlbumsArtists),
             ),
             SliverList(
               delegate: SliverChildBuilderDelegate((context, index) {
@@ -510,8 +503,8 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
             ),
           ],
           if (_visibleSongs.isNotEmpty) ...<Widget>[
-            const SliverToBoxAdapter(
-              child: _ResultSectionHeader(title: 'Canciones'),
+            SliverToBoxAdapter(
+              child: _ResultSectionHeader(title: context.s.songs),
             ),
             SliverList(
               delegate: SliverChildBuilderDelegate((context, index) {
@@ -574,7 +567,7 @@ class _RecentSearchRow extends StatelessWidget {
       ),
       trailing: IconButton(
         icon: const Icon(CupertinoIcons.xmark, size: 16),
-        tooltip: 'Borrar',
+        tooltip: context.s.removeRecent,
         onPressed: () {
           HapticFeedback.selectionClick();
           onDelete();

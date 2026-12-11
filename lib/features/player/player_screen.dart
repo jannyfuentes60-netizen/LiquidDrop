@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/models/media.dart';
+import '../../core/l10n/app_strings.dart';
 import '../../core/providers/providers.dart';
 import '../../core/theme/mornye_motion.dart';
 import '../../core/theme/mornye_tokens.dart';
@@ -233,14 +234,12 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     _sleepTimer = Timer(Duration(minutes: minutes), () {
       ref.read(hostChannelProvider).stopPlayback();
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Temporizador: reproducción detenida')),
-      );
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(context.s.timerStopped)));
       setState(() => _sleepMinutes = null);
     });
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text('Temporizador activado: $minutes min')),
-    );
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text(context.s.timerSet(minutes))));
   }
 
   @override
@@ -352,7 +351,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
         height: 56,
         child: Center(
           child: IconButton(
-            tooltip: 'Minimizar',
+            tooltip: context.s.minimize,
             onPressed: _minimize,
             icon: Container(
               width: 36,
@@ -561,10 +560,10 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                               child: Container(
                                 color: PocoyiColors.darkSurfaceVariant,
                                 child: CoverImage(
-    url: player.thumbnailUrl,
-    videoId: player.videoId,
-    iconSize: 96,
-  ),
+                                  url: player.thumbnailUrl,
+                                  videoId: player.videoId,
+                                  iconSize: 96,
+                                ),
                               ),
                             ),
                           ),
@@ -644,10 +643,10 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                           child: Container(
                             color: PocoyiColors.darkSurfaceVariant,
                             child: CoverImage(
-    url: player.thumbnailUrl,
-    videoId: player.videoId,
-    iconSize: 96,
-  ),
+                              url: player.thumbnailUrl,
+                              videoId: player.videoId,
+                              iconSize: 96,
+                            ),
                           ),
                         ),
                       ),
@@ -759,7 +758,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                           ? () => _goToPage(PlayerPanel.cover)
                           : null,
                       child: _MarqueeText(
-                        player.title ?? 'Sin pista',
+                        player.title ?? context.s.noTrack,
                         style: Theme.of(context).textTheme.titleLarge?.copyWith(
                           fontSize: titleSize,
                           height: MornyePlayer.headerLineHeight,
@@ -804,7 +803,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                         child: Padding(
                           padding: const EdgeInsets.only(top: 2),
                           child: Text(
-                            _artistsExpanded ? 'Ver menos' : 'Ver más',
+                            _artistsExpanded
+                                ? context.s.viewLess
+                                : context.s.viewMore,
                             style: Theme.of(context).textTheme.bodySmall
                                 ?.copyWith(
                                   color: Theme.of(context).colorScheme.primary,
@@ -826,7 +827,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                 child: IconButton(
                   iconSize: iconSize,
                   color: Colors.white,
-                  tooltip: player.isLiked ? 'Quitar de favoritos' : 'Favorito',
+                  tooltip: player.isLiked
+                      ? context.s.removeFavorite
+                      : context.s.favorite,
                   icon: Icon(
                     player.isLiked
                         ? CupertinoIcons.star_fill
@@ -851,7 +854,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                   child: IconButton(
                     iconSize: iconSize,
                     color: Colors.white,
-                    tooltip: 'Descargar',
+                    tooltip: context.s.download,
                     icon: const Icon(CupertinoIcons.arrow_down_circle),
                     onPressed: () {
                       HapticFeedback.lightImpact();
@@ -885,7 +888,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                     builder: (buttonContext) => IconButton(
                       iconSize: iconSize,
                       color: Colors.white,
-                      tooltip: 'Más opciones',
+                      tooltip: context.s.moreOptions,
                       icon: const Icon(CupertinoIcons.ellipsis),
                       onPressed: () => _showActionsSheet(buttonContext, player),
                     ),
@@ -1044,7 +1047,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                 children: <Widget>[
                   _SkipButton(
                     icon: CupertinoIcons.backward_fill,
-                    tooltip: 'Anterior',
+                    tooltip: context.s.previous,
                     onPressed: () {
                       HapticFeedback.lightImpact();
                       host.previous();
@@ -1074,7 +1077,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                   ),
                   _SkipButton(
                     icon: CupertinoIcons.forward_fill,
-                    tooltip: 'Siguiente',
+                    tooltip: context.s.next,
                     onPressed: () {
                       HapticFeedback.lightImpact();
                       host.next();
@@ -1109,8 +1112,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                 children: <Widget>[
                   IconButton(
                     tooltip: _page >= 0.5 && _page < 1.5
-                        ? 'Volver al reproductor'
-                        : 'Letra',
+                        ? context.s.backToPlayer
+                        : context.s.lyrics,
                     color: Colors.white,
                     style: IconButton.styleFrom(
                       backgroundColor: _page >= 0.5 && _page < 1.5
@@ -1125,7 +1128,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                     ),
                   ),
                   IconButton(
-                    tooltip: 'Salida de audio',
+                    tooltip: context.s.audioOutput,
                     color: Colors.white,
                     // Mornye `AudioOutputButton`: icono de grupo de
                     // bocinas. Fase 4.0: abre la hoja dentro de la app
@@ -1139,7 +1142,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                     },
                   ),
                   IconButton(
-                    tooltip: 'A continuación',
+                    tooltip: context.s.upNext,
                     color: Colors.white,
                     style: IconButton.styleFrom(
                       backgroundColor: _page >= 1.5
@@ -1216,20 +1219,20 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       quickActions: <MornyeMenuAction>[
         MornyeMenuAction(
           icon: player.isLiked ? CupertinoIcons.star_fill : CupertinoIcons.star,
-          label: 'Favorito',
+          label: context.s.favorite,
           selected: player.isLiked,
           onPressed: () => host.toggleLike(),
         ),
         MornyeMenuAction(
           icon: CupertinoIcons.share_solid,
-          label: 'Compartir',
+          label: context.s.share,
           onPressed: () {
             final link = player.videoId.isNotEmpty
                 ? 'https://music.youtube.com/watch?v=${player.videoId}'
                 : '${player.title ?? ''} - ${player.channel ?? ''}';
             Clipboard.setData(ClipboardData(text: link));
             messenger.showSnackBar(
-              const SnackBar(content: Text('Enlace copiado')),
+              SnackBar(content: Text(context.s.linkCopied)),
             );
           },
         ),
@@ -1238,7 +1241,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
         <MornyeMenuAction>[
           MornyeMenuAction(
             icon: CupertinoIcons.info,
-            label: 'Detalles',
+            label: context.s.details,
             onPressed: () => showAudioInfoSheet(
               context,
               player: player,
@@ -1249,14 +1252,14 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
           if (hasLyrics)
             MornyeMenuAction(
               icon: CupertinoIcons.quote_bubble,
-              label: 'Share lyrics',
+              label: context.s.shareLyrics,
               onPressed: () => _shareLyrics(context, player),
             ),
         ],
         <MornyeMenuAction>[
           MornyeMenuAction(
             icon: CupertinoIcons.gauge,
-            label: 'Tempo',
+            label: context.s.tempo,
             subtitle: '${player.playbackSpeed}×',
             onPressed: () => _showTempoMenu(context, player),
           ),
@@ -1264,12 +1267,12 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
             icon: _showVolume
                 ? CupertinoIcons.speaker_slash
                 : CupertinoIcons.speaker_2,
-            label: _showVolume ? 'Ocultar volumen' : 'Mostrar volumen',
+            label: _showVolume ? context.s.hideVolume : context.s.showVolume,
             onPressed: () => setState(() => _showVolume = !_showVolume),
           ),
           MornyeMenuAction(
             icon: CupertinoIcons.moon_zzz,
-            label: 'Sleep timer',
+            label: context.s.sleepTimer,
             subtitle: _sleepMinutes == null ? null : '$_sleepMinutes min',
             onPressed: () => _showSleepMenu(context),
           ),
@@ -1292,12 +1295,12 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
         )
         .value;
     if (lyrics == null || lyrics.lines.isEmpty) {
-      messenger.showSnackBar(const SnackBar(content: Text('Sin letra')));
+      messenger.showSnackBar(SnackBar(content: Text(context.s.noLyrics)));
       return;
     }
     final text = lyrics.lines.map((l) => l.text).join('\n');
     Clipboard.setData(ClipboardData(text: text));
-    messenger.showSnackBar(const SnackBar(content: Text('Letra copiada')));
+    messenger.showSnackBar(SnackBar(content: Text(context.s.lyricsCopied)));
   }
 
   Future<void> _showTempoMenu(BuildContext context, PlayerState player) async {
@@ -1339,7 +1342,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
           for (final minutes in options)
             MornyeMenuRow(
               icon: CupertinoIcons.moon_zzz,
-              label: minutes == null ? 'Apagado' : '$minutes minutos',
+              label: minutes == null
+                  ? context.s.timerOff
+                  : context.s.minutes(minutes),
               selected: _sleepMinutes == minutes,
               onTap: () {
                 Navigator.of(context).pop();
@@ -1599,7 +1604,7 @@ class _ExplicitBadge extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     return Semantics(
-      label: 'Explícito',
+      label: context.s.explicit,
       child: ConstrainedBox(
         constraints: const BoxConstraints(minWidth: 18, minHeight: 18),
         child: DecoratedBox(

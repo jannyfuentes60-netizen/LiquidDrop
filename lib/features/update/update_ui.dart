@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../widgets/mornye_chrome.dart';
+import '../../core/l10n/app_strings.dart';
 import '../../widgets/mornye_sheet.dart';
 import 'update_controller.dart';
 
@@ -38,10 +39,7 @@ class _UpdatePrimaryButton extends StatelessWidget {
             alpha: 0.4,
           ),
           shape: const StadiumBorder(),
-          textStyle: const TextStyle(
-            fontSize: 17,
-            fontWeight: FontWeight.w600,
-          ),
+          textStyle: const TextStyle(fontSize: 17, fontWeight: FontWeight.w600),
         ),
         child: Text(label),
       ),
@@ -65,10 +63,7 @@ class _UpdateGhostButton extends StatelessWidget {
         onPressed: onPressed,
         style: TextButton.styleFrom(
           foregroundColor: Theme.of(context).colorScheme.primary,
-          textStyle: const TextStyle(
-            fontSize: 17,
-            fontWeight: FontWeight.w600,
-          ),
+          textStyle: const TextStyle(fontSize: 17, fontWeight: FontWeight.w600),
         ),
         child: Text(label),
       ),
@@ -90,8 +85,7 @@ class UpdateAvailableSheet extends ConsumerWidget {
     final info = state.info;
     final downloading = state.status == UpdateStatus.downloading;
     final failed = state.status == UpdateStatus.downloadFailed;
-    final permissionNeeded =
-        state.status == UpdateStatus.permissionNeeded;
+    final permissionNeeded = state.status == UpdateStatus.permissionNeeded;
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -108,7 +102,7 @@ class UpdateAvailableSheet extends ConsumerWidget {
             const SizedBox(width: 10),
             Expanded(
               child: Text(
-                'Actualización disponible',
+                context.s.updateAvailable,
                 style: theme.textTheme.titleLarge?.copyWith(
                   fontWeight: FontWeight.w700,
                 ),
@@ -119,7 +113,7 @@ class UpdateAvailableSheet extends ConsumerWidget {
         const SizedBox(height: 8),
         if (info != null)
           Text(
-            'Versión ${info.versionName} ya está lista.',
+            context.s.versionReady(info.versionName),
             style: theme.textTheme.bodyLarge,
           ),
         if (info != null && info.notes.isNotEmpty) ...<Widget>[
@@ -139,26 +133,26 @@ class UpdateAvailableSheet extends ConsumerWidget {
           ),
           const SizedBox(height: 8),
           Text(
-            'Descargando… ${(state.progress * 100).round()}%',
+            context.s.downloadingUpdatePercent((state.progress * 100).round()),
             style: theme.textTheme.bodyMedium?.copyWith(
               color: theme.colorScheme.onSurfaceVariant,
             ),
           ),
         ] else if (failed) ...<Widget>[
           Text(
-            state.error ?? 'Falló la descarga.',
+            state.error ?? context.s.updateDownloadFailed,
             style: theme.textTheme.bodyMedium?.copyWith(
               color: theme.colorScheme.error,
             ),
           ),
           const SizedBox(height: 12),
           _UpdatePrimaryButton(
-            label: 'Reintentar',
+            label: context.s.retry,
             onPressed: notifier.startDownload,
           ),
           const SizedBox(height: 4),
           _UpdateGhostButton(
-            label: 'Más tarde',
+            label: context.s.later,
             onPressed: () {
               unawaited(notifier.dismissOptional());
               Navigator.of(context).pop();
@@ -166,28 +160,27 @@ class UpdateAvailableSheet extends ConsumerWidget {
           ),
         ] else if (permissionNeeded) ...<Widget>[
           Text(
-            'Para instalar, permite "Instalar apps desconocidas" para '
-            'PocoyiTUBE Music en Ajustes del sistema.',
+            context.s.unknownAppsPermission,
             style: theme.textTheme.bodyMedium,
           ),
           const SizedBox(height: 12),
           _UpdatePrimaryButton(
-            label: 'Abrir Ajustes',
+            label: context.s.openSettings,
             onPressed: notifier.openInstallSettings,
           ),
           const SizedBox(height: 4),
           _UpdateGhostButton(
-            label: 'Actualizar',
+            label: context.s.updateNow,
             onPressed: notifier.startDownload,
           ),
         ] else ...<Widget>[
           _UpdatePrimaryButton(
-            label: 'Actualizar',
+            label: context.s.updateNow,
             onPressed: notifier.startDownload,
           ),
           const SizedBox(height: 4),
           _UpdateGhostButton(
-            label: 'Más tarde',
+            label: context.s.later,
             onPressed: () {
               unawaited(notifier.dismissOptional());
               Navigator.of(context).pop();
@@ -215,8 +208,7 @@ class ForcedUpdateScreen extends ConsumerWidget {
     final info = state.info;
     final downloading = state.status == UpdateStatus.downloading;
     final failed = state.status == UpdateStatus.downloadFailed;
-    final permissionNeeded =
-        state.status == UpdateStatus.permissionNeeded;
+    final permissionNeeded = state.status == UpdateStatus.permissionNeeded;
     return PopScope(
       canPop: false,
       child: Scaffold(
@@ -240,7 +232,7 @@ class ForcedUpdateScreen extends ConsumerWidget {
                         ),
                         const SizedBox(height: 16),
                         Text(
-                          'Actualización obligatoria',
+                          context.s.forcedUpdate,
                           textAlign: TextAlign.center,
                           style: theme.textTheme.titleLarge?.copyWith(
                             fontWeight: FontWeight.w700,
@@ -248,8 +240,7 @@ class ForcedUpdateScreen extends ConsumerWidget {
                         ),
                         const SizedBox(height: 8),
                         Text(
-                          'Tu versión ya es muy vieja. Tienes que '
-                          'actualizar para seguir usando PocoyiTUBE Music.',
+                          context.s.forcedUpdateHint,
                           textAlign: TextAlign.center,
                           style: theme.textTheme.bodyMedium?.copyWith(
                             color: theme.colorScheme.onSurfaceVariant,
@@ -258,7 +249,7 @@ class ForcedUpdateScreen extends ConsumerWidget {
                         if (info != null) ...<Widget>[
                           const SizedBox(height: 16),
                           Text(
-                            'Versión ${info.versionName}',
+                            context.s.versionLabel(info.versionName),
                             textAlign: TextAlign.center,
                             style: theme.textTheme.bodyLarge?.copyWith(
                               fontWeight: FontWeight.w600,
@@ -270,8 +261,7 @@ class ForcedUpdateScreen extends ConsumerWidget {
                               info.notes,
                               textAlign: TextAlign.center,
                               style: theme.textTheme.bodyMedium?.copyWith(
-                                color:
-                                    theme.colorScheme.onSurfaceVariant,
+                                color: theme.colorScheme.onSurfaceVariant,
                               ),
                             ),
                           ],
@@ -279,23 +269,21 @@ class ForcedUpdateScreen extends ConsumerWidget {
                         const SizedBox(height: 24),
                         if (downloading) ...<Widget>[
                           LinearProgressIndicator(
-                            value: state.progress > 0
-                                ? state.progress
-                                : null,
+                            value: state.progress > 0 ? state.progress : null,
                             borderRadius: BorderRadius.circular(4),
                           ),
                           const SizedBox(height: 8),
                           Text(
-                            'Descargando… '
-                            '${(state.progress * 100).round()}%',
+                            context.s.downloadingUpdatePercent(
+                              (state.progress * 100).round(),
+                            ),
                             style: theme.textTheme.bodyMedium?.copyWith(
-                              color:
-                                  theme.colorScheme.onSurfaceVariant,
+                              color: theme.colorScheme.onSurfaceVariant,
                             ),
                           ),
                         ] else if (failed) ...<Widget>[
                           Text(
-                            state.error ?? 'Falló la descarga.',
+                            state.error ?? context.s.updateDownloadFailed,
                             textAlign: TextAlign.center,
                             style: theme.textTheme.bodyMedium?.copyWith(
                               color: theme.colorScheme.error,
@@ -303,31 +291,28 @@ class ForcedUpdateScreen extends ConsumerWidget {
                           ),
                           const SizedBox(height: 16),
                           _UpdatePrimaryButton(
-                            label: 'Reintentar',
+                            label: context.s.retry,
                             onPressed: notifier.startDownload,
                           ),
                         ] else if (permissionNeeded) ...<Widget>[
                           Text(
-                            'Para instalar, permite "Instalar apps '
-                            'desconocidas" para PocoyiTUBE Music en '
-                            'Ajustes del sistema. Después vuelve aquí y '
-                            'toca Actualizar.',
+                            context.s.unknownAppsPermission,
                             textAlign: TextAlign.center,
                             style: theme.textTheme.bodyMedium,
                           ),
                           const SizedBox(height: 16),
                           _UpdatePrimaryButton(
-                            label: 'Abrir Ajustes',
+                            label: context.s.openSettings,
                             onPressed: notifier.openInstallSettings,
                           ),
                           const SizedBox(height: 8),
                           _UpdatePrimaryButton(
-                            label: 'Actualizar',
+                            label: context.s.updateNow,
                             onPressed: notifier.startDownload,
                           ),
                         ] else ...<Widget>[
                           _UpdatePrimaryButton(
-                            label: 'Actualizar',
+                            label: context.s.updateNow,
                             onPressed: notifier.startDownload,
                           ),
                         ],

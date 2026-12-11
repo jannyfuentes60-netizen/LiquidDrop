@@ -22,6 +22,13 @@
          archivos de audio de Music/PocoyiTUBE Music en MediaStore
          (API 33+). Se pide en tiempo de ejecución al abrir la app. -->
     <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
+    <!-- Configuración inicial (5.4): multimedia incluye audio y video
+         en Android 13+; en versiones anteriores se pide el permiso
+         clásico de almacenamiento de lectura. -->
+    <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
+    <uses-permission
+        android:name="android.permission.READ_EXTERNAL_STORAGE"
+        android:maxSdkVersion="32" />
 
     <application
         android:label="PocoyiTUBE Music"

@@ -35,7 +35,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 class AppContainer(val application: Application) {
     val database: AppDatabase = AppDatabase.getInstance(application)
     val preferencesRepository = UserPreferencesRepository(application)
-    val youtubeDlRepository = YoutubeDlRepository(application)
+    val youtubeDlRepository = YoutubeDlRepository(application, preferencesRepository)
 
     // Reproductor (fase 3): perezoso — crear el ExoPlayer no cuesta
     // hasta que se usa, y la app debe abrir sin cargar el motor de

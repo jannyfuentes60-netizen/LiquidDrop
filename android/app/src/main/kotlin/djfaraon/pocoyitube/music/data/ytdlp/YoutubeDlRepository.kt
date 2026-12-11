@@ -9,6 +9,8 @@ import android.os.Environment
 import android.provider.MediaStore
 import android.webkit.MimeTypeMap
 import djfaraon.pocoyitube.music.LiquidDropApp
+import djfaraon.pocoyitube.music.data.DownloadFolder
+import djfaraon.pocoyitube.music.data.local.UserPreferencesRepository
 import djfaraon.pocoyitube.music.model.AudioFormatOption
 import djfaraon.pocoyitube.music.model.DownloadConfig
 import djfaraon.pocoyitube.music.model.DownloadMode
@@ -246,10 +248,16 @@ data class DownloadedFileResult(
     val uri: Uri?,
     val absolutePath: String?,
     val fileSizeBytes: Long,
-    val fileName: String
+    val fileName: String,
+    // Aviso visible si la carpeta elegida no estaba disponible y se
+    // guardó en la predeterminada (5.4). Null = guardado normal.
+    val warning: String? = null
 )
 
-class YoutubeDlRepository(private val context: Context) {
+class YoutubeDlRepository(
+    private val context: Context,
+    private val preferencesRepository: UserPreferencesRepository
+) {
 
     private val json = Json {
         ignoreUnknownKeys = true
@@ -3847,7 +3855,7 @@ class YoutubeDlRepository(private val context: Context) {
         )
     }
 
-    private fun publishToDeviceLibrary(
+    private suspend fun publishToDeviceLibrary(
         sourceFile: File,
         isAudio: Boolean,
         preferredBaseName: String? = null
@@ -3860,6 +3868,35 @@ class YoutubeDlRepository(private val context: Context) {
             ?: if (isAudio) "audio/*" else "video/*"
         val fileSize = sourceFile.length()
 
+        // 5.4: carpeta elegida por el usuario (SAF). Audio y video
+        // van ahí en vez de crear Music/Movies PocoyiTUBE Music. Si
+        // no hay carpeta, publish devuelve null y sigue el camino de
+        // siempre. Si la elegida ya no está disponible, también
+        // devuelve null y se guarda en la predeterminada con aviso:
+        // la descarga no se pierde por un permiso revocado.
+        val folderState = runCatching {
+            DownloadFolder.current(context, preferencesRepository)
+        }.getOrNull()
+        val folderWarning = if (folderState?.isCustom == true) {
+            "La carpeta elegida no estaba disponible; se guardó en la predeterminada."
+        } else {
+            null
+        }
+        val chosen = DownloadFolder.publish(
+            context = context,
+            preferences = preferencesRepository,
+            sourceFile = sourceFile,
+            displayName = displayName,
+            mimeType = mimeType
+        )
+        if (chosen != null) {
+            return DownloadedFileResult(
+                uri = chosen.uri,
+                absolutePath = chosen.displayPath,
+                fileSizeBytes = chosen.fileSizeBytes,
+                fileName = chosen.fileName
+            )
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val resolver = context.contentResolver
             val (collection, relativePath) = if (isAudio) {
@@ -3878,7 +3915,9 @@ class YoutubeDlRepository(private val context: Context) {
             }
 
             val targetUri = resolver.insert(collection, values)
-                ?: return fallbackSaveToAppDownloads(sourceFile, mimeType, displayName)
+                ?: return fallbackSaveToAppDownloads(
+                    sourceFile, mimeType, displayName, folderWarning
+                )
 
             resolver.openOutputStream(targetUri)?.use { out ->
                 FileInputStream(sourceFile).use { input ->
@@ -3894,10 +3933,13 @@ class YoutubeDlRepository(private val context: Context) {
                 uri = targetUri,
                 absolutePath = "$relativePath/$displayName",
                 fileSizeBytes = fileSize,
-                fileName = displayName
+                fileName = displayName,
+                warning = folderWarning
             )
         } else {
-            return fallbackSaveToAppDownloads(sourceFile, mimeType, displayName)
+            return fallbackSaveToAppDownloads(
+                sourceFile, mimeType, displayName, folderWarning
+            )
         }
     }
 
@@ -3916,7 +3958,8 @@ class YoutubeDlRepository(private val context: Context) {
     private fun fallbackSaveToAppDownloads(
         sourceFile: File,
         mimeType: String,
-        displayName: String = sourceFile.name
+        displayName: String = sourceFile.name,
+        warning: String? = null
     ): DownloadedFileResult {
         val publicDir = File(
             Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
@@ -3941,7 +3984,8 @@ class YoutubeDlRepository(private val context: Context) {
             uri = Uri.fromFile(destFile),
             absolutePath = destFile.absolutePath,
             fileSizeBytes = destFile.length(),
-            fileName = displayName
+            fileName = displayName,
+            warning = warning
         )
     }
 }

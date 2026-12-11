@@ -2,10 +2,13 @@ import 'dart:async';
 
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
+import 'core/l10n/app_strings.dart';
 import 'core/providers/providers.dart';
+import 'core/settings/app_settings.dart';
 import 'core/theme/mornye_motion.dart';
 import 'core/theme/mornye_tokens.dart';
 import 'features/album/album_page.dart';
@@ -13,6 +16,7 @@ import 'features/downloads/download_sheet.dart';
 import 'features/downloads/downloads_screen.dart';
 import 'features/home/edit_home_screen.dart';
 import 'features/home/home_screen.dart';
+import 'features/onboarding/initial_setup_screen.dart';
 import 'features/player/player_screen.dart';
 import 'features/search/search_screen.dart';
 import 'features/update/update_controller.dart';
@@ -111,29 +115,66 @@ class PocoyiTubeApp extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final update = ref.watch(updateControllerProvider);
-    // Apariencia (fase 3.4): el tema Sistema/Claro/Oscuro elegido en
-    // Apariencia tiene efecto app-wide; el resto (acento, claridad,
-    // contornos, fuente) sigue pendiente de conectar al tema.
-    final appearance = ref.watch(appearanceSettingsProvider);
+    final language = ref.watch(appLanguageProvider);
+    final setupCompleted = ref.watch(initialSetupCompletedProvider);
+    // Sin alternador de temas (cancelado por el usuario): la app
+    // sigue el tema del sistema. El idioma sí es ajuste (5.4): del
+    // dispositivo o fijado, aplicado en vivo por MaterialApp.
+    const delegates = <LocalizationsDelegate<dynamic>>[
+      GlobalMaterialLocalizations.delegate,
+      GlobalCupertinoLocalizations.delegate,
+      GlobalWidgetsLocalizations.delegate,
+    ];
+    const supported = <Locale>[Locale('es'), Locale('en')];
+    Locale resolveLocale(Locale? locale, Iterable<Locale> supportedLocales) {
+      // Solo idiomas completos: español e inglés. Un dispositivo en
+      // otro idioma cae a español, el idioma de origen de la app.
+      return locale?.languageCode == 'en'
+          ? const Locale('en')
+          : const Locale('es');
+    }
+
+    Widget builder(BuildContext context, Widget? child) {
+      final content = child ?? const SizedBox.shrink();
+      if (!update.isForced) return content;
+      return Stack(
+        children: <Widget>[
+          content,
+          const Positioned.fill(child: ForcedUpdateScreen()),
+        ],
+      );
+    }
+
+    // Configuración inicial de una sola vez (5.4): primer arranque
+    // o actualización sin bandera. Al completarla se guarda la
+    // bandera y entra Inicio; nunca vuelve a salir.
+    if (!setupCompleted) {
+      return MaterialApp(
+        title: 'PocoyiTUBE Music',
+        debugShowCheckedModeBanner: false,
+        theme: PocoyiTheme.light,
+        darkTheme: PocoyiTheme.dark,
+        themeMode: ThemeMode.system,
+        locale: language.locale,
+        supportedLocales: supported,
+        localizationsDelegates: delegates,
+        localeResolutionCallback: resolveLocale,
+        home: const InitialSetupScreen(),
+        builder: builder,
+      );
+    }
     return MaterialApp.router(
       title: 'PocoyiTUBE Music',
       debugShowCheckedModeBanner: false,
       theme: PocoyiTheme.light,
       darkTheme: PocoyiTheme.dark,
-      themeMode: appearance.themeMode,
+      themeMode: ThemeMode.system,
+      locale: language.locale,
+      supportedLocales: supported,
+      localizationsDelegates: delegates,
+      localeResolutionCallback: resolveLocale,
       routerConfig: _router,
-      // Actualización obligatoria: pantalla de bloqueo a pantalla completa
-      // encima de todo (incluso del reproductor), sin forma de cerrarla.
-      builder: (context, child) {
-        final content = child ?? const SizedBox.shrink();
-        if (!update.isForced) return content;
-        return Stack(
-          children: <Widget>[
-            content,
-            const Positioned.fill(child: ForcedUpdateScreen()),
-          ],
-        );
-      },
+      builder: builder,
     );
   }
 }
@@ -155,29 +196,24 @@ class _Shell extends ConsumerStatefulWidget {
   static const List<({String label, IconData icon, IconData activeIcon})>
   _tabs = <({String label, IconData icon, IconData activeIcon})>[
     (
-      label: 'Inicio',
+      label: '',
       icon: CupertinoIcons.house,
       activeIcon: CupertinoIcons.house_fill,
     ),
     (
-      label: 'Biblioteca',
+      label: '',
       // Mornye usa arrow_down_circle para las filas de descarga.
       icon: CupertinoIcons.arrow_down_circle,
       activeIcon: CupertinoIcons.arrow_down_circle_fill,
     ),
-    (
-      label: 'Buscar',
-      icon: CupertinoIcons.search,
-      activeIcon: CupertinoIcons.search,
-    ),
+    (label: '', icon: CupertinoIcons.search, activeIcon: CupertinoIcons.search),
   ];
 
   @override
   ConsumerState<_Shell> createState() => _ShellState();
 }
 
-class _ShellState extends ConsumerState<_Shell>
-    with TickerProviderStateMixin {
+class _ShellState extends ConsumerState<_Shell> with TickerProviderStateMixin {
   late final MornyeChrome _chrome;
   late final AnimationController _dip;
 
@@ -257,9 +293,8 @@ class _ShellState extends ConsumerState<_Shell>
     }
     if (details == null) {
       _shareSheetOpen = false;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('No se pudo leer ese video de YouTube.')),
-      );
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(context.s.couldNotReadVideo)));
       return;
     }
     await showDownloadSheet(context, ref, track: details);
@@ -375,7 +410,24 @@ class _ShellState extends ConsumerState<_Shell>
                 child: RepaintBoundary(
                   child: MornyeBottomBar(
                     collapsed: collapsed,
-                    destinations: _Shell._tabs,
+                    destinations:
+                        <({String label, IconData icon, IconData activeIcon})>[
+                          (
+                            label: context.s.home,
+                            icon: _Shell._tabs[0].icon,
+                            activeIcon: _Shell._tabs[0].activeIcon,
+                          ),
+                          (
+                            label: context.s.library,
+                            icon: _Shell._tabs[1].icon,
+                            activeIcon: _Shell._tabs[1].activeIcon,
+                          ),
+                          (
+                            label: context.s.search,
+                            icon: _Shell._tabs[2].icon,
+                            activeIcon: _Shell._tabs[2].activeIcon,
+                          ),
+                        ],
                     selectedIndex: widget.navigationShell.currentIndex,
                     onSelected: _goBranch,
                     onHome: () => _goBranch(0),

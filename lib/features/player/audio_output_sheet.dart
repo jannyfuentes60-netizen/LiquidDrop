@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/models/media.dart';
+import '../../core/l10n/app_strings.dart';
 import '../../core/providers/providers.dart';
 import '../../widgets/mornye_sheet.dart';
 
@@ -52,8 +53,9 @@ class _AudioOutputSheetState extends ConsumerState<_AudioOutputSheet> {
   void initState() {
     super.initState();
     _load();
-    _subscription =
-        ref.read(hostChannelProvider).audioRouteStream.listen((routes) {
+    _subscription = ref.read(hostChannelProvider).audioRouteStream.listen((
+      routes,
+    ) {
       if (!mounted || routes == null) return;
       setState(() {
         _routes = routes;
@@ -74,20 +76,17 @@ class _AudioOutputSheetState extends ConsumerState<_AudioOutputSheet> {
     setState(() {
       _routes = routes;
       _loading = false;
-      if (routes == null) _error = 'No se pudieron listar las salidas.';
+      if (routes == null) _error = context.s.audioRoutesFailed;
     });
   }
 
   Future<void> _select(AudioRoute route) async {
-    final ok =
-        await ref.read(hostChannelProvider).selectAudioRoute(route.id);
+    final ok = await ref.read(hostChannelProvider).selectAudioRoute(route.id);
     if (!mounted) return;
     if (!ok) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Esa salida ya no está disponible.'),
-        ),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(context.s.audioRouteUnavailable)));
     }
   }
 
@@ -113,7 +112,7 @@ class _AudioOutputSheetState extends ConsumerState<_AudioOutputSheet> {
             Padding(
               padding: const EdgeInsets.fromLTRB(24, 12, 24, 8),
               child: Text(
-                'Salida de audio',
+                context.s.audioOutput,
                 style: theme.textTheme.titleLarge?.copyWith(
                   fontWeight: FontWeight.bold,
                 ),
@@ -123,7 +122,7 @@ class _AudioOutputSheetState extends ConsumerState<_AudioOutputSheet> {
               Padding(
                 padding: const EdgeInsets.fromLTRB(24, 0, 24, 8),
                 child: Text(
-                  'Sonando en ${current.name}',
+                  context.s.playingOn(current.name),
                   style: theme.textTheme.bodyMedium?.copyWith(
                     color: theme.colorScheme.onSurfaceVariant,
                   ),
@@ -149,22 +148,20 @@ class _AudioOutputSheetState extends ConsumerState<_AudioOutputSheet> {
                 ),
               )
             else if (routes != null) ...<Widget>[
-              _SectionTitle('Este dispositivo y Bluetooth'),
+              _SectionTitle(context.s.thisDeviceAndBluetooth),
               ...routes.deviceRoutes.map(
                 (route) => _RouteRow(
                   route: route,
-                  isCurrent:
-                      route.isSelected || route.name == current?.name,
+                  isCurrent: route.isSelected || route.name == current?.name,
                   onTap: () => _select(route),
                 ),
               ),
-              _SectionTitle('Cast a TV'),
+              _SectionTitle(context.s.castToTv),
               if (routes.castRoutes.isEmpty)
                 Padding(
                   padding: const EdgeInsets.fromLTRB(24, 4, 24, 8),
                   child: Text(
-                    'No hay TVs Cast cerca. Revisa que el TV y el '
-                    'teléfono estén en la misma Wi-Fi.',
+                    context.s.noCastTvs,
                     style: theme.textTheme.bodySmall?.copyWith(
                       color: theme.colorScheme.onSurfaceVariant,
                     ),
@@ -174,8 +171,7 @@ class _AudioOutputSheetState extends ConsumerState<_AudioOutputSheet> {
                 ...routes.castRoutes.map(
                   (route) => _RouteRow(
                     route: route,
-                    isCurrent:
-                        route.isSelected || route.name == current?.name,
+                    isCurrent: route.isSelected || route.name == current?.name,
                     onTap: () => _select(route),
                   ),
                 ),
@@ -187,9 +183,9 @@ class _AudioOutputSheetState extends ConsumerState<_AudioOutputSheet> {
                   color: theme.colorScheme.onSurface.withValues(alpha: 0.12),
                 ),
                 _RouteRow(
-                  route: const AudioRoute(
+                  route: AudioRoute(
                     id: '__disconnect__',
-                    name: 'Desconectar',
+                    name: context.s.disconnect,
                     kind: 'CAST',
                   ),
                   isCurrent: false,
@@ -199,13 +195,12 @@ class _AudioOutputSheetState extends ConsumerState<_AudioOutputSheet> {
               ],
               Divider(
                 height: 1,
-                color:
-                    theme.colorScheme.outlineVariant.withValues(alpha: 0.5),
+                color: theme.colorScheme.outlineVariant.withValues(alpha: 0.5),
               ),
               _RouteRow(
-                route: const AudioRoute(
+                route: AudioRoute(
                   id: '__system__',
-                  name: 'Más opciones…',
+                  name: context.s.moreOutputOptions,
                   kind: 'PHONE',
                 ),
                 isCurrent: false,
@@ -221,8 +216,7 @@ class _AudioOutputSheetState extends ConsumerState<_AudioOutputSheet> {
             Padding(
               padding: const EdgeInsets.fromLTRB(24, 12, 24, 16),
               child: Text(
-                'DLNA y FCast llegan después; por ahora: teléfono, '
-                'Bluetooth y Cast.',
+                context.s.outputNote,
                 style: theme.textTheme.bodySmall?.copyWith(
                   color: theme.colorScheme.onSurfaceVariant,
                 ),
@@ -246,9 +240,8 @@ class _SectionTitle extends StatelessWidget {
       padding: const EdgeInsets.fromLTRB(24, 24, 24, 12),
       child: Text(
         label,
-        style: Theme.of(context).textTheme.titleMedium?.copyWith(
-              fontWeight: FontWeight.bold,
-            ),
+        style: Theme.of(context).textTheme.titleMedium
+            ?.copyWith(fontWeight: FontWeight.bold),
       ),
     );
   }
@@ -279,11 +272,11 @@ class _RouteRow extends StatelessWidget {
     };
   }
 
-  String get _subtitle {
+  String _subtitle(BuildContext context) {
     return switch (route.kind) {
       'BLUETOOTH' => 'Bluetooth',
       'CAST' => 'Chromecast',
-      _ => 'Este dispositivo',
+      _ => context.s.thisDevice,
     };
   }
 
@@ -320,7 +313,7 @@ class _RouteRow extends StatelessWidget {
                     ),
                     const SizedBox(height: 4),
                     Text(
-                      _subtitle,
+                      _subtitle(context),
                       style: theme.textTheme.bodySmall?.copyWith(
                         color: theme.colorScheme.onSurfaceVariant,
                       ),

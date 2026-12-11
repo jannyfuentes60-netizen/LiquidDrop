@@ -1,0 +1,683 @@
+import 'package:flutter/widgets.dart';
+
+/// Textos visibles de PocoyiTUBE Music (5.4).
+///
+/// Solo se ofrecen idiomas completos: español e inglés. Los títulos
+/// de canciones, artistas, álbumes y secciones que llegan de YouTube
+/// Music no pasan por aquí: se muestran tal como vienen.
+class AppStrings {
+  const AppStrings(this.languageCode);
+
+  final String languageCode;
+  bool get _en => languageCode == 'en';
+  String _t(String es, String en) => _en ? en : es;
+
+  static AppStrings of(BuildContext context) =>
+      AppStrings(Localizations.localeOf(context).languageCode);
+
+  // Navegación y acciones generales.
+  String get home => _t('Inicio', 'Home');
+  String get library => _t('Biblioteca', 'Library');
+  String get search => _t('Buscar', 'Search');
+  String get settings => _t('Ajustes', 'Settings');
+  String get close => _t('Cerrar', 'Close');
+  String get back => _t('Atrás', 'Back');
+  String get clear => _t('Limpiar', 'Clear');
+  String get delete => _t('Borrar', 'Delete');
+  String get retry => _t('Reintentar', 'Retry');
+  String get play => _t('Reproducir', 'Play');
+  String get download => _t('Descargar', 'Download');
+  String get downloads => _t('Descargas', 'Downloads');
+  String get options => _t('Opciones', 'Options');
+  String get moreOptions => _t('Más opciones', 'More options');
+  String get share => _t('Compartir', 'Share');
+  String get save => _t('Guardar', 'Save');
+  String get cancel => _t('Cancelar', 'Cancel');
+  String get ok => 'OK';
+  String get unavailable => _t('No disponible', 'Not available');
+  String get explicit => _t('Explícito', 'Explicit');
+  String get editHome => _t('Editar Inicio', 'Edit Home');
+  String get listsOpenElsewhere => _t(
+    'Las listas se abren en una pantalla aparte',
+    'Playlists open on a separate screen',
+  );
+  String get couldNotReadVideo => _t(
+    'No se pudo leer ese video de YouTube.',
+    'Could not read that YouTube video.',
+  );
+
+  // Inicio.
+  String get recentlyAdded => _t('Añadidos recientemente', 'Recently added');
+  String get madeForYou => _t('Hecho para ti', 'Made for you');
+  String get nothingHereYet => _t('Aún no hay nada aquí', 'Nothing here yet');
+  String get homeLoadFailed => _t(
+    'No pudimos cargar tus secciones. Revisa tu conexión e inténtalo de nuevo.',
+    'We could not load your sections. Check your connection and try again.',
+  );
+  String get editHomeHint => _t(
+    'Elige qué secciones aparecen en Inicio y en qué orden.',
+    'Choose which sections appear on Home and in what order.',
+  );
+  String get mixesSubtitle => _t(
+    'Las mezclas y los lanzamientos del día.',
+    'Mixes and today’s releases.',
+  );
+  String get quickPicksSubtitle =>
+      _t('Tus rolas para escuchar rápido.', 'Your songs for a quick listen.');
+  String get recentlyAddedSubtitle => _t(
+    'Lo último que llegó a tu biblioteca.',
+    'The latest additions to your library.',
+  );
+  String get recommendationsSubtitle => _t(
+    'Sugerencias según lo que escuchas.',
+    'Suggestions based on what you listen to.',
+  );
+  String get topPicks => _t('Selecciones para ti', 'Top Picks for You');
+  String get reset => _t('Restablecer', 'Reset');
+  String get recentlyPlayedSubtitle =>
+      _t('Lo que escuchaste hace poco.', 'What you listened to recently.');
+  String get searchSongsArtists =>
+      _t('Canciones, artistas…', 'Songs, artists…');
+  String get searchSongsArtistsLists =>
+      _t('Canciones, artistas, listas…', 'Songs, artists, playlists…');
+  String searchIn(String source) => _t('Busca en $source', 'Search $source');
+  String get recentlyPlayed =>
+      _t('Reproducido recientemente', 'Recently played');
+  String get quickPlay => 'Quick play';
+  String get recommendedForYou =>
+      _t('Recomendado para ti', 'Recommended for you');
+
+  // Biblioteca / descargas.
+  String get downloadsLoadFailed => _t(
+    'No se pudieron cargar las descargas.',
+    'Downloads could not be loaded.',
+  );
+  String get noDownloadsYet =>
+      _t('No hay descargas todavía', 'No downloads yet');
+  String get noDownloadsHint => _t(
+    'Las canciones que descargues aparecerán aquí. Los archivos que ya bajaste con la versión Kotlin se importan al abrir la app por primera vez.',
+    'Songs you download will appear here. Files downloaded with the Kotlin version are imported the first time you open the app.',
+  );
+  String get playlists => _t('Listas de reproducción', 'Playlists');
+  String get artists => _t('Artistas', 'Artists');
+  String get albums => _t('Álbumes', 'Albums');
+  String get songs => _t('Canciones', 'Songs');
+  String get genres => _t('Géneros', 'Genres');
+  String get folders => _t('Carpetas', 'Folders');
+  String comingWithLocalLibrary(String label) => _t(
+    '$label: llega con la biblioteca local.',
+    '$label: coming with the local library.',
+  );
+  String get openAudio => _t('Abrir audio', 'Open audio');
+  String get downloadCancelled =>
+      _t('Descarga cancelada', 'Download cancelled');
+  String get downloadDeleted => _t('Descarga borrada', 'Download deleted');
+  String get downloadRetried => _t('Descarga reintentada', 'Download retried');
+  String get downloadRetryFailed => _t(
+    'No se pudo reintentar la descarga.',
+    'The download could not be retried.',
+  );
+  String get cancelDownload => _t('Cancelar descarga', 'Cancel download');
+  String get viewError => _t('Ver error', 'View error');
+  String get downloadFailed => _t('La descarga falló.', 'The download failed.');
+  String get recoveringMetadata =>
+      _t('Se están recuperando los metadatos…', 'Recovering metadata…');
+  String get addedRecently => _t('Agregados recientemente', 'Recently added');
+  String downloadingCount(int count) =>
+      _t('Descargando ($count)', 'Downloading ($count)');
+  String downloadingPercent(int percent) =>
+      _t('Descargando… $percent%', 'Downloading… $percent%');
+  String get queued => _t('En cola', 'Queued');
+  String get downloading => _t('Descargando', 'Downloading');
+  String get completed => _t('Completadas', 'Completed');
+  String get failed => _t('Fallidas', 'Failed');
+  String get inProgress => _t('En curso', 'In progress');
+  String downloadedCount(int count) => _t(
+    count == 1 ? '1 descarga' : '$count descargas',
+    count == 1 ? '1 download' : '$count downloads',
+  );
+
+  // Buscar.
+  String get searchHint =>
+      _t('Canción, artista o lista', 'Song, artist, or playlist');
+  String get searchEmptyTitle => _t('Busca música', 'Search for music');
+  String get searchEmptyHint => _t(
+    'Escribe una canción, un artista o una lista y pulsa buscar.',
+    'Type a song, artist, or playlist and tap search.',
+  );
+  String get searchExternalHint => _t(
+    'Escribe una canción o un artista y pulsa buscar. El audio se descarga de YouTube.',
+    'Type a song or artist and tap search. Audio is downloaded from YouTube.',
+  );
+  String get recents => _t('Recientes', 'Recent');
+  String get deleteAll => _t('Eliminar todo', 'Delete all');
+  String get searchFailed => _t('No se pudo buscar', 'Search failed');
+  String get noResults => _t('Sin resultados', 'No results');
+  String noResultsFor(String query) => query.isEmpty
+      ? _t(
+          'No encontramos nada para esa búsqueda.',
+          'We found nothing for that search.',
+        )
+      : _t(
+          'No encontramos nada para "$query". Prueba con otro nombre.',
+          'We found nothing for "$query". Try another name.',
+        );
+  String get all => _t('Todo', 'All');
+  String get collections => _t('Colecciones', 'Collections');
+  String get listsAlbumsArtists =>
+      _t('Listas, álbumes y artistas', 'Playlists, albums, and artists');
+  String get removeRecent => _t('Borrar', 'Remove');
+
+  // Hoja de descarga.
+  String trackCount(int count) => _t(
+    count == 1 ? '1 pista' : '$count pistas',
+    count == 1 ? '1 track' : '$count tracks',
+  );
+  String get format => _t('Formato', 'Format');
+  String get quality => _t('Calidad', 'Quality');
+  String get findingSong => _t('Buscando la rola…', 'Finding the song…');
+  String get songNotFoundForDownload => _t(
+    'No se encontró esa rola para descargarla.',
+    'That song was not found for download.',
+  );
+  String get downloadStarted => _t('Descarga iniciada', 'Download started');
+  String downloadStartedTracks(int count) => _t(
+    'Descarga iniciada ($count pistas)',
+    'Download started ($count tracks)',
+  );
+  String get downloadStartFailed => _t(
+    'No se pudo iniciar la descarga.',
+    'The download could not be started.',
+  );
+  String get compatibleWithEverything =>
+      _t('Compatible con todo', 'Compatible with everything');
+  String estimatedCompatible(String size) => _t(
+    '$size estimado · compatible con todo',
+    '$size estimated · compatible with everything',
+  );
+  String get lossless => _t('Sin pérdida', 'Lossless');
+  String estimatedLossless(String size) =>
+      _t('$size estimado · sin pérdida', '$size estimated · lossless');
+  String get bestQuality => _t('Mejor calidad', 'Best quality');
+  String get videoWithAudio => _t('Video con audio', 'Video with audio');
+  String downloadDestinationNote(String? folderName) => folderName == null
+      ? _t(
+          'Los tamaños con ~ son estimados a partir de la duración. El audio va a Music/PocoyiTUBE Music y el video a Movies/PocoyiTUBE Music.',
+          'Sizes marked ~ are estimated from duration. Audio goes to Music/PocoyiTUBE Music and video to Movies/PocoyiTUBE Music.',
+        )
+      : _t(
+          'Los tamaños con ~ son estimados a partir de la duración. Todo se guardará en $folderName.',
+          'Sizes marked ~ are estimated from duration. Everything will be saved to $folderName.',
+        );
+
+  // Configuración general.
+  String get searchSettings => _t('Buscar en configuración', 'Search settings');
+  String noSettingsResults(String query) =>
+      _t('Sin resultados para "$query".', 'No results for "$query".');
+  String get profile => _t('Perfil', 'Profile');
+  String get setUpProfile => _t('Configura tu perfil', 'Set up your profile');
+  String get editNameAndPhoto =>
+      _t('Editar nombre y foto', 'Edit name and photo');
+  String get language => _t('Idioma', 'Language');
+  String get languageSubtitle =>
+      _t('Del dispositivo o el que elijas', 'Device language or your choice');
+  String get deviceLanguage => _t('Del dispositivo', 'Device language');
+  String get spanish => _t('Español', 'Spanish');
+  String get english => _t('Inglés', 'English');
+  String get languageNote => _t(
+    'El cambio se aplica al momento y se guarda en este dispositivo. Los títulos de canciones y secciones de YouTube Music se quedan como vienen.',
+    'The change applies immediately and is saved on this device. Song titles and YouTube Music sections stay as they are.',
+  );
+  String get appearance => _t('Apariencia', 'Appearance');
+  String get appearanceSubtitle => _t('Modo de vidrio', 'Glass mode');
+  String get playback => _t('Reproducción', 'Playback');
+  String get playbackSubtitle =>
+      _t('Reproductor y salida de audio', 'Player and audio output');
+  String get lyrics => _t('Letra', 'Lyrics');
+  String get lyricsSubtitle =>
+      _t('Letra sincronizada y proveedores', 'Synced lyrics and providers');
+  String get downloadSettingsSubtitle => _t(
+    'Carpeta, formato y calidad por defecto',
+    'Folder, default format, and quality',
+  );
+  String get storageAndCache => _t('Almacenamiento y caché', 'Storage & cache');
+  String get storageSubtitle =>
+      _t('Descargas y caché de imágenes', 'Downloads and image cache');
+  String get logs => _t('Registros', 'Logs');
+  String get logsSubtitle =>
+      _t('Registros de la app para depurar', 'App logs for troubleshooting');
+  String get updates => _t('Actualizaciones', 'Updates');
+  String get updatesSubtitle =>
+      _t('Buscar una versión nueva', 'Check for a new version');
+  String get about => _t('Acerca de', 'About');
+  String versionLabel(String version) =>
+      _t('Versión $version', 'Version $version');
+  String get checkForUpdates =>
+      _t('Buscar actualizaciones', 'Check for updates');
+  String get checkForNewVersion => _t(
+    'Revisar si hay una versión nueva.',
+    'Check whether a new version is available.',
+  );
+  String installedVersion(String name, Object build) =>
+      _t('Instalada: $name (build $build)', 'Installed: $name (build $build)');
+  String get latestVersionInstalled => _t(
+    'Ya tienes la versión más reciente.',
+    'You already have the latest version.',
+  );
+  String get updateCheckFailed =>
+      _t('No se pudo revisar la actualización.', 'The update check failed.');
+
+  // Descargas en configuración.
+  String get downloadFolder => _t('Carpeta de descargas', 'Download folder');
+  String get chooseFolder => _t('Elegir carpeta', 'Choose folder');
+  String get changeFolder => _t('Cambiar carpeta', 'Change folder');
+  String get useDefaultFolder =>
+      _t('Usar carpeta predeterminada', 'Use default folder');
+  String get defaultFolderName => _t(
+    'Predeterminada: Music/PocoyiTUBE Music y Movies/PocoyiTUBE Music',
+    'Default: Music/PocoyiTUBE Music and Movies/PocoyiTUBE Music',
+  );
+  String get folderUnavailable => _t(
+    'La carpeta elegida ya no está disponible o se revocó el permiso. Las descargas nuevas usarán la carpeta predeterminada hasta que elijas otra.',
+    'The chosen folder is no longer available or permission was revoked. New downloads will use the default folder until you choose another.',
+  );
+  String get folderChooseFailed => _t(
+    'No se pudo elegir esa carpeta.',
+    'That folder could not be selected.',
+  );
+  String get folderSaved => _t('Carpeta guardada.', 'Folder saved.');
+  String get folderClearFailed => _t(
+    'No se pudo volver a la carpeta predeterminada.',
+    'The default folder could not be restored.',
+  );
+  String get defaultFolderRestored =>
+      _t('Se volvió a la carpeta predeterminada.', 'Default folder restored.');
+  String get defaultFormat => _t('Formato por defecto', 'Default format');
+  String get defaultQuality => _t('Calidad por defecto', 'Default quality');
+  String get defaultsNote => _t(
+    'La hoja de descarga abre con este formato y calidad ya elegidos. Puedes cambiarlos en cada descarga.',
+    'The download sheet opens with this format and quality already selected. You can change them for each download.',
+  );
+  String get folderNote => _t(
+    'Si eliges una carpeta, el audio y el video se guardan ahí en vez de crear las carpetas de la app. Tu biblioteca actual no se mueve.',
+    'If you choose a folder, audio and video are saved there instead of creating the app folders. Your current library is not moved.',
+  );
+
+  // Configuración inicial (primer arranque / actualización a 5.4).
+  String get welcome =>
+      _t('Bienvenido a PocoyiTUBE Music', 'Welcome to PocoyiTUBE Music');
+  String get welcomeHint => _t(
+    'Configura lo básico en unos pasos. Puedes cambiar todo después en Ajustes.',
+    'Set up the basics in a few steps. You can change everything later in Settings.',
+  );
+  String stepOf(int step, int total) =>
+      _t('Paso $step de $total', 'Step $step of $total');
+  String get continueLabel => _t('Continuar', 'Continue');
+  String get finishSetup => _t('Terminar', 'Finish');
+  String get finalWelcomeTitle =>
+      _t('¡Ya quedó, faraón!', 'You’re all set, Pharaoh!');
+  String get finalWelcomeMessage => _t(
+    'Tu música, tus reglas. Ponte la corona, sube el volumen y a darle play.',
+    'Your music, your rules. Crown on, volume up—now hit play.',
+  );
+  String get finalWelcomeHint => _t(
+    'Si luego quieres moverle a algo, todo queda en Ajustes. Sin dramas.',
+    'Want to tweak anything later? It’s all in Settings. No drama.',
+  );
+  String get enterApp => _t('Entrar y a darle play', 'Enter and hit play');
+  String get useDefaultsAndContinue =>
+      _t('Continuar con los predeterminados', 'Continue with defaults');
+  String get mediaPermissionTitle =>
+      _t('Permiso de multimedia', 'Media permission');
+  String get mediaPermissionHint => _t(
+    'Sirve para ver y reproducir tu música y videos guardados en la biblioteca.',
+    'This lets the app see and play your saved music and videos in the library.',
+  );
+  String get mediaPermissionDeniedHint => _t(
+    'Sin este permiso, la app no podrá mostrar ni reproducir algunos archivos guardados. Puedes seguir y darlo después.',
+    'Without it, the app may not show or play some saved files. You can continue and grant it later.',
+  );
+  String get grantMediaPermission =>
+      _t('Dar permiso de multimedia', 'Grant media permission');
+  String get notificationsPermissionTitle =>
+      _t('Permiso de notificaciones', 'Notifications permission');
+  String get notificationsPermissionHint => _t(
+    'Sirve para avisarte de las descargas y mostrar la reproducción en curso.',
+    'This lets the app notify you about downloads and show current playback.',
+  );
+  String get notificationsPermissionDeniedHint => _t(
+    'Sin este permiso, no verás avisos de descargas ni controles de reproducción en notificaciones. Puedes seguir y darlo después.',
+    'Without it, you will not see download alerts or playback controls in notifications. You can continue and grant it later.',
+  );
+  String get grantNotificationsPermission =>
+      _t('Dar permiso de notificaciones', 'Grant notifications permission');
+  String get permissionGranted => _t('Permiso listo', 'Permission ready');
+  String get permissionNotGranted =>
+      _t('Permiso no dado', 'Permission not granted');
+  String get downloadsSetupTitle => _t('Descargas', 'Downloads');
+  String get downloadsSetupHint => _t(
+    'Elige dónde guardar y el formato que la hoja de descarga preseleccionará.',
+    'Choose where to save and the format the download sheet will preselect.',
+  );
+  String get permissions => _t('Permisos', 'Permissions');
+  String get permissionsSubtitle =>
+      _t('Multimedia y notificaciones', 'Media and notifications');
+
+  // Apariencia / vidrio.
+  String get glassMode => _t('Modo de vidrio', 'Glass mode');
+  String get glassFullSubtitle =>
+      _t('Vidrio líquido completo.', 'Full liquid glass.');
+  String get glassFrostSubtitle =>
+      _t('Solo escarcha, sin lente.', 'Frost only, no lens.');
+  String get glassOffSubtitle => _t('Sin vidrio.', 'No glass.');
+  String get glassNote => _t(
+    'El modo se aplica al momento y se guarda. En teléfonos de gama baja, FROST u OFF se siente más fluido.',
+    'The mode applies immediately and is saved. On low-end phones, FROST or OFF feels smoother.',
+  );
+
+  // Reproducción / letra / almacenamiento / registros / acerca.
+  String get audioOutput => _t('Salida de audio', 'Audio output');
+  String get audioOutputSubtitle => _t(
+    'Elige dónde suena la música: teléfono, Bluetooth…',
+    'Choose where music plays: phone, Bluetooth…',
+  );
+  String get currentState => _t('Estado actual', 'Current state');
+  String get nothingPlaying => _t('No hay nada sonando', 'Nothing is playing');
+  String get stateAppearsWhenPlaying => _t(
+    'El estado aparece cuando suene una rola.',
+    'State appears when a song is playing.',
+  );
+  String get repeat => _t('Repetición', 'Repeat');
+  String get repeatAll => _t('Repetir todo', 'Repeat all');
+  String get repeatOne => _t('Repetir una', 'Repeat one');
+  String get repeatOff => _t('Sin repetir', 'Repeat off');
+  String get shuffle => _t('Aleatorio', 'Shuffle');
+  String get enabled => _t('Activado', 'On');
+  String get disabled => _t('Desactivado', 'Off');
+  String get speed => _t('Velocidad', 'Speed');
+  String get volume => _t('Volumen', 'Volume');
+  String get playbackNote => _t(
+    'AutoMix y el fundido entre rolas aún no existen en el motor de esta app.',
+    'AutoMix and crossfade do not exist in this app’s engine yet.',
+  );
+  String get lyricsNote => _t(
+    'La letra sincronizada se busca sola para cada rola, en paralelo en estos proveedores; gana el primero que traiga tiempos por palabra. El reproductor muestra qué proveedor la dio.',
+    'Synced lyrics are searched automatically for each song across these providers; the first with word timing wins. The player shows which provider supplied them.',
+  );
+  String get syncedLyrics => _t('Letra sincronizada', 'Synced lyrics');
+  String get youtubeMusicLyrics =>
+      _t('Letra de YouTube Music', 'YouTube Music lyrics');
+  String get videoTranscript =>
+      _t('Transcripción del video', 'Video transcript');
+  String get lyricsTimingNote => _t(
+    'La letra se muestra como la da el proveedor, sin acomodos de tiempo.',
+    'Lyrics are shown exactly as the provider gives them, without timing adjustments.',
+  );
+  String get cache => _t('Caché', 'Cache');
+  String get clearImageCache =>
+      _t('Borrar caché de imágenes', 'Clear image cache');
+  String get clearImageCacheSubtitle => _t(
+    'Libera las portadas guardadas en memoria',
+    'Free cover art stored in memory',
+  );
+  String get imageCacheCleared =>
+      _t('Caché de imágenes borrada.', 'Image cache cleared.');
+  String get storageNote => _t(
+    'La carpeta de descargas se elige en Ajustes → Descargas.',
+    'Choose the download folder in Settings → Downloads.',
+  );
+  String get logFiles => _t('Archivos de registro', 'Log files');
+  String get shareLog => _t('Compartir registro', 'Share log');
+  String get shareLogSubtitle => _t(
+    'Manda action_plain.log por WhatsApp, correo…',
+    'Send action_plain.log by WhatsApp, email…',
+  );
+  String get copyLog => _t('Copiar registro', 'Copy log');
+  String get copyLogSubtitle => _t(
+    'Copia el registro al portapapeles para pegarlo en el chat',
+    'Copy the log to the clipboard to paste it in chat',
+  );
+  String couldNotShare(String reason) =>
+      _t('No se pudo compartir: $reason', 'Could not share: $reason');
+  String get noLogToCopy =>
+      _t('Aún no hay registro para copiar', 'There is no log to copy yet');
+  String get copiedPasteInChat =>
+      _t('Copiado, pégalo en el chat', 'Copied — paste it in chat');
+  String get logsNote => _t(
+    'La app escribe estos registros en el teléfono. Si una rola se cuelga, usa “Compartir registro” y manda el archivo.',
+    'The app writes these logs on the phone. If a song gets stuck, use “Share log” and send the file.',
+  );
+  String get version => _t('Versión', 'Version');
+  String get license => _t('Licencia', 'License');
+  String get aboutNote => _t(
+    'PocoyiTUBE Music (Flutter)\n\nEl inicio, el liquid glass y la barra inferior están adaptados de Mornye (https://github.com/mornyeapp/Mornye), Copyright 2026 zarzet, bajo GNU Lesser General Public License v3.0 only (LGPL-3.0-only).',
+    'PocoyiTUBE Music (Flutter)\n\nHome, liquid glass, and the bottom bar are adapted from Mornye (https://github.com/mornyeapp/Mornye), Copyright 2026 zarzet, under the GNU Lesser General Public License v3.0 only (LGPL-3.0-only).',
+  );
+
+  // Perfil.
+  String get yourName => _t('Tu nombre', 'Your name');
+  String get noName => _t('Sin nombre', 'No name');
+  String get noDownloadsProfile =>
+      _t('Aún no hay descargas', 'No downloads yet');
+  String get yourCollection => _t('Tu colección', 'Your collection');
+  String get downloaded => _t('Descargadas', 'Downloaded');
+  String get recentDownloads => _t('Descargas recientes', 'Recent downloads');
+  String get profileNote => _t(
+    'El nombre se guarda solo en este dispositivo. Todavía no se puede cambiar la foto de perfil.',
+    'Your name is saved only on this device. The profile photo cannot be changed yet.',
+  );
+
+  // Reproductor.
+  String get minimize => _t('Minimizar', 'Minimize');
+  String get previous => _t('Anterior', 'Previous');
+  String get next => _t('Siguiente', 'Next');
+  String get favorite => _t('Favorito', 'Favorite');
+  String get removeFavorite =>
+      _t('Quitar de favoritos', 'Remove from favorites');
+  String get upNext => _t('A continuación', 'Up next');
+  String get details => _t('Detalles', 'Details');
+  String get shareLyrics => _t('Compartir letra', 'Share lyrics');
+  String get tempo => _t('Tempo', 'Tempo');
+  String get showVolume => _t('Mostrar volumen', 'Show volume');
+  String get hideVolume => _t('Ocultar volumen', 'Hide volume');
+  String get sleepTimer => _t('Temporizador', 'Sleep timer');
+  String get timerOff => _t('Apagado', 'Off');
+  String minutes(int value) => _t('$value minutos', '$value minutes');
+  String timerSet(int value) =>
+      _t('Temporizador activado: $value min', 'Sleep timer set: $value min');
+  String get timerStopped => _t(
+    'Temporizador: reproducción detenida',
+    'Sleep timer: playback stopped',
+  );
+  String get linkCopied => _t('Enlace copiado', 'Link copied');
+  String get noLyrics => _t('Sin letra', 'No lyrics');
+  String get lyricsCopied => _t('Letra copiada', 'Lyrics copied');
+  String get lineCopied => _t('Línea copiada', 'Line copied');
+  String get copyLyrics => _t('Copiar letra', 'Copy lyrics');
+  String get noLyricsToCopy => _t('Sin letra para copiar', 'No lyrics to copy');
+  String get noLyricsToShare =>
+      _t('Sin letra para compartir', 'No lyrics to share');
+  String get noLyricsForSong =>
+      _t('Sin letra para esta rola', 'No lyrics for this song');
+  String get searchAgain => _t('Buscar de nuevo', 'Search again');
+  String get lyricsSearchHint => _t(
+    'Puedes buscarla de nuevo o seguir escuchando.',
+    'You can search again or keep listening.',
+  );
+  String get viewMore => _t('Ver más', 'See more');
+  String get viewLess => _t('Ver menos', 'See less');
+  String get noTrack => _t('Sin pista', 'No track');
+  String get backToPlayer => _t('Volver al reproductor', 'Back to player');
+  String get keepListening => _t('Seguir escuchando', 'Keep listening');
+  String searchedIn(String source) =>
+      _t('Buscado en: $source', 'Searched in: $source');
+  String get shuffleOn => _t('Aleatorio activado', 'Shuffle on');
+  String get shuffleOff => _t('Aleatorio desactivado', 'Shuffle off');
+  String get autoplayOn => _t('Autoplay activado', 'Autoplay on');
+  String get autoplayHost =>
+      _t('El autoplay lo maneja el host', 'Autoplay is handled by the host');
+  String get autoplayLibrary =>
+      _t('Autoplay desde la biblioteca', 'Autoplay from the library');
+  String get queueLocked => _t('Cola bloqueada', 'Queue locked');
+  String get lockQueue => _t('Bloquear cola', 'Lock queue');
+  String get emptyQueue => _t('La cola está vacía', 'The queue is empty');
+  String get nothingAfterSong =>
+      _t('Nada en cola después de esta rola', 'Nothing queued after this song');
+
+  // Salida de audio e información.
+  String get audioRoutesFailed => _t(
+    'No se pudieron listar las salidas.',
+    'Audio outputs could not be listed.',
+  );
+  String get audioRouteUnavailable => _t(
+    'Esa salida ya no está disponible.',
+    'That output is no longer available.',
+  );
+  String get phone => _t('Teléfono', 'Phone');
+  String get thisDeviceAndBluetooth =>
+      _t('Este dispositivo y Bluetooth', 'This device and Bluetooth');
+  String get castToTv => _t('Cast a TV', 'Cast to TV');
+  String get disconnect => _t('Desconectar', 'Disconnect');
+  String get thisDevice => _t('Este dispositivo', 'This device');
+  String get audioInfo => _t('Información de audio', 'Audio info');
+  String upToNyquist(String value) =>
+      _t('Hasta $value (Nyquist)', 'Up to $value (Nyquist)');
+  String get playingOnPhone => _t('Sonando en el teléfono', 'Playing on phone');
+  String playingOn(String device) =>
+      _t('Sonando en $device', 'Playing on $device');
+  String get noCastTvs => _t(
+    'No hay TVs Cast cerca. Revisa que el TV y el teléfono estén en la misma Wi-Fi.',
+    'No Cast TVs nearby. Make sure the TV and phone are on the same Wi-Fi.',
+  );
+  String get moreOutputOptions => _t('Más opciones…', 'More options…');
+  String get outputNote => _t(
+    'DLNA y FCast llegan después; por ahora: teléfono, Bluetooth y Cast.',
+    'DLNA and FCast come later; for now: phone, Bluetooth, and Cast.',
+  );
+  String get sourceFile => _t('Archivo fuente', 'Source file');
+  String get codec => _t('Códec', 'Codec');
+  String get sampleRate => _t('Muestreo', 'Sample rate');
+  String get bitrate => _t('Tasa de bits', 'Bitrate');
+  String get duration => _t('Duración', 'Duration');
+  String get location => _t('Ubicación', 'Location');
+  String get signal => _t('Señal', 'Signal');
+  String get frequencyRange => _t('Rango de frecuencia', 'Frequency range');
+  String get dynamicRange =>
+      _t('Rango dinámico teórico', 'Theoretical dynamic range');
+  String get loudness => _t('Volumen percibido', 'Loudness');
+  String get trackGain => _t('Ganancia de pista', 'Track gain');
+  String get losslessQuality =>
+      _t('Sin pérdida de calidad', 'Lossless quality');
+  String get lossyQuality => _t('Con pérdida', 'Lossy');
+  String get sharedFolder => _t('Carpeta compartida', 'Shared folder');
+  String get deviceStorage =>
+      _t('Almacenamiento del dispositivo', 'Device storage');
+
+  // Álbum.
+  String get noAlbum => _t('Sin álbum que mostrar.', 'No album to show.');
+  String get downloadAlbum => _t('Descargar álbum', 'Download album');
+  String get albumTracksUnavailable => _t(
+    'Las pistas de este álbum aún no se pueden cargar: el host todavía no expone el segundo browse de YouTube Music.',
+    'This album’s tracks cannot be loaded yet: the host does not expose the second YouTube Music browse yet.',
+  );
+  String get information => _t('Información', 'Information');
+  String songCount(int count) => _t(
+    count == 1 ? '1 canción' : '$count canciones',
+    count == 1 ? '1 song' : '$count songs',
+  );
+  String get trackName => _t('Nombre de pista', 'Track name');
+  String get album => _t('Álbum', 'Album');
+  String get refreshSuggestions =>
+      _t('Actualizar sugerencias', 'Refresh suggestions');
+  String get suggested => _t('Sugerido', 'Suggested');
+  String get variousArtists => _t('Varios artistas', 'Various artists');
+  String downloadedAlbumCount(int count) => _t(
+    count == 1 ? '1 descargado' : '$count descargados',
+    count == 1 ? '1 downloaded' : '$count downloaded',
+  );
+  String get suggestedSongs => _t('Canciones sugeridas', 'Suggested songs');
+  String get suggestedSongsHint =>
+      _t('Según las canciones de arriba', 'Based on the songs above');
+  String get artist => _t('Artista', 'Artist');
+
+  // Actualizaciones.
+  String get updateAvailable =>
+      _t('Actualización disponible', 'Update available');
+  String versionReady(String version) =>
+      _t('Versión $version ya está lista.', 'Version $version is ready.');
+  String get updateDownloadFailed =>
+      _t('Falló la descarga.', 'Download failed.');
+  String get later => _t('Más tarde', 'Later');
+  String get updateNow => _t('Actualizar', 'Update');
+  String get openSettings => _t('Abrir Ajustes', 'Open Settings');
+  String get unknownAppsPermission => _t(
+    'Para instalar, permite “Instalar apps desconocidas” para PocoyiTUBE Music en Ajustes del sistema.',
+    'To install, allow “Install unknown apps” for PocoyiTUBE Music in system Settings.',
+  );
+  String get forcedUpdate => _t('Actualización obligatoria', 'Required update');
+  String get forcedUpdateHint => _t(
+    'Tu versión ya es muy vieja. Tienes que actualizar para seguir usando PocoyiTUBE Music.',
+    'Your version is too old. You need to update to keep using PocoyiTUBE Music.',
+  );
+  String get downloadingUpdate =>
+      _t('Descargando actualización…', 'Downloading update…');
+  String get installingUpdate =>
+      _t('Abriendo instalador…', 'Opening installer…');
+  String downloadingUpdatePercent(int percent) =>
+      _t('Descargando… $percent%', 'Downloading… $percent%');
+  String get updateCheckTimeout => _t(
+    'Tiempo agotado al revisar la actualización (más de 30 s). Inténtalo de nuevo.',
+    'Timed out checking for the update (over 30 s). Try again.',
+  );
+  String get updateCheckConnection => _t(
+    'No se pudo conectar con GitHub para revisar la actualización. Revisa tu conexión.',
+    'Could not connect to GitHub to check for the update. Check your connection.',
+  );
+  String updateCheckHttp(Object status) => _t(
+    'GitHub respondió con un error (HTTP $status).',
+    'GitHub returned an error (HTTP $status).',
+  );
+  String get updateCheckCancelled =>
+      _t('La revisión se canceló.', 'The check was cancelled.');
+  String updateCheckNetwork(String reason) => _t(
+    'No se pudo revisar la actualización: $reason.',
+    'The update could not be checked: $reason.',
+  );
+  String get networkError => _t('error de red', 'network error');
+  String get updateJsonInvalid => _t(
+    'La respuesta de GitHub no es un update.json válido.',
+    'GitHub’s response is not a valid update.json.',
+  );
+  String get updateReadyCheckFailed => _t(
+    'No se pudo verificar si la actualización ya está lista. Revisa tu conexión e inténtalo más tarde.',
+    'Could not verify whether the update is ready. Check your connection and try again later.',
+  );
+  String get updateNotReady => _t(
+    'La actualización aún no está lista. Inténtalo más tarde.',
+    'The update is not ready yet. Try again later.',
+  );
+  String get installerOpenFailed => _t(
+    'No se pudo abrir el instalador del sistema.',
+    'The system installer could not be opened.',
+  );
+  String updateDownloadFailedReason(String reason) =>
+      _t('Falló la descarga: $reason.', 'Download failed: $reason.');
+  String get deezerTimeout => _t(
+    'Deezer tardó demasiado en responder. Revisa tu conexión e inténtalo de nuevo.',
+    'Deezer took too long to respond. Check your connection and try again.',
+  );
+  String get deezerConnection => _t(
+    'No se pudo conectar con Deezer. Revisa tu conexión.',
+    'Could not connect to Deezer. Check your connection.',
+  );
+  String deezerHttp(Object status) => _t(
+    'Deezer respondió con un error (HTTP $status).',
+    'Deezer returned an error (HTTP $status).',
+  );
+  String get deezerFailed =>
+      _t('No se pudo buscar en Deezer.', 'Deezer search failed.');
+}
+
+extension AppStringsContext on BuildContext {
+  AppStrings get s => AppStrings.of(this);
+}

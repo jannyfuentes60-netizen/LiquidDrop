@@ -5,7 +5,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../core/l10n/app_strings.dart';
 import '../../core/models/media.dart';
+import '../../core/settings/app_settings.dart';
 import '../../core/providers/providers.dart';
 import '../../widgets/cover_image.dart';
 import '../../widgets/mornye_sheet.dart';
@@ -68,6 +70,20 @@ class _DownloadSheetState extends ConsumerState<_DownloadSheet> {
   String _audioBitrate = '320';
   int _flacBitDepth = 16;
   int? _videoHeight;
+
+  @override
+  void initState() {
+    super.initState();
+    // 5.4: formato/calidad por defecto de Ajustes/configuración
+    // inicial ya preseleccionados; se pueden cambiar en la hoja.
+    final defaults = ref.read(downloadDefaultsProvider);
+    _mode = defaults.isVideo ? _Mode.video : _Mode.audio;
+    _audioFormat = defaults.isVideo ? 'MP3' : defaults.format;
+    _audioBitrate = defaults.audioBitrate;
+    _flacBitDepth = defaults.flacBitDepth;
+    _videoHeight = defaults.videoHeight;
+  }
+
   bool _starting = false;
   bool _resolving = false;
   bool get _needsResolve =>
@@ -76,8 +92,7 @@ class _DownloadSheetState extends ConsumerState<_DownloadSheet> {
   int get _totalDurationMs =>
       widget.tracks.fold<int>(0, (sum, t) => sum + (t.durationMs ?? 0));
 
-  String get _countLabel =>
-      widget.tracks.length == 1 ? '1 pista' : '${widget.tracks.length} pistas';
+  String get _countLabel => context.s.trackCount(widget.tracks.length);
 
   /// Tamaño estimado de un FLAC (fórmula real de Kotlin,
   /// `estimateFlacSizeBytes(durationSeconds, bitDepth)` en
@@ -131,7 +146,7 @@ class _DownloadSheetState extends ConsumerState<_DownloadSheet> {
         if (!mounted) return;
         setState(() => _resolving = false);
         if (target == null) {
-          failure = 'No se encontró esa rola para descargarla.';
+          failure = context.s.songNotFoundForDownload;
           break;
         }
       } else {
@@ -172,9 +187,12 @@ class _DownloadSheetState extends ConsumerState<_DownloadSheet> {
           failure ??
               (startedId != null
                   ? widget.tracks.length == 1
-                        ? 'Descarga iniciada'
-                        : 'Descarga iniciada (${widget.tracks.length} pistas)'
-                  : startError ?? 'No se pudo iniciar la descarga.'),
+                        ? context.s.downloadStarted
+                        : context.s.downloadStartedTracks(widget.tracks.length)
+                  : (context.s.languageCode == 'en'
+                            ? context.s.downloadStartFailed
+                            : startError) ??
+                        context.s.downloadStartFailed),
         ),
       ),
     );
@@ -185,6 +203,10 @@ class _DownloadSheetState extends ConsumerState<_DownloadSheet> {
     final theme = Theme.of(context);
     final first = widget.tracks.first;
     final busy = _starting || _resolving;
+    final folder = ref.watch(downloadFolderProvider).value;
+    final folderName = folder != null && folder.isCustom && folder.available
+        ? folder.name
+        : null;
     return SafeArea(
       top: false,
       child: SingleChildScrollView(
@@ -206,7 +228,7 @@ class _DownloadSheetState extends ConsumerState<_DownloadSheet> {
               height: 1,
               color: theme.colorScheme.outlineVariant.withValues(alpha: 0.5),
             ),
-            _SectionTitle('Formato'),
+            _SectionTitle(context.s.format),
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 20),
               child: Wrap(
@@ -263,7 +285,7 @@ class _DownloadSheetState extends ConsumerState<_DownloadSheet> {
                 ],
               ),
             ),
-            _SectionTitle('Calidad'),
+            _SectionTitle(context.s.quality),
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 20),
               child: RepaintBoundary(
@@ -281,26 +303,24 @@ class _DownloadSheetState extends ConsumerState<_DownloadSheet> {
               ),
             ),
             if (_resolving)
-              const Padding(
-                padding: EdgeInsets.fromLTRB(24, 12, 24, 0),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(24, 12, 24, 0),
                 child: Row(
                   children: <Widget>[
-                    SizedBox(
+                    const SizedBox(
                       width: 16,
                       height: 16,
                       child: CircularProgressIndicator(strokeWidth: 2),
                     ),
-                    SizedBox(width: 12),
-                    Expanded(child: Text('Buscando la rola…')),
+                    const SizedBox(width: 12),
+                    Expanded(child: Text(context.s.findingSong)),
                   ],
                 ),
               ),
             Padding(
               padding: const EdgeInsets.fromLTRB(24, 12, 24, 16),
               child: Text(
-                'Los tamaños con ~ son estimados a partir de la duración. '
-                'El audio va a Music/PocoyiTUBE Music y el video a '
-                'Movies/PocoyiTUBE Music.',
+                context.s.downloadDestinationNote(folderName),
                 style: theme.textTheme.bodySmall?.copyWith(
                   color: theme.colorScheme.onSurfaceVariant,
                 ),
@@ -322,9 +342,10 @@ class _DownloadSheetState extends ConsumerState<_DownloadSheet> {
         _QualityOption(
           title: '$_audioFormat · $kbps kbps',
           subtitle: size.isEmpty
-              ? 'Compatible con todo'
-              : '$size estimado · compatible con todo',
+              ? context.s.compatibleWithEverything
+              : context.s.estimatedCompatible(size),
           icon: Icons.audiotrack,
+          isSelected: _audioBitrate == '$kbps',
           enabled: !busy,
           onTap: () {
             setState(() => _audioBitrate = '$kbps');
@@ -347,9 +368,10 @@ class _DownloadSheetState extends ConsumerState<_DownloadSheet> {
         _QualityOption(
           title: 'FLAC · $bits-bit',
           subtitle: size.isEmpty
-              ? 'Sin pérdida'
-              : '$size estimado · sin pérdida',
+              ? context.s.lossless
+              : context.s.estimatedLossless(size),
           icon: Icons.music_note,
+          isSelected: _flacBitDepth == bits,
           enabled: !busy,
           onTap: () {
             setState(() => _flacBitDepth = bits);
@@ -369,9 +391,12 @@ class _DownloadSheetState extends ConsumerState<_DownloadSheet> {
       final height = heights[i];
       rows.add(
         _QualityOption(
-          title: height == null ? 'MP4 · Mejor calidad' : 'MP4 · ${height}p',
-          subtitle: 'Video con audio',
+          title: height == null
+              ? 'MP4 · ${context.s.bestQuality}'
+              : 'MP4 · ${height}p',
+          subtitle: context.s.videoWithAudio,
           icon: Icons.videocam,
+          isSelected: _videoHeight == height,
           enabled: !busy,
           onTap: () {
             setState(() => _videoHeight = height);
@@ -567,6 +592,7 @@ class _QualityOption extends StatelessWidget {
     required this.subtitle,
     required this.icon,
     required this.onTap,
+    this.isSelected = false,
     this.enabled = true,
   });
 
@@ -574,56 +600,66 @@ class _QualityOption extends StatelessWidget {
   final String subtitle;
   final IconData icon;
   final VoidCallback onTap;
+  final bool isSelected;
   final bool enabled;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    return Material(
-      color: Colors.transparent,
-      child: InkWell(
-        onTap: enabled
-            ? () {
-                HapticFeedback.lightImpact();
-                onTap();
-              }
-            : null,
-        child: Padding(
-          padding: const EdgeInsets.all(16),
-          child: Row(
-            children: <Widget>[
-              SizedBox(
-                width: 24,
-                child: Icon(icon, color: theme.colorScheme.primary, size: 22),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: <Widget>[
-                    Text(
-                      title,
-                      style: theme.textTheme.bodyLarge?.copyWith(
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      subtitle,
-                      style: theme.textTheme.bodySmall?.copyWith(
-                        color: theme.colorScheme.onSurfaceVariant,
-                      ),
-                    ),
-                  ],
+    return Semantics(
+      button: true,
+      selected: isSelected,
+      label: title,
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          onTap: enabled
+              ? () {
+                  HapticFeedback.lightImpact();
+                  onTap();
+                }
+              : null,
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Row(
+              children: <Widget>[
+                SizedBox(
+                  width: 24,
+                  child: Icon(icon, color: theme.colorScheme.primary, size: 22),
                 ),
-              ),
-              const SizedBox(width: 12),
-              Icon(
-                CupertinoIcons.chevron_right,
-                size: 14,
-                color: theme.colorScheme.onSurfaceVariant,
-              ),
-            ],
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Text(
+                        title,
+                        style: theme.textTheme.bodyLarge?.copyWith(
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        subtitle,
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: theme.colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Icon(
+                  isSelected
+                      ? CupertinoIcons.checkmark_circle_fill
+                      : CupertinoIcons.chevron_right,
+                  size: isSelected ? 22 : 14,
+                  color: isSelected
+                      ? theme.colorScheme.primary
+                      : theme.colorScheme.onSurfaceVariant,
+                ),
+              ],
+            ),
           ),
         ),
       ),

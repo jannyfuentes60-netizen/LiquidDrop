@@ -6,6 +6,7 @@ import 'package:flutter/rendering.dart' show ScrollCacheExtent;
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../core/l10n/app_strings.dart';
 import '../../core/models/media.dart';
 import '../../core/providers/providers.dart';
 import '../../widgets/bottom_clearance.dart';
@@ -121,7 +122,7 @@ class DownloadsScreen extends ConsumerWidget {
             child: Semantics(
               header: true,
               child: Text(
-                'Biblioteca',
+                context.s.library,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: Theme.of(context).textTheme.titleLarge?.copyWith(
@@ -154,9 +155,9 @@ class DownloadsScreen extends ConsumerWidget {
             hasScrollBody: false,
             child: Center(child: CircularProgressIndicator()),
           ),
-          'error' => const SliverFillRemaining(
+          'error' => SliverFillRemaining(
             hasScrollBody: false,
-            child: Center(child: Text('No se pudieron cargar las descargas.')),
+            child: Center(child: Text(context.s.downloadsLoadFailed)),
           ),
           'empty' => const SliverFillRemaining(
             hasScrollBody: false,
@@ -202,7 +203,7 @@ class _EmptyDownloads extends StatelessWidget {
             ),
             const SizedBox(height: 16),
             Text(
-              'No hay descargas todavía',
+              context.s.noDownloadsYet,
               textAlign: TextAlign.center,
               style: theme.textTheme.titleLarge?.copyWith(
                 fontSize: 22,
@@ -211,9 +212,7 @@ class _EmptyDownloads extends StatelessWidget {
             ),
             const SizedBox(height: 8),
             Text(
-              'Las canciones que descargues aparecerán aquí. '
-              'Los archivos que ya bajaste con la versión Kotlin '
-              'se importan al abrir la app por primera vez.',
+              context.s.noDownloadsHint,
               textAlign: TextAlign.center,
               style: theme.textTheme.bodyLarge?.copyWith(
                 fontSize: 17,
@@ -244,22 +243,19 @@ class _LibraryOverviewRows extends StatelessWidget {
   final int activeDownloads;
   final VoidCallback onOpenDownloads;
 
-  static const List<({IconData icon, String label})> _rows =
+  List<({IconData icon, String label})> _rows(BuildContext context) =>
       <({IconData icon, String label})>[
-        (icon: CupertinoIcons.music_note_list, label: 'Listas de reproducción'),
-        (icon: CupertinoIcons.mic, label: 'Artistas'),
-        (icon: CupertinoIcons.square_stack, label: 'Álbumes'),
-        (icon: CupertinoIcons.music_note, label: 'Canciones'),
-        (icon: CupertinoIcons.tag, label: 'Genres'),
-        (icon: CupertinoIcons.folder, label: 'Folders'),
+        (icon: CupertinoIcons.music_note_list, label: context.s.playlists),
+        (icon: CupertinoIcons.mic, label: context.s.artists),
+        (icon: CupertinoIcons.square_stack, label: context.s.albums),
+        (icon: CupertinoIcons.music_note, label: context.s.songs),
+        (icon: CupertinoIcons.tag, label: context.s.genres),
+        (icon: CupertinoIcons.folder, label: context.s.folders),
       ];
-
   void _phase4Notice(BuildContext context, String label) {
     HapticFeedback.selectionClick();
     ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text('$label: llega con la biblioteca local (fase 4).'),
-      ),
+      SnackBar(content: Text(context.s.comingWithLocalLibrary(label))),
     );
   }
 
@@ -270,7 +266,7 @@ class _LibraryOverviewRows extends StatelessWidget {
       padding: const EdgeInsets.symmetric(horizontal: 8),
       child: Column(
         children: <Widget>[
-          for (final row in _rows)
+          for (final row in _rows(context))
             _LibrarySectionRow(
               icon: row.icon,
               label: row.label,
@@ -278,7 +274,7 @@ class _LibraryOverviewRows extends StatelessWidget {
             ),
           _LibrarySectionRow(
             icon: CupertinoIcons.arrow_down_circle,
-            label: 'Descargas',
+            label: context.s.downloads,
             badge: activeDownloads,
             onOpen: () {
               HapticFeedback.selectionClick();
@@ -287,8 +283,8 @@ class _LibraryOverviewRows extends StatelessWidget {
           ),
           _LibrarySectionRow(
             icon: CupertinoIcons.folder_open,
-            label: 'Open audio',
-            onOpen: () => _phase4Notice(context, 'Open audio'),
+            label: context.s.openAudio,
+            onOpen: () => _phase4Notice(context, context.s.openAudio),
           ),
         ],
       ),
@@ -416,7 +412,8 @@ class _RecentlyAddedSectionState extends ConsumerState<_RecentlyAddedSection> {
   }
 
   void _play(DownloadEntity item) {
-    if (item.filePath == null || item.filePath!.isEmpty) return;
+    final uri = item.fileUri ?? item.filePath;
+    if (uri == null || uri.isEmpty) return;
     ref
         .read(hostChannelProvider)
         .playStream(
@@ -425,7 +422,7 @@ class _RecentlyAddedSectionState extends ConsumerState<_RecentlyAddedSection> {
             title: item.title,
             channel: item.channel,
             thumbnailUrl: item.thumbnailUrl,
-            webpageUrl: item.filePath,
+            webpageUrl: uri,
             isLocal: true,
           ),
         );
@@ -453,7 +450,7 @@ class _RecentlyAddedSectionState extends ConsumerState<_RecentlyAddedSection> {
           child: Padding(
             padding: const EdgeInsets.fromLTRB(20, 16, 20, 12),
             child: Text(
-              'Agregados recientemente',
+              context.s.addedRecently,
               style: theme.textTheme.titleMedium?.copyWith(
                 fontWeight: FontWeight.w600,
               ),
@@ -607,7 +604,9 @@ class _DownloadsListSectionState extends ConsumerState<_DownloadsListSection> {
             child: Semantics(
               header: true,
               child: Text(
-                activeCount > 0 ? 'Descargando ($activeCount)' : 'Descargas',
+                activeCount > 0
+                    ? context.s.downloadingCount(activeCount)
+                    : context.s.downloads,
                 style: theme.textTheme.titleMedium?.copyWith(
                   color: activeCount > 0 ? red : theme.colorScheme.onSurface,
                   fontWeight: FontWeight.w600,
@@ -703,8 +702,8 @@ class _DownloadRowState extends ConsumerState<_DownloadRow> {
 
   bool get _playable =>
       _item.status == 'COMPLETED' &&
-      _item.filePath != null &&
-      _item.filePath!.isNotEmpty;
+      ((_item.fileUri?.isNotEmpty ?? false) ||
+          (_item.filePath?.isNotEmpty ?? false));
 
   void _play() {
     // Fase 3: una descarga completada suena como archivo
@@ -717,7 +716,7 @@ class _DownloadRowState extends ConsumerState<_DownloadRow> {
             title: _item.title,
             channel: _item.channel,
             thumbnailUrl: _item.thumbnailUrl,
-            webpageUrl: _item.filePath,
+            webpageUrl: _item.fileUri ?? _item.filePath,
             isLocal: true,
           ),
         );
@@ -731,7 +730,7 @@ class _DownloadRowState extends ConsumerState<_DownloadRow> {
     ref.read(downloadsRefreshProvider.notifier).bump();
     if (!mounted) return;
     ScaffoldMessenger.of(context)
-        .showSnackBar(const SnackBar(content: Text('Descarga cancelada')));
+        .showSnackBar(SnackBar(content: Text(context.s.downloadCancelled)));
   }
 
   Future<void> _delete() async {
@@ -742,7 +741,7 @@ class _DownloadRowState extends ConsumerState<_DownloadRow> {
     ref.read(downloadsRefreshProvider.notifier).bump();
     if (!mounted) return;
     ScaffoldMessenger.of(context)
-        .showSnackBar(const SnackBar(content: Text('Descarga borrada')));
+        .showSnackBar(SnackBar(content: Text(context.s.downloadDeleted)));
   }
 
   Future<void> _retry() async {
@@ -756,8 +755,8 @@ class _DownloadRowState extends ConsumerState<_DownloadRow> {
       SnackBar(
         content: Text(
           newId != null
-              ? 'Descarga reintentada'
-              : 'No se pudo reintentar la descarga.',
+              ? context.s.downloadRetried
+              : context.s.downloadRetryFailed,
         ),
       ),
     );
@@ -773,7 +772,7 @@ class _DownloadRowState extends ConsumerState<_DownloadRow> {
           <MornyeMenuAction>[
             MornyeMenuAction(
               icon: CupertinoIcons.play_fill,
-              label: 'Reproducir',
+              label: context.s.play,
               onPressed: _play,
             ),
           ],
@@ -781,7 +780,7 @@ class _DownloadRowState extends ConsumerState<_DownloadRow> {
           <MornyeMenuAction>[
             MornyeMenuAction(
               icon: CupertinoIcons.xmark_circle,
-              label: 'Cancelar descarga',
+              label: context.s.cancelDownload,
               destructive: true,
               onPressed: _stop,
             ),
@@ -790,12 +789,14 @@ class _DownloadRowState extends ConsumerState<_DownloadRow> {
           <MornyeMenuAction>[
             MornyeMenuAction(
               icon: CupertinoIcons.exclamationmark_triangle,
-              label: 'Ver error',
-              subtitle: _item.errorMessage ?? 'La descarga falló.',
+              label: context.s.viewError,
+              subtitle: _item.errorMessage ?? context.s.downloadFailed,
               onPressed: () {
                 ScaffoldMessenger.of(context).showSnackBar(
                   SnackBar(
-                    content: Text(_item.errorMessage ?? 'La descarga falló.'),
+                    content: Text(
+                      _item.errorMessage ?? context.s.downloadFailed,
+                    ),
                   ),
                 );
               },
@@ -805,7 +806,7 @@ class _DownloadRowState extends ConsumerState<_DownloadRow> {
           <MornyeMenuAction>[
             MornyeMenuAction(
               icon: CupertinoIcons.arrow_clockwise,
-              label: 'Reintentar',
+              label: context.s.retry,
               onPressed: _retry,
             ),
           ],
@@ -815,7 +816,7 @@ class _DownloadRowState extends ConsumerState<_DownloadRow> {
           <MornyeMenuAction>[
             MornyeMenuAction(
               icon: CupertinoIcons.trash,
-              label: 'Borrar',
+              label: context.s.delete,
               destructive: true,
               onPressed: _delete,
             ),
@@ -824,14 +825,14 @@ class _DownloadRowState extends ConsumerState<_DownloadRow> {
     );
   }
 
-  String _subtitle() {
+  String _subtitle(BuildContext context) {
     if (_item.status == 'DOWNLOADING') {
-      if (_item.progress <= 0) return 'Se están recuperando los metad…';
-      return 'Descargando… ${_item.progress}%';
+      if (_item.progress <= 0) return context.s.recoveringMetadata;
+      return context.s.downloadingPercent(_item.progress);
     }
-    if (_item.status == 'QUEUED') return 'En cola';
+    if (_item.status == 'QUEUED') return context.s.queued;
     if (_item.status == 'FAILED' || _item.status == 'ERROR') {
-      return _item.errorMessage ?? 'La descarga falló.';
+      return _item.errorMessage ?? context.s.downloadFailed;
     }
     return _item.channel;
   }
@@ -914,7 +915,7 @@ class _DownloadRowState extends ConsumerState<_DownloadRow> {
                         style: const TextStyle(fontSize: 16),
                       ),
                       Text(
-                        _subtitle(),
+                        _subtitle(context),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
@@ -932,7 +933,7 @@ class _DownloadRowState extends ConsumerState<_DownloadRow> {
                 else
                   IconButton(
                     icon: const Icon(CupertinoIcons.ellipsis, size: 22),
-                    tooltip: 'Opciones',
+                    tooltip: context.s.options,
                     onPressed: () {
                       final box = context.findRenderObject();
                       final anchor = box is RenderBox

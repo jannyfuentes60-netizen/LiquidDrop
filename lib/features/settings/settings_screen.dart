@@ -6,13 +6,16 @@ import 'package:flutter/rendering.dart' show ScrollCacheExtent;
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../core/l10n/app_strings.dart';
 import '../../core/providers/providers.dart';
+import '../../core/settings/app_settings.dart';
 import '../../widgets/mornye_chrome.dart';
 import '../../widgets/mornye_sheet.dart';
 import '../player/audio_output_sheet.dart';
 import '../update/update_controller.dart';
 import 'appearance_screen.dart';
 import 'profile_screen.dart';
+import 'settings_controls.dart';
 import 'settings_layout.dart';
 
 /// Ajustes estilo Mornye (fase 3.5, frente 4).
@@ -62,13 +65,13 @@ class SettingsScreen extends StatelessWidget {
     // `SettingsSheet`): sin `AppBar` de Material — el cuadro del top
     // que Mornye no tiene —, con el mismo encabezado de hoja que las
     // subpáginas (fase 3.6).
-    return const Scaffold(
+    return Scaffold(
       body: SafeArea(
         bottom: false,
         child: Column(
           children: <Widget>[
-            MornyeSheetPageHeader(title: 'Ajustes'),
-            Expanded(child: SettingsContent()),
+            MornyeSheetPageHeader(title: context.s.settings),
+            const Expanded(child: SettingsContent()),
           ],
         ),
       ),
@@ -117,7 +120,7 @@ class SettingsSheet extends ConsumerWidget {
                   children: <Widget>[
                     Expanded(
                       child: Text(
-                        'Ajustes',
+                        context.s.settings,
                         style: Theme.of(routeContext).textTheme.titleLarge,
                       ),
                     ),
@@ -135,8 +138,8 @@ class SettingsSheet extends ConsumerWidget {
                             rootNavigator: true,
                           ).maybePop();
                         },
-                        child: const Tooltip(
-                          message: 'Cerrar',
+                        child: Tooltip(
+                          message: routeContext.s.close,
                           child: SizedBox.square(
                             dimension: 32,
                             child: Icon(CupertinoIcons.xmark, size: 20),
@@ -263,6 +266,7 @@ class _SettingsContentState extends ConsumerState<SettingsContent> {
     final glassEnabled = ref.watch(glassActuallyEnabledProvider);
     final updateState = ref.watch(updateControllerProvider);
     final profileName = ref.watch(profileNameProvider);
+    final language = ref.watch(appLanguageProvider);
     final downloads = ref.watch(downloadsProvider).value ?? const [];
     final completedCount = downloads
         .where((d) => d.status == 'COMPLETED')
@@ -272,72 +276,99 @@ class _SettingsContentState extends ConsumerState<SettingsContent> {
     ref.listen(updateControllerProvider, (previous, next) {
       if (next.status == UpdateStatus.upToDate) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Ya tienes la versión más reciente.')),
+          SnackBar(content: Text(context.s.latestVersionInstalled)),
         );
       } else if (next.status == UpdateStatus.checkFailed) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(next.error ?? 'No se pudo revisar la actualización.'),
-          ),
+          SnackBar(content: Text(next.error ?? context.s.updateCheckFailed)),
         );
       }
     });
     final installedLabel = updateState.installedVersionName == null
-        ? 'Revisar si hay una versión nueva.'
-        : 'Instalada: ${updateState.installedVersionName} '
-              '(build ${updateState.installedVersionCode ?? '?'})';
-    final checking = updateState.status == UpdateStatus.checking;
+        ? context.s.checkForNewVersion
+        : context.s.installedVersion(
+            updateState.installedVersionName!,
+            updateState.installedVersionCode ?? '?',
+          );
+    final languageLabel = switch (language) {
+      AppLanguage.system => context.s.deviceLanguage,
+      AppLanguage.spanish => context.s.spanish,
+      AppLanguage.english => context.s.english,
+    };
     final groups = <List<_Category>>[
       <_Category>[
-        const _Category(
-          icon: CupertinoIcons.paintbrush,
-          color: Colors.purple,
-          title: 'Apariencia',
-          subtitle: 'Estilo, colores y vidrio',
-          page: AppearanceScreen(),
+        _Category(
+          icon: CupertinoIcons.globe,
+          color: Colors.blue,
+          title: context.s.language,
+          subtitle: languageLabel,
+          page: const _LanguageSettingsPage(),
         ),
-        const _Category(
-          icon: CupertinoIcons.play_circle,
-          color: Colors.indigo,
-          title: 'Reproducción',
-          subtitle: 'Reproductor y salida de audio',
-          page: _PlaybackSettingsPage(),
-        ),
-        const _Category(
-          icon: CupertinoIcons.quote_bubble,
-          color: Colors.cyan,
-          title: 'Letra',
-          subtitle: 'Letra sincronizada y proveedores',
-          page: _LyricsSettingsPage(),
-        ),
-        const _Category(
+        _Category(
           icon: CupertinoIcons.arrow_down_circle,
           color: Colors.green,
-          title: 'Descargar',
-          subtitle: 'Calidades y descargas',
-          page: _DownloadSettingsPage(),
+          title: context.s.downloads,
+          subtitle: context.s.downloadSettingsSubtitle,
+          page: const _DownloadSettingsPage(),
+        ),
+        _Category(
+          icon: CupertinoIcons.paintbrush,
+          color: Colors.purple,
+          title: context.s.appearance,
+          subtitle: context.s.appearanceSubtitle,
+          page: const AppearanceScreen(),
+        ),
+        _Category(
+          icon: CupertinoIcons.play_circle,
+          color: Colors.indigo,
+          title: context.s.playback,
+          subtitle: context.s.playbackSubtitle,
+          page: const _PlaybackSettingsPage(),
+        ),
+        _Category(
+          icon: CupertinoIcons.quote_bubble,
+          color: Colors.cyan,
+          title: context.s.lyrics,
+          subtitle: context.s.lyricsSubtitle,
+          page: const _LyricsSettingsPage(),
+        ),
+        _Category(
+          icon: CupertinoIcons.lock_shield,
+          color: Colors.orange,
+          title: context.s.permissions,
+          subtitle: context.s.permissionsSubtitle,
+          page: const _PermissionsSettingsPage(),
         ),
       ],
       <_Category>[
-        const _Category(
+        _Category(
           icon: CupertinoIcons.archivebox,
           color: Colors.indigo,
-          title: 'Almacenamiento & caché',
-          subtitle: 'Descargas y caché de imágenes',
-          page: _StorageSettingsPage(),
+          title: context.s.storageAndCache,
+          subtitle: context.s.storageSubtitle,
+          page: const _StorageSettingsPage(),
         ),
-        const _Category(
+        _Category(
           icon: CupertinoIcons.doc_text,
           color: Colors.brown,
-          title: 'Registros',
-          subtitle: 'Registros de la app para depurar',
-          page: _LogsSettingsPage(),
+          title: context.s.logs,
+          subtitle: context.s.logsSubtitle,
+          page: const _LogsSettingsPage(),
+        ),
+        _Category(
+          icon: CupertinoIcons.arrow_2_circlepath,
+          color: Colors.teal,
+          title: context.s.updates,
+          subtitle: installedLabel,
+          page: const _UpdatesSettingsPage(),
         ),
         _Category(
           icon: CupertinoIcons.info_circle,
           color: Colors.grey,
-          title: 'Acerca de',
-          subtitle: 'Versión ${updateState.installedVersionName ?? '2.0.0'}',
+          title: context.s.about,
+          subtitle: context.s.versionLabel(
+            updateState.installedVersionName ?? '2.0.0',
+          ),
           page: const _AboutSettingsPage(),
         ),
       ],
@@ -350,7 +381,7 @@ class _SettingsContentState extends ConsumerState<SettingsContent> {
         .toList();
     final showProfile =
         _query.isEmpty ||
-        'perfil'.contains(_query.toLowerCase()) ||
+        context.s.profile.toLowerCase().contains(_query.toLowerCase()) ||
         profileName.toLowerCase().contains(_query.toLowerCase());
     return ListView(
       scrollCacheExtent: const ScrollCacheExtent.pixels(600),
@@ -382,7 +413,7 @@ class _SettingsContentState extends ConsumerState<SettingsContent> {
                 textInputAction: TextInputAction.search,
                 onTapOutside: (_) => _searchFocus.unfocus(),
                 decoration: InputDecoration(
-                  hintText: 'Configuración de búsqueda',
+                  hintText: context.s.searchSettings,
                   hintStyle: TextStyle(color: scheme.onSurfaceVariant),
                   prefixIcon: Icon(
                     CupertinoIcons.search,
@@ -397,7 +428,7 @@ class _SettingsContentState extends ConsumerState<SettingsContent> {
                       ? null
                       : IconButton(
                           icon: const Icon(CupertinoIcons.clear_circled_solid),
-                          tooltip: 'Limpiar',
+                          tooltip: context.s.clear,
                           onPressed: _searchController.clear,
                         ),
                   suffixIconConstraints: const BoxConstraints.tightFor(
@@ -469,7 +500,7 @@ class _SettingsContentState extends ConsumerState<SettingsContent> {
                         children: <Widget>[
                           Text(
                             profileName.isEmpty
-                                ? 'Configura tu perfil'
+                                ? context.s.setUpProfile
                                 : profileName,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
@@ -477,9 +508,8 @@ class _SettingsContentState extends ConsumerState<SettingsContent> {
                           ),
                           Text(
                             completedCount > 0
-                                ? '$completedCount '
-                                      '${completedCount == 1 ? 'descarga' : 'descargas'}'
-                                : 'Editar nombre y foto',
+                                ? context.s.downloadedCount(completedCount)
+                                : context.s.editNameAndPhoto,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: theme.textTheme.bodySmall?.copyWith(
@@ -516,38 +546,13 @@ class _SettingsContentState extends ConsumerState<SettingsContent> {
           Padding(
             padding: const EdgeInsets.all(24),
             child: Text(
-              'Sin resultados para "$_query".',
+              context.s.noSettingsResults(_query),
               textAlign: TextAlign.center,
               style: theme.textTheme.bodyMedium?.copyWith(
                 color: scheme.onSurfaceVariant,
               ),
             ),
           ),
-        const SizedBox(height: SettingsLayout.groupGap),
-        // "Buscar actualizaciones" es una fila de grupo como las
-        // demás (icono + título + subtítulo + chevron), no un
-        // ListTile suelto bajo un divisor de ancho completo.
-        SettingsGroupCard(
-          children: <Widget>[
-            SettingsRow(
-              icon: CupertinoIcons.arrow_2_circlepath,
-              title: 'Buscar actualizaciones',
-              subtitle: installedLabel,
-              trailing: checking
-                  ? const SizedBox(
-                      width: 24,
-                      height: 24,
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    )
-                  : null,
-              onTap: checking
-                  ? null
-                  : () => ref
-                        .read(updateControllerProvider.notifier)
-                        .checkUpdate(manual: true),
-            ),
-          ],
-        ),
       ],
     );
   }
@@ -638,16 +643,82 @@ class _InfoTile extends StatelessWidget {
   }
 }
 
-/// Reproducción: lo que existe de verdad en esta app.
-///
-/// - "Salida de audio": acción real (`showSystemOutputSwitcher` del
-///   host: el selector de salida del sistema, teléfono/Bluetooth).
-/// - "Estado actual": valores EN VIVO del reproductor
-///   (`playerStateProvider`): repetición (0 sin repetir, 1 todo,
-///   2 una), aleatorio, velocidad y volumen. Son controles de sesión
-///   del reproductor, no ajustes guardados.
-/// - AutoMix, fundido y demás ajustes de Mornye NO existen en el
-///   motor: no se muestran como si existieran.
+/// Idioma (5.4): del dispositivo o fijado, en vivo y persistente.
+class _LanguageSettingsPage extends StatelessWidget {
+  const _LanguageSettingsPage();
+
+  @override
+  Widget build(BuildContext context) {
+    return _SubPage(
+      title: context.s.language,
+      children: <Widget>[
+        const LanguageChoices(),
+        SettingsNote(text: context.s.languageNote),
+      ],
+    );
+  }
+}
+
+/// Permisos (5.4): multimedia y notificaciones, cada uno con su
+/// estado y botón. También se piden en la configuración inicial.
+class _PermissionsSettingsPage extends StatelessWidget {
+  const _PermissionsSettingsPage();
+
+  @override
+  Widget build(BuildContext context) {
+    return _SubPage(
+      title: context.s.permissions,
+      children: const <Widget>[PermissionsControls()],
+    );
+  }
+}
+
+/// Actualizaciones: chequeo real contra update.json de GitHub.
+class _UpdatesSettingsPage extends ConsumerWidget {
+  const _UpdatesSettingsPage();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final updateState = ref.watch(updateControllerProvider);
+    final checking = updateState.status == UpdateStatus.checking;
+    final installedLabel = updateState.installedVersionName == null
+        ? context.s.checkForNewVersion
+        : context.s.installedVersion(
+            updateState.installedVersionName!,
+            updateState.installedVersionCode ?? '?',
+          );
+    return _SubPage(
+      title: context.s.updates,
+      children: <Widget>[
+        SettingsGroupCard(
+          children: <Widget>[
+            SettingsRow(
+              icon: CupertinoIcons.arrow_2_circlepath,
+              title: context.s.checkForUpdates,
+              subtitle: installedLabel,
+              trailing: checking
+                  ? const SizedBox(
+                      width: 24,
+                      height: 24,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : null,
+              onTap: checking
+                  ? null
+                  : () => ref
+                        .read(updateControllerProvider.notifier)
+                        .checkUpdate(manual: true),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+}
+
+/// Reproducción: salida de audio real + estado en vivo del
+/// reproductor. AutoMix/fundido no existen en el motor: no se
+/// muestran como si existieran.
 class _PlaybackSettingsPage extends ConsumerWidget {
   const _PlaybackSettingsPage();
 
@@ -655,108 +726,87 @@ class _PlaybackSettingsPage extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final player = ref.watch(playerStateProvider);
     final repeat = switch (player.repeatMode) {
-      1 => 'Repetir todo',
-      2 => 'Repetir una',
-      _ => 'Sin repetir',
+      1 => context.s.repeatAll,
+      2 => context.s.repeatOne,
+      _ => context.s.repeatOff,
     };
     return _SubPage(
-      title: 'Reproducción',
+      title: context.s.playback,
       children: <Widget>[
         SettingsGroupCard(
           children: <Widget>[
             _InfoTile(
               icon: CupertinoIcons.speaker_2,
-              title: 'Salida de audio',
-              subtitle: 'Elige dónde suena la música: teléfono, Bluetooth…',
-              onTap: () {
-                showAudioOutputSheet(context, ref);
-              },
+              title: context.s.audioOutput,
+              subtitle: context.s.audioOutputSubtitle,
+              onTap: () => showAudioOutputSheet(context, ref),
             ),
           ],
         ),
-        const SettingsSectionHeader(title: 'Estado actual'),
+        SettingsSectionHeader(title: context.s.currentState),
         SettingsGroupCard(
           children: <Widget>[
             if (!player.hasTrack)
-              const _InfoTile(
-                title: 'No hay nada sonando',
-                subtitle: 'El estado aparece cuando suene una rola.',
+              _InfoTile(
+                title: context.s.nothingPlaying,
+                subtitle: context.s.stateAppearsWhenPlaying,
               )
             else ...<Widget>[
-              _InfoTile(title: 'Repetición', subtitle: repeat),
+              _InfoTile(title: context.s.repeat, subtitle: repeat),
               _InfoTile(
-                title: 'Aleatorio',
-                subtitle: player.shuffle ? 'Activado' : 'Desactivado',
+                title: context.s.shuffle,
+                subtitle: player.shuffle
+                    ? context.s.enabled
+                    : context.s.disabled,
               ),
               _InfoTile(
-                title: 'Velocidad',
+                title: context.s.speed,
                 subtitle: '${player.playbackSpeed.toStringAsFixed(1)}x',
               ),
               _InfoTile(
-                title: 'Volumen',
+                title: context.s.volume,
                 subtitle: '${(player.volume * 100).round()}%',
               ),
             ],
           ],
         ),
-        const SettingsNote(
-          text:
-              'Los ajustes de reproducción (AutoMix, fundido entre rolas '
-              'y otros) aún no existen en el motor de esta app.',
-        ),
+        SettingsNote(text: context.s.playbackNote),
       ],
     );
   }
 }
 
-/// Letra: los 5 proveedores reales del host (`fetchLyrics` en
-/// `YoutubeDlRepository.kt`: en paralelo, gana el primero con tiempos
-/// por palabra). La letra se muestra como la da el proveedor, sin
-/// acomodos de tiempo (orden del usuario, fase 3.9): el barrido por
-/// palabra solo existe cuando el proveedor trae tiempos por palabra;
-/// el tamaño del texto y el desenfoque siguen pendientes.
+/// Letra: proveedores reales del host. La letra se muestra como la
+/// da el proveedor, sin acomodos de tiempo.
 class _LyricsSettingsPage extends StatelessWidget {
   const _LyricsSettingsPage();
 
   @override
   Widget build(BuildContext context) {
-    return const _SubPage(
-      title: 'Letra',
+    return _SubPage(
+      title: context.s.lyrics,
       children: <Widget>[
-        SettingsNote(
-          text:
-              'La letra sincronizada se busca sola para cada rola, en '
-              'paralelo en estos proveedores; gana el primero que traiga '
-              'tiempos por palabra. El reproductor muestra qué proveedor '
-              'la dio.',
-        ),
+        SettingsNote(text: context.s.lyricsNote),
         SettingsGroupCard(
           children: <Widget>[
-            _InfoTile(title: 'lrc.red', subtitle: 'Letra sincronizada'),
-            _InfoTile(title: 'LRCLIB', subtitle: 'Letra sincronizada'),
-            _InfoTile(title: 'Unison', subtitle: 'Letra sincronizada'),
+            _InfoTile(title: 'lrc.red', subtitle: context.s.syncedLyrics),
+            _InfoTile(title: 'LRCLIB', subtitle: context.s.syncedLyrics),
+            _InfoTile(title: 'Unison', subtitle: context.s.syncedLyrics),
             _InfoTile(
               title: 'YouTube Music',
-              subtitle: 'Letra de YouTube Music',
+              subtitle: context.s.youtubeMusicLyrics,
             ),
-            _InfoTile(title: 'InnerTubeX', subtitle: 'Transcripción del video'),
+            _InfoTile(title: 'InnerTubeX', subtitle: context.s.videoTranscript),
           ],
         ),
-        SettingsNote(
-          text:
-              'La letra se muestra como la da el proveedor, sin '
-              'acomodos de tiempo. El tamaño del texto y el '
-              'desenfoque siguen pendientes.',
-        ),
+        SettingsNote(text: context.s.lyricsTimingNote),
       ],
     );
   }
 }
 
-/// Descargar: las calidades reales de la hoja de descarga
-/// (`download_sheet.dart`, mapeo 1:1 con `startDownload` del host) +
-/// conteos reales de descargas. No hay calidad por defecto guardada:
-/// cada descarga elige su calidad en su hoja.
+/// Descargas (5.4): carpeta SAF elegible + formato/calidad por
+/// defecto que la hoja preselecciona + conteos reales.
 class _DownloadSettingsPage extends ConsumerWidget {
   const _DownloadSettingsPage();
 
@@ -771,61 +821,28 @@ class _DownloadSettingsPage extends ConsumerWidget {
         .where((d) => d.status == 'FAILED' || d.status == 'ERROR')
         .length;
     return _SubPage(
-      title: 'Descargar',
+      title: context.s.downloads,
       children: <Widget>[
-        const SettingsSectionHeader(title: 'Calidades'),
-        const SettingsGroupCard(
-          children: <Widget>[
-            _InfoTile(
-              icon: CupertinoIcons.waveform,
-              title: 'Best Audio',
-              subtitle: 'OPUS directo de YouTube, máxima calidad',
-            ),
-            _InfoTile(
-              icon: CupertinoIcons.music_note,
-              title: 'FLAC sin pérdida',
-              subtitle: '16-bit · el tamaño se calcula al descargar',
-            ),
-            _InfoTile(
-              icon: CupertinoIcons.music_note_2,
-              title: 'MP3 · 320 kbps',
-              subtitle: 'Compatible con todo',
-            ),
-          ],
-        ),
-        const SettingsSectionHeader(title: 'Descarga rápida'),
-        const SettingsGroupCard(
-          children: <Widget>[
-            _InfoTile(
-              title: 'Menú ••• de una rola',
-              subtitle: 'Descarga en MP3 · 320 kbps',
-            ),
-          ],
-        ),
-        const SettingsSectionHeader(title: 'Descargas'),
+        SettingsSectionHeader(title: context.s.downloadFolder),
+        const DownloadFolderControl(),
+        SettingsNote(text: context.s.folderNote),
+        const DownloadDefaultsControls(),
+        SettingsNote(text: context.s.defaultsNote),
+        SettingsSectionHeader(title: context.s.downloads),
         SettingsGroupCard(
           children: <Widget>[
-            _InfoTile(title: 'Completadas', subtitle: '$completed'),
-            _InfoTile(title: 'En curso', subtitle: '$inProgress'),
-            _InfoTile(title: 'Fallidas', subtitle: '$failed'),
+            _InfoTile(title: context.s.completed, subtitle: '$completed'),
+            _InfoTile(title: context.s.inProgress, subtitle: '$inProgress'),
+            _InfoTile(title: context.s.failed, subtitle: '$failed'),
           ],
-        ),
-        const SettingsNote(
-          text:
-              'La calidad por defecto aún no se puede cambiar: cada '
-              'descarga elige su calidad en su hoja. FLAC 24/32-bit '
-              'llega cuando el canal del host pase la profundidad de '
-              'bits.',
         ),
       ],
     );
   }
 }
 
-/// Almacenamiento & caché: conteos reales de descargas + borrado real
-/// del caché de imágenes en memoria (`imageCache`). No hay caché en
-/// disco en Dart (las portadas usan `Image.network`) ni canal que
-/// exponga el tamaño en disco de las descargas.
+/// Almacenamiento y caché: conteos reales + borrado real del caché
+/// de imágenes en memoria.
 class _StorageSettingsPage extends ConsumerWidget {
   const _StorageSettingsPage();
 
@@ -840,58 +857,39 @@ class _StorageSettingsPage extends ConsumerWidget {
         .where((d) => d.status == 'FAILED' || d.status == 'ERROR')
         .length;
     return _SubPage(
-      title: 'Almacenamiento & caché',
+      title: context.s.storageAndCache,
       children: <Widget>[
-        const SettingsSectionHeader(title: 'Descargas'),
+        SettingsSectionHeader(title: context.s.downloads),
         SettingsGroupCard(
           children: <Widget>[
-            _InfoTile(title: 'Completadas', subtitle: '$completed'),
-            _InfoTile(title: 'En curso', subtitle: '$inProgress'),
-            _InfoTile(title: 'Fallidas', subtitle: '$failed'),
+            _InfoTile(title: context.s.completed, subtitle: '$completed'),
+            _InfoTile(title: context.s.inProgress, subtitle: '$inProgress'),
+            _InfoTile(title: context.s.failed, subtitle: '$failed'),
           ],
         ),
-        const SettingsSectionHeader(title: 'Caché'),
+        SettingsSectionHeader(title: context.s.cache),
         SettingsGroupCard(
           children: <Widget>[
             _InfoTile(
               icon: CupertinoIcons.trash,
-              title: 'Borrar caché de imágenes',
-              subtitle: 'Libera las portadas guardadas en memoria',
+              title: context.s.clearImageCache,
+              subtitle: context.s.clearImageCacheSubtitle,
               onTap: () {
                 PaintingBinding.instance.imageCache.clear();
                 PaintingBinding.instance.imageCache.clearLiveImages();
                 ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(content: Text('Caché de imágenes borrada.')),
+                  SnackBar(content: Text(context.s.imageCacheCleared)),
                 );
               },
             ),
           ],
         ),
-        const SettingsNote(
-          text:
-              'Las descargas viven en la carpeta de descargas de la app. '
-              'El tamaño en disco y la ubicación aún no se exponen en '
-              'Flutter.',
-        ),
+        SettingsNote(text: context.s.storageNote),
       ],
     );
   }
 }
 
-/// Muestra un mensaje sobre el registro: SnackBar si hay
-/// ScaffoldMessenger, diálogo si no (fase 3.10: el fallo de
-/// Compartir quedaba en silencio si el SnackBar no se veía en el
-/// contexto de la hoja de Ajustes, así que el usuario no veía ni
-/// chooser ni aviso). El mensaje dura 5 s para que dé tiempo a
-/// leer el motivo real.
-/// Registros: las rutas EXACTAS donde el host escribe sus logs
-/// (`AppLog` en Kotlin). No hay visor dentro de la app: leerlos
-/// necesita un canal del host (pendiente).
-/// Registros: archivos reales que la app escribe en el teléfono, con
-/// botón para compartir el registro confiable sin buscar carpetas
-/// (fase 3.5: el usuario no encontró la carpeta djfaraon en
-/// Android/data). `action_plain.log` es el que hay que mandar si una
-/// rola se cuelga.
 void _showLogMessage(BuildContext context, String message) {
   final messenger = ScaffoldMessenger.maybeOf(context);
   if (messenger != null) {
@@ -907,22 +905,23 @@ void _showLogMessage(BuildContext context, String message) {
       actions: [
         TextButton(
           onPressed: () => Navigator.of(context).pop(),
-          child: const Text('OK'),
+          child: Text(context.s.ok),
         ),
       ],
     ),
   );
 }
 
+/// Registros: archivos reales + compartir/copiar el registro.
 class _LogsSettingsPage extends ConsumerWidget {
   const _LogsSettingsPage();
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     return _SubPage(
-      title: 'Registros',
+      title: context.s.logs,
       children: <Widget>[
-        const SettingsSectionHeader(title: 'Archivos de registro'),
+        SettingsSectionHeader(title: context.s.logFiles),
         SettingsGroupCard(
           children: <Widget>[
             const _InfoTile(
@@ -944,48 +943,41 @@ class _LogsSettingsPage extends ConsumerWidget {
             ),
             _InfoTile(
               icon: CupertinoIcons.square_arrow_up,
-              title: 'Compartir registro',
-              subtitle: 'Manda action_plain.log por WhatsApp, correo…',
+              title: context.s.shareLog,
+              subtitle: context.s.shareLogSubtitle,
               onTap: () async {
                 final reason = await ref.read(hostChannelProvider).shareLog();
                 if (!context.mounted) return;
                 if (reason != null) {
-                  _showLogMessage(context, 'No se pudo compartir: $reason');
+                  _showLogMessage(context, context.s.couldNotShare(reason));
                 }
               },
             ),
             _InfoTile(
               icon: CupertinoIcons.doc_on_clipboard,
-              title: 'Copiar registro',
-              subtitle:
-                  'Copia el registro al portapapeles para pegarlo en el chat',
+              title: context.s.copyLog,
+              subtitle: context.s.copyLogSubtitle,
               onTap: () async {
                 final text = await ref.read(hostChannelProvider).getLogText();
                 if (!context.mounted) return;
                 if (text == null || text.isEmpty) {
-                  _showLogMessage(context, 'Aún no hay registro para copiar');
+                  _showLogMessage(context, context.s.noLogToCopy);
                   return;
                 }
                 await Clipboard.setData(ClipboardData(text: text));
                 if (!context.mounted) return;
-                _showLogMessage(context, 'Copiado, pégalo en el chat');
+                _showLogMessage(context, context.s.copiedPasteInChat);
               },
             ),
           ],
         ),
-        const SettingsNote(
-          text:
-              'La app escribe estos registros en el teléfono. Si una '
-              'rola se cuelga, usa "Compartir registro" y manda el '
-              'archivo: ahí se ve en qué peldaño se atoró la carga.',
-        ),
+        SettingsNote(text: context.s.logsNote),
       ],
     );
   }
 }
 
-/// Acerca de: versión real instalada + atribución Mornye (LGPL-3.0-only,
-/// Copyright 2026 zarzet), igual que en la versión Kotlin.
+/// Acerca de: versión real + atribución Mornye LGPL-3.0-only.
 class _AboutSettingsPage extends ConsumerWidget {
   const _AboutSettingsPage();
 
@@ -996,26 +988,19 @@ class _AboutSettingsPage extends ConsumerWidget {
         '${updateState.installedVersionName ?? '2.0.0'} '
         '(build ${updateState.installedVersionCode ?? '?'})';
     return _SubPage(
-      title: 'Acerca de',
+      title: context.s.about,
       children: <Widget>[
         SettingsGroupCard(
           children: <Widget>[
-            _InfoTile(title: 'Versión', subtitle: version),
+            _InfoTile(title: context.s.version, subtitle: version),
             const _InfoTile(
               title: 'App ID',
               subtitle: 'djfaraon.pocoyitube.music',
             ),
-            const _InfoTile(title: 'Licencia', subtitle: 'GPL-3.0'),
+            _InfoTile(title: context.s.license, subtitle: 'GPL-3.0'),
           ],
         ),
-        SettingsNote(
-          text:
-              'PocoyiTUBE Music (Flutter)\n\n'
-              'El inicio, el liquid glass y la barra inferior están '
-              'adaptados de Mornye (https://github.com/mornyeapp/Mornye), '
-              'Copyright 2026 zarzet, bajo GNU Lesser General Public '
-              'License v3.0 only (LGPL-3.0-only).',
-        ),
+        SettingsNote(text: context.s.aboutNote),
       ],
     );
   }

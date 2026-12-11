@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import '../../core/l10n/app_strings.dart';
 import '../../core/channels/host_channel.dart';
 import '../../core/models/media.dart';
 import '../../core/theme/mornye_theme.dart';
@@ -78,15 +79,15 @@ class _AudioInfo {
   /// El mapa del host tapa huecos o corrige con datos reales; lo que el
   /// host no trae (null) no pisa lo que ya se tenía.
   _AudioInfo merged(Map<String, dynamic> map) => _AudioInfo(
-        source: map['source'] as String? ?? source,
-        format: map['format'] as String? ?? format,
-        codec: map['codec'] as String? ?? codec,
-        sampleRateHz: (map['sampleRateHz'] as num?)?.toInt() ?? sampleRateHz,
-        bitDepth: (map['bitDepth'] as num?)?.toInt() ?? bitDepth,
-        bitrateKbps: (map['bitrateKbps'] as num?)?.toInt() ?? bitrateKbps,
-        durationMs: (map['durationMs'] as num?)?.toInt() ?? durationMs,
-        location: map['location'] as String? ?? location,
-      );
+    source: map['source'] as String? ?? source,
+    format: map['format'] as String? ?? format,
+    codec: map['codec'] as String? ?? codec,
+    sampleRateHz: (map['sampleRateHz'] as num?)?.toInt() ?? sampleRateHz,
+    bitDepth: (map['bitDepth'] as num?)?.toInt() ?? bitDepth,
+    bitrateKbps: (map['bitrateKbps'] as num?)?.toInt() ?? bitrateKbps,
+    durationMs: (map['durationMs'] as num?)?.toInt() ?? durationMs,
+    location: map['location'] as String? ?? location,
+  );
 
   /// 'local' | 'stream' | 'none' (sin rola).
   final String source;
@@ -105,11 +106,11 @@ class _AudioInfo {
   /// FORMATO + "N-bit" + "48 kHz" + "320 kbps" (este último solo sin
   /// bitDepth). Vacía si no se sabe nada del formato.
   String get qualityLabel => AudioFormatInfo(
-        format: format,
-        sampleRateHz: sampleRateHz,
-        bitDepth: bitDepth,
-        bitrateKbps: bitrateKbps,
-      ).qualityLabel;
+    format: format,
+    sampleRateHz: sampleRateHz,
+    bitDepth: bitDepth,
+    bitrateKbps: bitrateKbps,
+  ).qualityLabel;
 
   /// Sin pérdida: formato o códec en el set de Mornye, o bitDepth
   /// conocido — un códec con pérdida no tiene bit depth (MediaMetadata
@@ -130,18 +131,18 @@ class _AudioInfo {
   /// "Con pérdida" (rojo) / "Sin pérdida de calidad" / "Hi-Res
   /// Lossless" (Mornye es-ES) / "No disponible" si no se sabe el
   /// formato: un stream sin track legible no se declara con pérdida.
-  String get qualityText {
-    if (format == null && codec == null) return 'No disponible';
+  String qualityText(AppStrings strings) {
+    if (format == null && codec == null) return strings.unavailable;
     if (hiRes) return 'Hi-Res Lossless';
-    if (lossless) return 'Sin pérdida de calidad';
-    return 'Con pérdida';
+    if (lossless) return strings.losslessQuality;
+    return strings.lossyQuality;
   }
 
-  String get locationLabel => switch (location) {
-        'shared' => 'Shared folder',
-        'local' => 'Device storage',
-        _ => 'No disponible',
-      };
+  String locationLabel(AppStrings strings) => switch (location) {
+    'shared' => strings.sharedFolder,
+    'local' => strings.deviceStorage,
+    _ => strings.unavailable,
+  };
 }
 
 const _losslessFormats = {'flac', 'alac', 'wav', 'aiff', 'ape', 'wv', 'pcm'};
@@ -180,9 +181,7 @@ class _AudioInfoSheetState extends State<_AudioInfoSheet> {
     final dark = theme.brightness == Brightness.dark;
     // Rojo destructivo iOS (mismo que `mornye_menu.dart`): "Con
     // pérdida" en rojo como en el video; sin pérdida en primary w600.
-    final lossyColor = dark
-        ? const Color(0xFFFF453A)
-        : const Color(0xFFFF3B30);
+    final lossyColor = dark ? const Color(0xFFFF453A) : const Color(0xFFFF3B30);
     final qualityKnown = info.format != null || info.codec != null;
 
     return ConstrainedBox(
@@ -203,7 +202,7 @@ class _AudioInfoSheetState extends State<_AudioInfoSheet> {
                   vertical: 4,
                 ),
                 child: Text(
-                  'Audio info',
+                  context.s.audioInfo,
                   style: theme.textTheme.titleLarge?.copyWith(
                     fontWeight: FontWeight.w600,
                   ),
@@ -219,12 +218,12 @@ class _AudioInfoSheetState extends State<_AudioInfoSheet> {
                     ),
                   ),
                 ),
-              const _SectionHeader(title: 'Source file'),
+              _SectionHeader(title: context.s.sourceFile),
               _FactGroup(
                 children: <_FactRow>[
                   _FactRow(
-                    label: 'Calidad',
-                    value: info.qualityText,
+                    label: context.s.quality,
+                    value: info.qualityText(context.s),
                     valueColor: !qualityKnown
                         ? null
                         : info.lossless
@@ -233,59 +232,65 @@ class _AudioInfoSheetState extends State<_AudioInfoSheet> {
                     valueWeight: qualityKnown ? FontWeight.w600 : null,
                   ),
                   _FactRow(
-                    label: 'Formato',
-                    value: info.format?.toUpperCase() ?? 'No disponible',
+                    label: context.s.format,
+                    value: info.format?.toUpperCase() ?? context.s.unavailable,
                   ),
                   _FactRow(
-                    label: 'Códec',
-                    value: info.codec?.toUpperCase() ?? 'No disponible',
+                    label: context.s.codec,
+                    value: info.codec?.toUpperCase() ?? context.s.unavailable,
                   ),
                   _FactRow(
-                    label: 'Sample rate',
+                    label: context.s.sampleRate,
                     value: info.sampleRateHz != null
                         ? _khz(info.sampleRateHz!)
-                        : 'No disponible',
+                        : context.s.unavailable,
                   ),
                   _FactRow(
-                    label: 'Tasa de bits',
+                    label: context.s.bitrate,
                     value: info.bitrateKbps != null
                         ? '${_thousands(info.bitrateKbps!)} kbps'
-                        : 'No disponible',
+                        : context.s.unavailable,
                   ),
                   _FactRow(
-                    label: 'Duración',
+                    label: context.s.duration,
                     value: info.durationMs != null
                         ? _formatDuration(info.durationMs!)
-                        : 'No disponible',
+                        : context.s.unavailable,
                   ),
-                  _FactRow(label: 'Location', value: info.locationLabel),
+                  _FactRow(
+                    label: context.s.location,
+                    value: info.locationLabel(context.s),
+                  ),
                 ],
               ),
-              const _SectionHeader(title: 'Signal'),
+              _SectionHeader(title: context.s.signal),
               _FactGroup(
                 children: <Widget>[
                   _FactRow(
-                    label: 'Frequency range',
+                    label: context.s.frequencyRange,
                     value: info.sampleRateHz != null
-                        ? 'Up to ${_khz(info.sampleRateHz! ~/ 2)} (Nyquist)'
-                        : 'No disponible',
+                        ? context.s.upToNyquist(_khz(info.sampleRateHz! ~/ 2))
+                        : context.s.unavailable,
                   ),
                   // Solo sin pérdida con bitDepth real (Mornye): el rango
                   // dinámico teórico es 6.02 dB por bit.
                   if (info.lossless && info.bitDepth != null)
                     _FactRow(
-                      label: 'Theoretical dynamic range',
+                      label: context.s.dynamicRange,
                       value: '${(6.02 * info.bitDepth!).round()} dB',
                     ),
                 ],
               ),
-              const _SectionHeader(title: 'Loudness'),
-              const _FactGroup(
+              _SectionHeader(title: context.s.loudness),
+              _FactGroup(
                 children: <_FactRow>[
                   // Sin etiquetas ReplayGain legibles: el host no expone
                   // ffprobe y MediaMetadataRetriever no da ReplayGain.
                   // "No disponible", nunca un valor inventado.
-                  _FactRow(label: 'Track gain', value: 'No disponible'),
+                  _FactRow(
+                    label: context.s.trackGain,
+                    value: context.s.unavailable,
+                  ),
                 ],
               ),
               const SizedBox(height: 16),
@@ -390,9 +395,7 @@ class _FactRow extends StatelessWidget {
       spans.add(
         TextSpan(
           text: match[0],
-          style: const TextStyle(
-            fontFeatures: [FontFeature.tabularFigures()],
-          ),
+          style: const TextStyle(fontFeatures: [FontFeature.tabularFigures()]),
         ),
       );
       end = match.end;
@@ -414,18 +417,12 @@ class _FactRow extends StatelessWidget {
         ConstrainedBox(
           constraints: const BoxConstraints(minHeight: 44),
           child: Padding(
-            padding: const EdgeInsets.symmetric(
-              horizontal: 16,
-              vertical: 10,
-            ),
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
             child: LayoutBuilder(
               builder: (context, constraints) => Row(
                 children: <Widget>[
                   Expanded(
-                    child: Text(
-                      label,
-                      style: theme.textTheme.bodyLarge,
-                    ),
+                    child: Text(label, style: theme.textTheme.bodyLarge),
                   ),
                   const SizedBox(width: 12),
                   ConstrainedBox(

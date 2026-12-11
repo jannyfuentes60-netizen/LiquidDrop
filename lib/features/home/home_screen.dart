@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../core/l10n/app_strings.dart';
 import '../../core/models/media.dart';
 import '../../core/providers/providers.dart';
 import '../../core/theme/mornye_motion.dart';
@@ -135,13 +136,6 @@ class HomeScreen extends ConsumerWidget {
     'recommended',
   ];
 
-  // 4.1: solo "Añadidos recientemente" se titula en Dart (su widget
-  // en vivo). Los demás títulos vienen del host con cada sección
-  // compuesta (topPicks / quickPlay / recommended / ...).
-  static const Map<String, String> _curatedTitles = <String, String>{
-    'recentlyAdded': 'Añadidos recientemente',
-  };
-
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final sectionsAsync = ref.watch(homeSectionsProvider);
@@ -200,7 +194,7 @@ class HomeScreen extends ConsumerWidget {
                   child: Semantics(
                     header: true,
                     child: Text(
-                      'Inicio',
+                      context.s.home,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: Theme.of(context).textTheme.titleLarge?.copyWith(
@@ -251,8 +245,8 @@ class HomeScreen extends ConsumerWidget {
                     .where(
                       (d) =>
                           d.status == 'COMPLETED' &&
-                          d.filePath != null &&
-                          d.filePath!.isNotEmpty,
+                          ((d.fileUri?.isNotEmpty ?? false) ||
+                              (d.filePath?.isNotEmpty ?? false)),
                     )
                     .length,
               ),
@@ -384,11 +378,8 @@ class HomeScreen extends ConsumerWidget {
     // abre su pantalla de lista; aquí todavía no hay pantalla de
     // lista (fase 6), así que se avisa en vez de intentar sonar.
     if (item.browseId != null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Las listas se abren en una pantalla aparte'),
-        ),
-      );
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(context.s.listsOpenElsewhere)));
       return;
     }
     // Un archivo local suena solo, sin cola de respaldo (como en
@@ -495,8 +486,8 @@ class _RecentlyAddedSection extends ConsumerWidget {
         .where(
           (d) =>
               d.status == 'COMPLETED' &&
-              d.filePath != null &&
-              d.filePath!.isNotEmpty,
+              ((d.fileUri?.isNotEmpty ?? false) ||
+                  (d.filePath?.isNotEmpty ?? false)),
         )
         .map(
           (d) => MediaItem(
@@ -504,14 +495,14 @@ class _RecentlyAddedSection extends ConsumerWidget {
             title: d.title,
             channel: d.channel,
             thumbnailUrl: d.thumbnailUrl,
-            webpageUrl: d.filePath,
+            webpageUrl: d.fileUri ?? d.filePath,
             isLocal: true,
           ),
         )
         .toList();
     if (recentlyAdded.isEmpty) return const SizedBox.shrink();
     return _CuratedSection(
-      title: HomeScreen._curatedTitles['recentlyAdded']!,
+      title: context.s.recentlyAdded,
       top: top,
       child: _ShelfRow(
         items: recentlyAdded,
@@ -548,7 +539,7 @@ class _EmptyHome extends ConsumerWidget {
             ),
             const SizedBox(height: 16),
             Text(
-              'Aún no hay nada aquí',
+              context.s.nothingHereYet,
               textAlign: TextAlign.center,
               style: theme.textTheme.titleLarge?.copyWith(
                 fontSize: 22,
@@ -557,8 +548,7 @@ class _EmptyHome extends ConsumerWidget {
             ),
             const SizedBox(height: 8),
             Text(
-              'No pudimos cargar tus secciones. '
-              'Revisa tu conexión e inténtalo de nuevo.',
+              context.s.homeLoadFailed,
               textAlign: TextAlign.center,
               style: theme.textTheme.bodyLarge?.copyWith(
                 fontSize: 17,
@@ -568,7 +558,7 @@ class _EmptyHome extends ConsumerWidget {
             const SizedBox(height: 20),
             FilledButton(
               onPressed: () => ref.invalidate(homeSectionsProvider),
-              child: const Text('Reintentar'),
+              child: Text(context.s.retry),
             ),
           ],
         ),
@@ -589,7 +579,7 @@ class _EditHomeButton extends StatelessWidget {
     return Center(
       child: TextButton.icon(
         icon: const Icon(Icons.tune),
-        label: const Text('Edit Home'),
+        label: Text(context.s.editHome),
         onPressed: () => context.push('/edit-home'),
       ),
     );
@@ -621,7 +611,14 @@ class _HomeSectionView extends ConsumerWidget {
               child: Semantics(
                 header: true,
                 child: Text(
-                  section.title,
+                  switch (section.kind) {
+                    'topPicks' => context.s.topPicks,
+                    'recentlyPlayed' => context.s.recentlyPlayed,
+                    'quickPlay' => context.s.quickPlay,
+                    'recentlyAdded' => context.s.recentlyAdded,
+                    'recommended' => context.s.recommendedForYou,
+                    _ => section.title,
+                  },
                   style: theme.textTheme.titleMedium?.copyWith(
                     color: theme.colorScheme.onSurface,
                     fontWeight: FontWeight.w600,

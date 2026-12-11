@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/models/media.dart';
+import '../../core/l10n/app_strings.dart';
 import '../../core/providers/providers.dart';
 import '../../core/theme/mornye_tokens.dart';
 import '../../widgets/mornye_sheet.dart';
@@ -92,7 +93,9 @@ class _UpNextPageState extends ConsumerState<UpNextPage> {
             children: <Widget>[
               _ModeButton(
                 icon: CupertinoIcons.shuffle,
-                label: player.shuffle ? 'Aleatorio on' : 'Aleatorio off',
+                label: player.shuffle
+                    ? context.s.shuffleOn
+                    : context.s.shuffleOff,
                 selected: player.shuffle,
                 onPressed: () {
                   HapticFeedback.lightImpact();
@@ -105,9 +108,9 @@ class _UpNextPageState extends ConsumerState<UpNextPage> {
                     ? CupertinoIcons.repeat_1
                     : CupertinoIcons.repeat,
                 label: switch (player.repeatMode) {
-                  1 => 'Repetir todo',
-                  2 => 'Repetir una',
-                  _ => 'Sin repetir',
+                  1 => context.s.repeatAll,
+                  2 => context.s.repeatOne,
+                  _ => context.s.repeatOff,
                 },
                 selected: player.repeatMode != 0,
                 onPressed: () {
@@ -118,9 +121,9 @@ class _UpNextPageState extends ConsumerState<UpNextPage> {
               const SizedBox(width: 12),
               _ModeButton(
                 icon: CupertinoIcons.infinite,
-                label: 'Autoplay on',
+                label: context.s.autoplayOn,
                 selected: true,
-                onPressed: () => snack('El autoplay lo maneja el host'),
+                onPressed: () => snack(context.s.autoplayHost),
               ),
             ],
           ),
@@ -137,7 +140,7 @@ class _UpNextPageState extends ConsumerState<UpNextPage> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: <Widget>[
                     Text(
-                      'Seguir escuchando',
+                      context.s.keepListening,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: theme.textTheme.titleLarge?.copyWith(
@@ -147,7 +150,7 @@ class _UpNextPageState extends ConsumerState<UpNextPage> {
                     ),
                     if (autoplayOn && player.repeatMode == 0)
                       Text(
-                        'Autoplay desde la biblioteca',
+                        context.s.autoplayLibrary,
                         style: theme.textTheme.bodySmall?.copyWith(
                           color: Colors.white.withValues(alpha: 0.7),
                         ),
@@ -168,7 +171,7 @@ class _UpNextPageState extends ConsumerState<UpNextPage> {
                     alpha: _locked ? 0.3 : 0,
                   ),
                 ),
-                tooltip: _locked ? 'Cola bloqueada' : 'Bloquear cola',
+                tooltip: _locked ? context.s.queueLocked : context.s.lockQueue,
                 onPressed: () {
                   HapticFeedback.lightImpact();
                   setState(() => _locked = !_locked);
@@ -182,8 +185,8 @@ class _UpNextPageState extends ConsumerState<UpNextPage> {
             padding: const EdgeInsets.all(28),
             child: Text(
               player.queue.isEmpty
-                  ? 'La cola está vacía'
-                  : 'Nada en cola después de esta rola',
+                  ? context.s.emptyQueue
+                  : context.s.nothingAfterSong,
               style: theme.textTheme.bodyMedium?.copyWith(
                 color: Colors.white.withValues(alpha: 0.7),
               ),

@@ -2,6 +2,7 @@ import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../core/l10n/app_strings.dart';
 import '../core/models/media.dart';
 import '../features/downloads/download_sheet.dart';
 
@@ -37,19 +38,22 @@ class SongDownloadButton extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    return Material(
-      color: Colors.black54,
-      shape: const CircleBorder(),
-      clipBehavior: Clip.antiAlias,
-      child: InkWell(
-        customBorder: const CircleBorder(),
-        onTap: () => _openSheet(context, ref),
-        child: SizedBox.square(
-          dimension: diameter,
-          child: Icon(
-            CupertinoIcons.arrow_down_circle,
-            size: iconSize,
-            color: Colors.white,
+    return Tooltip(
+      message: context.s.download,
+      child: Material(
+        color: Colors.black54,
+        shape: const CircleBorder(),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          customBorder: const CircleBorder(),
+          onTap: () => _openSheet(context, ref),
+          child: SizedBox.square(
+            dimension: diameter,
+            child: Icon(
+              CupertinoIcons.arrow_down_circle,
+              size: iconSize,
+              color: Colors.white,
+            ),
           ),
         ),
       ),

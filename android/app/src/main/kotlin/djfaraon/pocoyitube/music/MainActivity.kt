@@ -1,6 +1,7 @@
 package djfaraon.pocoyitube.music
 
 import android.Manifest
+import android.app.Activity
 import android.app.Dialog
 import android.content.ClipData
 import android.content.ContentValues
@@ -24,6 +25,7 @@ import androidx.core.content.FileProvider
 import androidx.mediarouter.app.MediaRouteChooserDialog
 import androidx.mediarouter.app.MediaRouteChooserDialogFragment
 import djfaraon.pocoyitube.music.audio.RemoteSink
+import djfaraon.pocoyitube.music.data.DownloadFolder
 import djfaraon.pocoyitube.music.data.local.DownloadDao
 import djfaraon.pocoyitube.music.data.local.DownloadEntity
 import djfaraon.pocoyitube.music.data.local.SearchHistoryEntity
@@ -104,6 +106,11 @@ class MainActivity : FlutterFragmentActivity() {
 
         /** Permiso READ_MEDIA_AUDIO para importar las descargas Kotlin. */
         const val KOTLIN_IMPORT_PERMISSION_REQUEST = 1001
+
+        /** Selector SAF de carpeta de descargas (5.4). */
+        const val DOWNLOAD_FOLDER_REQUEST = 1002
+        const val MEDIA_PERMISSION_REQUEST = 1003
+        const val NOTIFICATION_PERMISSION_REQUEST = 1004
 
         // Fase 3.10: tope de lo que devuelve getLogText ("Copiar
         // registro"): últimos ~200 KB del registro. El archivo
@@ -186,6 +193,11 @@ class MainActivity : FlutterFragmentActivity() {
     private var hostChannel: MethodChannel? = null
     private var pendingShareUrl: String? = null
 
+    // Resultado Dart esperando al selector SAF de carpeta (5.4).
+    private var pendingDownloadFolderResult: MethodChannel.Result? = null
+    private val pendingPermissionResults =
+        mutableMapOf<Int, MethodChannel.Result>()
+
     private fun playerHost(): PlayerHost {
         playerHost?.let { return it }
         return PlayerHost(applicationContext, container()).also { playerHost = it }
@@ -228,6 +240,20 @@ class MainActivity : FlutterFragmentActivity() {
                 "cancelDownload" -> cancelDownload(call, result)
                 "deleteDownload" -> deleteDownload(call, result)
                 "retryDownload" -> retryDownload(call, result)
+                // Carpeta de descargas SAF (5.4): elegir/cambiar/volver
+                // a la predeterminada desde Ajustes y primer arranque.
+                "getDownloadFolder" -> getDownloadFolder(result)
+                "chooseDownloadFolder" -> chooseDownloadFolder(result)
+                "clearDownloadFolder" -> clearDownloadFolder(result)
+                // Permisos de la configuración inicial (5.4), cada uno
+                // en su propio paso y sin bloquear la entrada.
+                "getInitialPermissions" -> result.success(initialPermissionsMap())
+                "requestMediaPermission" -> requestInitialPermission(
+                    mediaPermissions(), MEDIA_PERMISSION_REQUEST, result
+                )
+                "requestNotificationPermission" -> requestInitialPermission(
+                    notificationPermissions(), NOTIFICATION_PERMISSION_REQUEST, result
+                )
                 // Descargas Mornye (4.5): Dart baja el FLAC por
                 // Subsonic, el host solo toca Room + MediaStore.
                 "startMornyeDownload" -> startMornyeDownload(call, result)
@@ -346,12 +372,72 @@ class MainActivity : FlutterFragmentActivity() {
         handleShareIntent(intent)
     }
 
+    override fun onActivityResult(
+        requestCode: Int,
+        resultCode: Int,
+        data: Intent?
+    ) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != DOWNLOAD_FOLDER_REQUEST) return
+        val result = pendingDownloadFolderResult ?: return
+        pendingDownloadFolderResult = null
+        val treeUri = data?.data
+        if (resultCode != Activity.RESULT_OK || treeUri == null) {
+            // Cancelar no es error: Dart se queda como estaba y la
+            // configuración inicial nunca se bloquea por esto.
+            result.success(null)
+            return
+        }
+        hostScope.launch {
+            try {
+                val flags = (data.flags and
+                    (Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                        Intent.FLAG_GRANT_WRITE_URI_PERMISSION))
+                require(flags ==
+                    (Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                        Intent.FLAG_GRANT_WRITE_URI_PERMISSION)) {
+                    "El sistema no dio permiso de lectura y escritura."
+                }
+                contentResolver.takePersistableUriPermission(treeUri, flags)
+                val state = DownloadFolder.saveChosen(
+                    this@MainActivity,
+                    container().preferencesRepository,
+                    treeUri
+                )
+                result.success(state.toMap())
+            } catch (t: Throwable) {
+                AppLog.logAction(
+                    this@MainActivity,
+                    "descargas: elegir carpeta FALLO: ${t.message}"
+                )
+                runCatching {
+                    result.error(
+                        "DOWNLOAD_FOLDER_FAILED",
+                        t.message ?: "No se pudo elegir esa carpeta.",
+                        null
+                    )
+                }
+            }
+        }
+    }
+
     override fun onRequestPermissionsResult(
         requestCode: Int,
         permissions: Array<out String>,
         grantResults: IntArray
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        pendingPermissionResults.remove(requestCode)?.let { result ->
+            val granted = grantResults.isNotEmpty() &&
+                grantResults.all { it == PackageManager.PERMISSION_GRANTED }
+            AppLog.logAction(
+                this,
+                "configuración inicial: permiso $requestCode " +
+                    (if (granted) "concedido" else "no concedido")
+            )
+            result.success(granted)
+            return
+        }
         if (requestCode == KOTLIN_IMPORT_PERMISSION_REQUEST) {
             if (grantResults.isNotEmpty() &&
                 grantResults[0] == PackageManager.PERMISSION_GRANTED
@@ -1195,6 +1281,141 @@ class MainActivity : FlutterFragmentActivity() {
         }
     }
 
+    private fun mediaPermissions(): Array<String> =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            arrayOf(
+                Manifest.permission.READ_MEDIA_AUDIO,
+                Manifest.permission.READ_MEDIA_VIDEO
+            )
+        } else {
+            arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+        }
+
+    private fun notificationPermissions(): Array<String> =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            arrayOf(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            emptyArray()
+        }
+
+    private fun permissionsGranted(permissions: Array<String>): Boolean =
+        permissions.all {
+            ContextCompat.checkSelfPermission(this, it) ==
+                PackageManager.PERMISSION_GRANTED
+        }
+
+    private fun initialPermissionsMap(): Map<String, Any?> {
+        val media = mediaPermissions()
+        val notifications = notificationPermissions()
+        return mapOf(
+            "mediaGranted" to permissionsGranted(media),
+            "notificationsGranted" to permissionsGranted(notifications),
+            "mediaRequired" to media.isNotEmpty(),
+            "notificationsRequired" to notifications.isNotEmpty()
+        )
+    }
+
+    private fun requestInitialPermission(
+        permissions: Array<String>,
+        requestCode: Int,
+        result: MethodChannel.Result
+    ) {
+        if (permissions.isEmpty() || permissionsGranted(permissions)) {
+            result.success(true)
+            return
+        }
+        if (pendingPermissionResults.containsKey(requestCode)) {
+            result.error(
+                "PERMISSION_BUSY",
+                "Ya hay una solicitud de permiso abierta.",
+                null
+            )
+            return
+        }
+        pendingPermissionResults[requestCode] = result
+        runCatching { requestPermissions(permissions, requestCode) }
+            .onFailure { error ->
+                pendingPermissionResults.remove(requestCode)
+                result.error(
+                    "PERMISSION_FAILED",
+                    error.message ?: "No se pudo pedir el permiso.",
+                    null
+                )
+            }
+    }
+
+    private fun getDownloadFolder(result: MethodChannel.Result) {
+        hostScope.launch {
+            try {
+                val state = DownloadFolder.current(
+                    this@MainActivity,
+                    container().preferencesRepository
+                )
+                result.success(state.toMap())
+            } catch (t: Throwable) {
+                runCatching {
+                    result.error(
+                        "DOWNLOAD_FOLDER_FAILED",
+                        t.message ?: "No se pudo leer la carpeta de descargas.",
+                        null
+                    )
+                }
+            }
+        }
+    }
+
+    private fun chooseDownloadFolder(result: MethodChannel.Result) {
+        if (pendingDownloadFolderResult != null) {
+            result.error(
+                "DOWNLOAD_FOLDER_BUSY",
+                "Ya hay un selector de carpeta abierto.",
+                null
+            )
+            return
+        }
+        pendingDownloadFolderResult = result
+        try {
+            val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+                addCategory(Intent.CATEGORY_DEFAULT)
+                addFlags(
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                        Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+                        Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or
+                        Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
+                )
+            }
+            startActivityForResult(intent, DOWNLOAD_FOLDER_REQUEST)
+        } catch (t: Throwable) {
+            pendingDownloadFolderResult = null
+            result.error(
+                "DOWNLOAD_FOLDER_FAILED",
+                t.message ?: "No se pudo abrir el selector de carpeta.",
+                null
+            )
+        }
+    }
+
+    private fun clearDownloadFolder(result: MethodChannel.Result) {
+        hostScope.launch {
+            try {
+                val state = DownloadFolder.clear(
+                    this@MainActivity,
+                    container().preferencesRepository
+                )
+                result.success(state.toMap())
+            } catch (t: Throwable) {
+                runCatching {
+                    result.error(
+                        "DOWNLOAD_FOLDER_FAILED",
+                        t.message
+                            ?: "No se pudo volver a la carpeta predeterminada.",
+                        null
+                    )
+                }
+            }
+        }
+    }
+
     private fun cancelDownload(call: MethodCall, result: MethodChannel.Result) {
         // 5.1: esperar a que Room tenga el CANCELLED antes de
         // responder; Dart refresca Biblioteca al volver de aquí.
@@ -1410,7 +1631,21 @@ class MainActivity : FlutterFragmentActivity() {
                     )
                     return@launch
                 }
-                val published = publishMornyeFile(sourceFile, fileName, relativePath)
+                val chosen = DownloadFolder.publish(
+                    context = this@MainActivity,
+                    preferences = container().preferencesRepository,
+                    sourceFile = sourceFile,
+                    displayName = fileName,
+                    mimeType = MimeTypeMap.getSingleton()
+                        .getMimeTypeFromExtension(
+                            fileName.substringAfterLast('.', "").lowercase()
+                        ) ?: "audio/*"
+                )
+                val published = if (chosen != null) {
+                    chosen.uri.toString() to chosen.displayPath
+                } else {
+                    publishMornyeFile(sourceFile, fileName, relativePath)
+                }
                 container().database.downloadDao().markCompleted(
                     id = id,
                     status = DownloadStatus.COMPLETED.value,
@@ -1747,11 +1982,17 @@ class MainActivity : FlutterFragmentActivity() {
     // tarjeta se queda con el ♪. Nunca tumba el import.
     private fun extractEmbeddedArt(filePath: String, downloadId: String): String? {
         if (filePath.isBlank()) return null
-        if (!File(filePath).exists()) return null
+        if (!filePath.startsWith("content://") && !File(filePath).exists()) {
+            return null
+        }
         return runCatching {
             val retriever = MediaMetadataRetriever()
             try {
-                retriever.setDataSource(filePath)
+                if (filePath.startsWith("content://")) {
+                    retriever.setDataSource(this, Uri.parse(filePath))
+                } else {
+                    retriever.setDataSource(filePath)
+                }
                 val bytes = retriever.embeddedPicture ?: return null
                 val bounds = BitmapFactory.Options()
                     .apply { inJustDecodeBounds = true }
@@ -1792,7 +2033,7 @@ class MainActivity : FlutterFragmentActivity() {
             val all = dao.observeAllDownloads().first()
             for (entity in all) {
                 if (entity.status != DownloadStatus.COMPLETED.value) continue
-                val path = entity.filePath.orEmpty()
+                val path = entity.fileUri ?: entity.filePath.orEmpty()
                 if (path.isBlank()) continue
                 val existing = entity.thumbnailUrl.orEmpty()
                 if (existing.isBlank()) {

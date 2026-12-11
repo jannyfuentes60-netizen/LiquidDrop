@@ -35,7 +35,12 @@ data class UserDownloadPreferences(
     // Historial real de reproducidas (v1.12.0, Recently Played de
     // Mornye): máx. 10, la más reciente primero. Cada entrada es
     // id, título, canal, portada, url y duración separados por \t.
-    val recentlyPlayedRaw: String = ""
+    val recentlyPlayedRaw: String = "",
+    // Carpeta SAF elegida por el usuario (5.4): árbol content:// con
+    // permiso persistente + nombre visible. Vacío = predeterminada
+    // (Music/PocoyiTUBE Music y Movies/PocoyiTUBE Music).
+    val downloadFolderUri: String = "",
+    val downloadFolderName: String = ""
 )
 
 class UserPreferencesRepository(private val context: Context) {
@@ -50,6 +55,8 @@ class UserPreferencesRepository(private val context: Context) {
         val GLASS_ENABLED = booleanPreferencesKey("glass_enabled")
         val HOME_LAYOUT = stringPreferencesKey("home_layout_v1")
         val RECENTLY_PLAYED = stringPreferencesKey("recently_played_v1")
+        val DOWNLOAD_FOLDER_URI = stringPreferencesKey("download_folder_uri_v1")
+        val DOWNLOAD_FOLDER_NAME = stringPreferencesKey("download_folder_name_v1")
         // Importar las descargas de la versión Kotlin (fase 4): una
         // sola vez, al abrir la app por primera vez con la 4.0.
         val KOTLIN_IMPORT_DONE = booleanPreferencesKey("kotlin_import_done")
@@ -81,7 +88,9 @@ class UserPreferencesRepository(private val context: Context) {
             homeLayout = prefs[Keys.HOME_LAYOUT]
                 ?.split(",")?.map { it.trim() }?.filter { it.isNotEmpty() }
                 ?: emptyList(),
-            recentlyPlayedRaw = prefs[Keys.RECENTLY_PLAYED] ?: ""
+            recentlyPlayedRaw = prefs[Keys.RECENTLY_PLAYED] ?: "",
+            downloadFolderUri = prefs[Keys.DOWNLOAD_FOLDER_URI] ?: "",
+            downloadFolderName = prefs[Keys.DOWNLOAD_FOLDER_NAME] ?: ""
         )
     }
 
@@ -140,5 +149,18 @@ class UserPreferencesRepository(private val context: Context) {
 
     suspend fun setThumbnailsBackfilled() {
         context.dataStore.edit { it[Keys.THUMBNAILS_BACKFILLED] = true }
+    }
+    suspend fun setDownloadFolder(uri: String, name: String) {
+        context.dataStore.edit {
+            it[Keys.DOWNLOAD_FOLDER_URI] = uri
+            it[Keys.DOWNLOAD_FOLDER_NAME] = name
+        }
+    }
+
+    suspend fun clearDownloadFolder() {
+        context.dataStore.edit {
+            it.remove(Keys.DOWNLOAD_FOLDER_URI)
+            it.remove(Keys.DOWNLOAD_FOLDER_NAME)
+        }
     }
 }

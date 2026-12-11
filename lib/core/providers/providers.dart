@@ -1,6 +1,5 @@
 import 'dart:async';
 
-import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -33,10 +32,20 @@ class GlassModeNotifier extends Notifier<GlassMode> {
   /// El usuario puede cambiarlo en Ajustes cuando quiera.
   final GlassMode initial;
 
+  static const preferenceKey = 'glass_mode_v1';
+
   @override
   GlassMode build() => initial;
 
-  void set(GlassMode mode) => state = mode;
+  void set(GlassMode mode) {
+    state = mode;
+    unawaited(_save(mode));
+  }
+
+  Future<void> _save(GlassMode mode) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(preferenceKey, mode.name);
+  }
 }
 
 /// Vidrio armado: false en el primer frame (vidrio apagado/flat) y true
@@ -312,76 +321,7 @@ final homeLayoutProvider = FutureProvider<List<({String id, bool visible})>>((
   return host.getHomeLayout();
 });
 
-// ---- Apariencia, búsquedas recientes y perfil (fase 3.4) ----
-
-/// Acento de Mornye (los 7 de Mornye, `MornyeAccent` en
-/// `lib/models/theme_settings.dart` del clon): rojo, naranja, verde,
-/// celeste, azul, morado, rosa. En Mornye el defecto es azul; aquí el
-/// rojo es el que muestra el video de Mornye original y el que usa el
-/// check de estilo.
-enum MornyeAccent { red, orange, green, teal, blue, purple, pink }
-
-MornyeAccent mornyeAccentFromName(String? name) =>
-    MornyeAccent.values.firstWhere(
-      (accent) => accent.name == name,
-      orElse: () => MornyeAccent.red,
-    );
-
-ThemeMode _themeModeFromName(String? name) => ThemeMode.values.firstWhere(
-  (mode) => mode.name == name,
-  orElse: () => ThemeMode.system,
-);
-
-/// Ajustes de apariencia (pantalla Apariencia, fase 3.4).
-///
-/// Se guardan en SharedPreferences y la pantalla los lee de aquí. OJO:
-/// hoy SOLO el modo de vidrio (FULL/FROST/OFF, `glassModeProvider`)
-/// tiene efecto real en la app. El tema, el acento, la claridad y los
-/// contornos se GUARDAN pero la app aún no los aplica: el tema lo fija
-/// `app.dart` (sistema) y la claridad/contornos viven en la extensión
-/// `MornyeTheme` de `PocoyiTheme`, fija en 0.75/true. Pendiente de
-/// integración (otro frente): que `app.dart` lea este provider y
-/// reconstruya el tema. La pantalla de Apariencia lo dice en su pie.
-class AppearanceSettings {
-  const AppearanceSettings({
-    this.style = 'mornye',
-    this.accent = MornyeAccent.red,
-    this.glassClarity = 0.75,
-    this.glassOutlines = true,
-    this.themeMode = ThemeMode.system,
-    this.useSystemFont = true,
-  });
-
-  /// 'mornye' o 'material'. Solo existe Mornye en esta app: la fila
-  /// Material avisa y no cambia nada.
-  final String style;
-  final MornyeAccent accent;
-
-  /// Transparencia del vidrio 0..1 (Mornye: 0.75 por defecto).
-  final double glassClarity;
-  final bool glassOutlines;
-  final ThemeMode themeMode;
-
-  /// La app no trae fuente propia, así que hoy siempre usa la del
-  /// sistema; el interruptor se guarda para cuando haya una.
-  final bool useSystemFont;
-
-  AppearanceSettings copyWith({
-    String? style,
-    MornyeAccent? accent,
-    double? glassClarity,
-    bool? glassOutlines,
-    ThemeMode? themeMode,
-    bool? useSystemFont,
-  }) => AppearanceSettings(
-    style: style ?? this.style,
-    accent: accent ?? this.accent,
-    glassClarity: glassClarity ?? this.glassClarity,
-    glassOutlines: glassOutlines ?? this.glassOutlines,
-    themeMode: themeMode ?? this.themeMode,
-    useSystemFont: useSystemFont ?? this.useSystemFont,
-  );
-}
+// ---- Ajustes abiertos, búsquedas recientes y perfil ----
 
 /// Ajustes abiertos (pantalla completa estilo Mornye): mientras la
 /// hoja de Ajustes está abierta, el shell esconde la barra inferior
@@ -396,80 +336,6 @@ class SettingsOpenNotifier extends Notifier<bool> {
 final settingsOpenProvider = NotifierProvider<SettingsOpenNotifier, bool>(
   SettingsOpenNotifier.new,
 );
-
-class AppearanceSettingsNotifier extends Notifier<AppearanceSettings> {
-  bool _disposed = false;
-
-  @override
-  AppearanceSettings build() {
-    ref.onDispose(() => _disposed = true);
-    unawaited(_load());
-    return const AppearanceSettings();
-  }
-
-  Future<void> _load() async {
-    final prefs = await SharedPreferences.getInstance();
-    if (_disposed) return;
-    state = AppearanceSettings(
-      style: prefs.getString('appearance_style') ?? 'mornye',
-      accent: mornyeAccentFromName(prefs.getString('appearance_accent')),
-      glassClarity: (prefs.getDouble('appearance_glass_clarity') ?? 0.75).clamp(
-        0.0,
-        1.0,
-      ),
-      glassOutlines: prefs.getBool('appearance_glass_outlines') ?? true,
-      themeMode: _themeModeFromName(prefs.getString('appearance_theme_mode')),
-      useSystemFont: prefs.getBool('appearance_use_system_font') ?? true,
-    );
-  }
-
-  Future<void> _save() async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString('appearance_style', state.style);
-    await prefs.setString('appearance_accent', state.accent.name);
-    await prefs.setDouble('appearance_glass_clarity', state.glassClarity);
-    await prefs.setBool('appearance_glass_outlines', state.glassOutlines);
-    await prefs.setString('appearance_theme_mode', state.themeMode.name);
-    await prefs.setBool('appearance_use_system_font', state.useSystemFont);
-  }
-
-  void setStyle(String style) {
-    state = state.copyWith(style: style);
-    unawaited(_save());
-  }
-
-  void setAccent(MornyeAccent accent) {
-    state = state.copyWith(accent: accent);
-    unawaited(_save());
-  }
-
-  /// Como Mornye: mientras se arrastra solo cambia el estado (la
-  /// preview sigue el valor); al soltar se guarda.
-  void setGlassClarity(double value, {bool persist = true}) {
-    state = state.copyWith(glassClarity: value.clamp(0.0, 1.0));
-    if (persist) unawaited(_save());
-  }
-
-  void setGlassOutlines(bool value) {
-    state = state.copyWith(glassOutlines: value);
-    unawaited(_save());
-  }
-
-  void setThemeMode(ThemeMode mode) {
-    state = state.copyWith(themeMode: mode);
-    unawaited(_save());
-  }
-
-  void setUseSystemFont(bool value) {
-    state = state.copyWith(useSystemFont: value);
-    unawaited(_save());
-  }
-}
-
-final appearanceSettingsProvider =
-    NotifierProvider<AppearanceSettingsNotifier, AppearanceSettings>(
-      AppearanceSettingsNotifier.new,
-    );
 
 /// Búsquedas recientes de la pestaña Buscar (fase 3.4).
 ///

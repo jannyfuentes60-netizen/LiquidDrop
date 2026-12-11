@@ -34,7 +34,7 @@ fun localToMap(entity: DownloadEntity): Map<String, Any?> = mapOf(
     "title" to entity.title,
     "channel" to entity.channel,
     "thumbnailUrl" to entity.thumbnailUrl,
-    "webpageUrl" to (entity.filePath ?: entity.fileUri ?: ""),
+    "webpageUrl" to (entity.fileUri ?: entity.filePath ?: ""),
     "browseId" to null,
     "durationMs" to 0L,
     "isVideo" to false,

@@ -1,5 +1,6 @@
 import 'package:dio/dio.dart';
 
+import '../../core/l10n/app_strings.dart';
 import '../../core/models/media.dart';
 
 /// Cliente de la API pública de Deezer (api.deezer.com), SIN cuenta.
@@ -16,15 +17,20 @@ import '../../core/models/media.dart';
 ///
 /// Límite de la API pública: 50 peticiones / 5 s por IP.
 class DeezerClient {
-  DeezerClient({Dio? dio})
-      : _dio = dio ??
-            Dio(BaseOptions(
+  DeezerClient({Dio? dio, AppStrings? strings})
+    : _strings = strings ?? const AppStrings('es'),
+      _dio =
+          dio ??
+          Dio(
+            BaseOptions(
               baseUrl: 'https://api.deezer.com',
               connectTimeout: const Duration(seconds: 10),
               receiveTimeout: const Duration(seconds: 15),
-            ));
+            ),
+          );
 
   final Dio _dio;
+  final AppStrings _strings;
 
   /// Busca rolas por texto. Devuelve [MediaItem] con id `deezer:<id>`
   /// (NO descargable directo), título, artista, portada del álbum,
@@ -53,21 +59,20 @@ class DeezerClient {
         );
       }).toList();
     } on DioException catch (e) {
-      throw Exception(_friendlyError(e));
+      throw Exception(_friendlyError(e, _strings));
     }
   }
 
-  static String _friendlyError(DioException e) {
+  static String _friendlyError(DioException e, AppStrings strings) {
     return switch (e.type) {
       DioExceptionType.connectionTimeout ||
       DioExceptionType.sendTimeout ||
-      DioExceptionType.receiveTimeout =>
-        'Deezer tardó demasiado en responder. Revisa tu conexión e inténtalo de nuevo.',
-      DioExceptionType.connectionError =>
-        'No se pudo conectar con Deezer. Revisa tu conexión.',
-      DioExceptionType.badResponse =>
-        'Deezer respondió con un error (HTTP ${e.response?.statusCode ?? '?'}).',
-      _ => 'No se pudo buscar en Deezer.',
+      DioExceptionType.receiveTimeout => strings.deezerTimeout,
+      DioExceptionType.connectionError => strings.deezerConnection,
+      DioExceptionType.badResponse => strings.deezerHttp(
+        e.response?.statusCode ?? '?',
+      ),
+      _ => strings.deezerFailed,
     };
   }
 }

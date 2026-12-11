@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../core/models/media.dart';
+import '../core/l10n/app_strings.dart';
 import '../core/providers/providers.dart';
 import '../core/theme/mornye_motion.dart';
 import '../core/theme/mornye_tokens.dart';
@@ -411,7 +412,7 @@ Future<void> showSongContextMenu(
       <MornyeMenuAction>[
         MornyeMenuAction(
           icon: CupertinoIcons.play_fill,
-          label: 'Reproducir',
+          label: context.s.play,
           onPressed: () {
             ref
                 .read(hostChannelProvider)
@@ -424,7 +425,7 @@ Future<void> showSongContextMenu(
         ),
         MornyeMenuAction(
           icon: CupertinoIcons.arrow_down_circle,
-          label: 'Descargar',
+          label: context.s.download,
           onPressed: () async {
             final callback = onDownload;
             if (callback != null) {
@@ -446,9 +447,9 @@ Future<void> showSongContextMenu(
               SnackBar(
                 content: Text(
                   id != null
-                      ? 'Descarga iniciada'
+                      ? context.s.downloadStarted
                       : host.lastStartDownloadError ??
-                          'No se pudo iniciar la descarga.',
+                            context.s.downloadStartFailed,
                 ),
               ),
             );

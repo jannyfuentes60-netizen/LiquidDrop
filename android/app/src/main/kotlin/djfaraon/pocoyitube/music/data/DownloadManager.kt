@@ -134,7 +134,7 @@ class DownloadManager(
                         fileUri = saved.uri?.toString(),
                         filePath = saved.absolutePath,
                         sizeBytes = saved.fileSizeBytes,
-                        line = "Guardado: ${saved.fileName}"
+                        line = saved.warning ?: "Guardado: ${saved.fileName}"
                     )
                 },
                 onFailure = { error ->

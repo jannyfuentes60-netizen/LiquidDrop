@@ -5,6 +5,38 @@ import 'package:flutter/services.dart';
 
 import '../models/media.dart';
 
+/// Carpeta de descargas según el host (5.4).
+///
+/// Sin carpeta elegida: `isCustom=false`, `available=true` y el host
+/// publica en Music/Movies PocoyiTUBE Music. Con carpeta SAF:
+/// `name` es el nombre visible del árbol elegido; si el permiso se
+/// revocó o la carpeta ya no existe, `available=false` y `error`
+/// trae el motivo para mostrarlo en Ajustes.
+class DownloadFolderSetting {
+  const DownloadFolderSetting({
+    this.uri,
+    this.name,
+    this.isCustom = false,
+    this.available = true,
+    this.error,
+  });
+
+  factory DownloadFolderSetting.fromJson(Map<String, dynamic> json) =>
+      DownloadFolderSetting(
+        uri: json['uri'] as String?,
+        name: json['name'] as String?,
+        isCustom: json['isCustom'] as bool? ?? false,
+        available: json['available'] as bool? ?? true,
+        error: json['error'] as String?,
+      );
+
+  final String? uri;
+  final String? name;
+  final bool isCustom;
+  final bool available;
+  final String? error;
+}
+
 /// Puente con el host nativo Android (Kotlin).
 ///
 /// Espejo del patrón de Mornye: su `CastOutput` habla con la plataforma por
@@ -22,6 +54,29 @@ import '../models/media.dart';
 ///
 /// El canal NUNCA se usa para el audio en sí: el audio lo reproduce
 /// ExoPlayer en nativo; Dart solo pide y muestra.
+/// Estado de permisos de la configuración inicial (5.4).
+class InitialPermissions {
+  const InitialPermissions({
+    this.mediaGranted = false,
+    this.notificationsGranted = false,
+    this.mediaRequired = true,
+    this.notificationsRequired = true,
+  });
+
+  factory InitialPermissions.fromJson(Map<String, dynamic> json) =>
+      InitialPermissions(
+        mediaGranted: json['mediaGranted'] as bool? ?? false,
+        notificationsGranted: json['notificationsGranted'] as bool? ?? false,
+        mediaRequired: json['mediaRequired'] as bool? ?? true,
+        notificationsRequired: json['notificationsRequired'] as bool? ?? true,
+      );
+
+  final bool mediaGranted;
+  final bool notificationsGranted;
+  final bool mediaRequired;
+  final bool notificationsRequired;
+}
+
 class HostChannel {
   HostChannel({MethodChannel? methodChannel})
     : _methods = methodChannel ?? const MethodChannel(hostChannelName) {
@@ -279,6 +334,71 @@ class HostChannel {
           ? e.message
           : 'No se pudo iniciar la descarga.';
       return null;
+    }
+  }
+
+  Future<InitialPermissions> getInitialPermissions() async {
+    final result = await _call<Map<Object?, Object?>>('getInitialPermissions');
+    if (result == null) return const InitialPermissions();
+    return InitialPermissions.fromJson(
+      _deepCast(result) as Map<String, dynamic>,
+    );
+  }
+
+  Future<bool> requestMediaPermission() async =>
+      await _call<bool>('requestMediaPermission') ?? false;
+
+  Future<bool> requestNotificationPermission() async =>
+      await _call<bool>('requestNotificationPermission') ?? false;
+
+  /// Carpeta actual de descargas (predeterminada o SAF elegida).
+  Future<DownloadFolderSetting> getDownloadFolder() async {
+    final result = await _call<Map<Object?, Object?>>('getDownloadFolder');
+    if (result == null) return const DownloadFolderSetting();
+    return DownloadFolderSetting.fromJson(
+      _deepCast(result) as Map<String, dynamic>,
+    );
+  }
+
+  /// Abre el selector de carpeta del sistema (SAF). Null = el
+  /// usuario canceló. Si el selector o el permiso persistente
+  /// fallan, lanza [StateError] con el motivo real del host.
+  Future<DownloadFolderSetting?> chooseDownloadFolder() async {
+    try {
+      final result = await _methods.invokeMethod<Map<Object?, Object?>>(
+        'chooseDownloadFolder',
+      );
+      _connected = true;
+      if (result == null) return null;
+      return DownloadFolderSetting.fromJson(
+        _deepCast(result) as Map<String, dynamic>,
+      );
+    } on MissingPluginException {
+      _connected = false;
+      throw StateError('El host no responde.');
+    } on PlatformException catch (e) {
+      throw StateError(e.message ?? 'No se pudo elegir esa carpeta.');
+    }
+  }
+
+  /// Vuelve a Music/Movies PocoyiTUBE Music y suelta el permiso SAF.
+  Future<DownloadFolderSetting> clearDownloadFolder() async {
+    try {
+      final result = await _methods.invokeMethod<Map<Object?, Object?>>(
+        'clearDownloadFolder',
+      );
+      _connected = true;
+      if (result == null) return const DownloadFolderSetting();
+      return DownloadFolderSetting.fromJson(
+        _deepCast(result) as Map<String, dynamic>,
+      );
+    } on MissingPluginException {
+      _connected = false;
+      throw StateError('El host no responde.');
+    } on PlatformException catch (e) {
+      throw StateError(
+        e.message ?? 'No se pudo volver a la carpeta predeterminada.',
+      );
     }
   }
 
