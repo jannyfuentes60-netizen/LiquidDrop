@@ -12,12 +12,12 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.InternalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.invokeOnCancellation
 import kotlinx.coroutines.job
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
@@ -698,6 +698,7 @@ class DownloadEmbedder(
      * la cancelación del usuario. Timeout amplio: es remux en copia,
      * pero un ffmpeg colgado no debe colgar la descarga.
      */
+    @OptIn(InternalCoroutinesApi::class)
     private suspend fun runFfmpeg(args: List<String>, label: String): Boolean {
         var binary = findFfmpegBinary()
         if (binary == null) {
@@ -727,8 +728,18 @@ class DownloadEmbedder(
                     val process = builder.start()
                     // Cancelación (usuario o timeout) mata el proceso:
                     // sin esto la lectura bloqueante no se entera.
-                    val killer = innerJob.invokeOnCancellation {
-                        runCatching { process.destroy() }
+                    // invokeOnCancellation es de CancellableContinuation,
+                    // no de Job; en Job el equivalente es
+                    // invokeOnCompletion(onCancelling = true), que se
+                    // dispara al empezar a cancelar (no al completar,
+                    // cuando la lectura bloqueante ya habría colgado
+                    // el timeout) y devuelve el DisposableHandle.
+                    val killer = innerJob.invokeOnCompletion(
+                        onCancelling = true
+                    ) { cause ->
+                        if (cause is CancellationException) {
+                            runCatching { process.destroy() }
+                        }
                     }
                     try {
                         val tail = StringBuilder()
